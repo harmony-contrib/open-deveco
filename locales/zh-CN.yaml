@@ -424,6 +424,7 @@ run_config:
   clean_first: "构建前清理项目"
   activate: "激活工具窗口"
   focus: "聚焦工具窗口"
+  show_before_launch: "显示此页"
   focus_hint: "关闭“激活工具窗口”时，勾选“聚焦工具窗口”仍会显示输出窗口并移动键盘焦点。"
   build_settings: "Arkdown 构建"
   hvigor_build: "Hvigor 构建"

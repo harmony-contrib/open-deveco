@@ -364,6 +364,10 @@ fn before_launch_pipeline() -> View {
                 .child(indented(check!("clean_first", clean_before_build)))
         }))
         .child(indented(output_activation()))
+        .child(indented(
+            check!("show_before_launch", show_before_launch)
+                .test_id("run_config.show_before_launch"),
+        ))
         .child(dynamic(|| {
             let steps = profiles::draft().config.before_launch;
             let len = steps.len();

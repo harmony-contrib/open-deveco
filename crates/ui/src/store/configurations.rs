@@ -78,6 +78,19 @@ struct ValidationError {
     key: &'static str,
 }
 
+/// A user-initiated launch waiting for confirmation on the configuration page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchIntent {
+    Run,
+    Debug,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingLaunch {
+    intent: LaunchIntent,
+    config_name: String,
+}
+
 #[derive(Clone)]
 pub(super) struct Editor {
     rows: Vec<Draft>,
@@ -86,6 +99,8 @@ pub(super) struct Editor {
     error: Option<String>,
     issue: Option<ValidationIssue>,
     next_nonce: u64,
+    pending_launch: Option<PendingLaunch>,
+    origin: crate::controls::viewport::InputFocus,
 }
 
 impl Editor {
@@ -97,6 +112,8 @@ impl Editor {
             error: None,
             issue: None,
             next_nonce: 0,
+            pending_launch: None,
+            origin: crate::controls::viewport::InputFocus::capture(),
         }
     }
 }
@@ -555,6 +572,9 @@ pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
         return Err(super::status_message().to_string());
     }
     let active = state().with_untracked(|s| super::configurations::active(s).clone());
+    if request_launch_confirmation(LaunchIntent::Run, &active) {
+        return Ok(());
+    }
     match active.kind {
         open_deveco_core::RunConfigurationKind::OhosTest
         | open_deveco_core::RunConfigurationKind::LocalTest => super::testing::run_all_for(&active),
@@ -563,6 +583,64 @@ pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Gate a menu, toolbar or configuration-row launch through the configuration
+/// page when the target has Show this page enabled. Returns true when the page
+/// now owns the launch and the caller must not start anything.
+pub(crate) fn request_launch_confirmation(intent: LaunchIntent, config: &RunConfiguration) -> bool {
+    if !config.show_before_launch {
+        return false;
+    }
+    state().update(|s| {
+        let selected = s
+            .profiles
+            .items
+            .iter()
+            .position(|c| c.name == config.name)
+            .unwrap_or(s.profiles.active);
+        if let Some(editor) = s.profile_editor.as_mut() {
+            match &mut editor.pending_launch {
+                // Rapid repeat clicks keep the page and the original intent.
+                Some(pending) if pending.config_name == config.name => {}
+                Some(pending) => {
+                    editor.selected = selected;
+                    editor.error = None;
+                    editor.issue = None;
+                    pending.config_name.clone_from(&config.name);
+                    pending.intent = intent;
+                }
+                None => {
+                    editor.selected = selected;
+                    editor.error = None;
+                    editor.issue = None;
+                    editor.pending_launch = Some(PendingLaunch {
+                        intent,
+                        config_name: config.name.clone(),
+                    });
+                }
+            }
+        } else {
+            let mut editor = Editor::new(
+                s.profiles.items.iter().cloned().map(Draft::from).collect(),
+                selected,
+            );
+            editor.pending_launch = Some(PendingLaunch {
+                intent,
+                config_name: config.name.clone(),
+            });
+            s.profile_editor = Some(editor);
+        }
+    });
+    true
+}
+
+pub(crate) fn pending_launch_intent() -> Option<LaunchIntent> {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .and_then(|editor| editor.pending_launch.as_ref().map(|pending| pending.intent))
+    })
 }
 
 pub(super) fn debug_kind_disabled_reason(config: &RunConfiguration) -> Option<&'static str> {
@@ -973,7 +1051,50 @@ pub(crate) fn open() {
 }
 
 pub(crate) fn close() {
-    state().update(|s| s.profile_editor = None);
+    let mut origin = None;
+    state().update(|s| {
+        origin = s.profile_editor.take().map(|editor| editor.origin);
+    });
+    if let Some(origin) = origin {
+        crate::projects::after_render(move || {
+            if crate::projects::active() && !crate::modals::is_open() {
+                origin.restore();
+            }
+        });
+    }
+}
+
+/// Confirm the configuration page. A pending launch applies and starts once
+/// with the edited parameters and original Run/Debug intent; otherwise this
+/// behaves like the ordinary OK button.
+pub(crate) fn confirm() -> bool {
+    let Some(intent) = pending_launch_intent() else {
+        return apply(true);
+    };
+    if !apply(false) {
+        return false;
+    }
+    close();
+    dispatch_confirmed(intent);
+    true
+}
+
+/// Launch directly from the configuration editor with an explicit Run/Debug
+/// choice, applying validation first without re-opening the confirmation page.
+pub(crate) fn launch_from_editor(intent: LaunchIntent) -> bool {
+    if !apply(false) {
+        return false;
+    }
+    close();
+    dispatch_confirmed(intent);
+    true
+}
+
+fn dispatch_confirmed(intent: LaunchIntent) {
+    match intent {
+        LaunchIntent::Run => super::build::dispatch_run_confirmed(),
+        LaunchIntent::Debug => super::debug::dispatch_debug_confirmed(),
+    }
 }
 
 pub(crate) fn rows() -> (usize, Vec<String>) {
@@ -1815,6 +1936,15 @@ pub(crate) fn seed_profiles_for_test(project: ProjectInfo, profiles: RunConfigur
     state().update(|s| {
         s.project = project;
         s.profiles = profiles;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_devices_for_test(devices: Vec<open_deveco_core::DeviceInfo>, selected: &str) {
+    state().update(|s| {
+        s.devices = devices;
+        s.selected_device_id = Some(selected.to_owned());
+        s.run_devices = None;
     });
 }
 

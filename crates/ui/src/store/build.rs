@@ -733,6 +733,28 @@ pub fn trigger_run() {
         return;
     }
     let active = state().with_untracked(|s| configurations::active(s).clone());
+    if !super::run_output::conflicting_busy()
+        && super::configurations::request_launch_confirmation(
+            super::configurations::LaunchIntent::Run,
+            &active,
+        )
+    {
+        return;
+    }
+    dispatch_run_config(active);
+}
+
+/// Start the active configuration after its confirmation page was accepted.
+pub(super) fn dispatch_run_confirmed() {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
+    let active = state().with_untracked(|s| configurations::active(s).clone());
+    dispatch_run_config(active);
+}
+
+fn dispatch_run_config(active: open_deveco_core::RunConfiguration) {
     match active.kind {
         open_deveco_core::RunConfigurationKind::HvigorTask => {
             let cmd = if active.hvigor_task.trim().is_empty() {

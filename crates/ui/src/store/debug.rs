@@ -270,6 +270,24 @@ pub(crate) fn select_debug_engine(native: bool) {
 
 pub fn trigger_debug() {
     let config = state().with_untracked(|s| configurations::active(s).clone());
+    if config.show_before_launch
+        && !super::trust::safe_mode_active()
+        && configurations::debug_config_disabled_reason(&config).is_none()
+        && super::debug_sessions::can_launch()
+        && super::configurations::request_launch_confirmation(
+            super::configurations::LaunchIntent::Debug,
+            &config,
+        )
+    {
+        return;
+    }
+    let _ = dispatch_debug(config);
+}
+
+/// Start the active configuration in debug mode after its confirmation page
+/// was accepted.
+pub(super) fn dispatch_debug_confirmed() {
+    let config = state().with_untracked(|s| configurations::active(s).clone());
     let _ = dispatch_debug(config);
 }
 

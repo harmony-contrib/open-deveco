@@ -245,6 +245,17 @@ pub struct RunConfiguration {
     /// Focusing an output window also shows it while `activate_output` is off,
     /// matching DevEco Studio's independent Activate/Focus tool window options.
     pub focus_output: bool,
+    /// Show this configuration's page for confirmation before starting it.
+    /// Launching from menus, the toolbar or a configuration row enters the
+    /// page before any Before-Launch task; confirmation runs once with the
+    /// edited parameters and the original Run/Debug intent.
+    #[serde(
+        default,
+        alias = "show_page_before_launch",
+        alias = "show_page",
+        alias = "show_this_page"
+    )]
+    pub show_before_launch: bool,
     pub sync_before_build: bool,
     pub clean_before_build: bool,
     pub before_launch: Vec<BeforeLaunchStep>,
@@ -316,6 +327,7 @@ impl Default for RunConfiguration {
             environment: Vec::new(),
             activate_output: true,
             focus_output: false,
+            show_before_launch: false,
             sync_before_build: false,
             clean_before_build: false,
             before_launch: Vec::new(),
@@ -389,12 +401,14 @@ mod run_config_tests {
         assert!(!parsed.pinned);
         assert!(parsed.activate_output);
         assert!(!parsed.focus_output);
+        assert!(!parsed.show_before_launch);
 
         let mut cfg = RunConfiguration {
             name: "compound".into(),
             kind: RunConfigurationKind::Compound,
             pinned: true,
             focus_output: true,
+            show_before_launch: true,
             compound_targets: vec!["entry".into(), "feature".into()],
             before_launch: vec![
                 BeforeLaunchStep::SyncProject,
@@ -416,6 +430,7 @@ mod run_config_tests {
         assert_eq!(decoded, cfg);
         assert!(decoded.pinned);
         assert!(decoded.focus_output);
+        assert!(decoded.show_before_launch);
         cfg.name.clear();
         assert!(
             RunConfigurations {

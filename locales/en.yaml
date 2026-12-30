@@ -424,6 +424,7 @@ run_config:
   clean_first: "Clean before build"
   activate: "Activate tool window"
   focus: "Focus tool window"
+  show_before_launch: "Show this page"
   focus_hint: "When Activate tool window is off, Focus tool window still shows the output window and moves keyboard focus to it."
   build_settings: "Arkdown Build"
   hvigor_build: "Hvigor Build"

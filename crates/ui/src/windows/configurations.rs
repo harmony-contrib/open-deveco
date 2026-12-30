@@ -777,9 +777,7 @@ fn footer() -> impl IntoElement {
                     .items_center()
                     .child(
                         secondary_icon_button(Lucide::Play, tr("toolbar.run"), || {
-                            if profiles::apply(true) {
-                                store::trigger_run()
-                            }
+                            profiles::launch_from_editor(profiles::LaunchIntent::Run);
                         })
                         .disabled(store::run_output::conflicting_busy),
                     )
@@ -813,9 +811,7 @@ fn footer() -> impl IntoElement {
                                     tr("toolbar.debug"),
                                     None,
                                     || {
-                                        if profiles::apply(true) {
-                                            store::trigger_debug()
-                                        }
+                                        profiles::launch_from_editor(profiles::LaunchIntent::Debug);
                                     },
                                 )
                                 .disabled(|| {
@@ -836,7 +832,7 @@ fn footer() -> impl IntoElement {
         )
         .child(
             primary_button(tr("modals.ok"), || {
-                profiles::apply(true);
+                profiles::confirm();
             })
             .test_id("ok-profile")
             .min_w(px(72.)),
@@ -2109,6 +2105,517 @@ mod tests {
                     && recorded[1].items[0].focus_output
             },
         )?;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct ConfirmationBackend {
+        builds: std::sync::atomic::AtomicUsize,
+        syncs: std::sync::atomic::AtomicUsize,
+        installs: std::sync::atomic::AtomicUsize,
+        launches: std::sync::atomic::AtomicUsize,
+        sessions: std::sync::atomic::AtomicUsize,
+        launch_configs: std::sync::Mutex<Vec<open_deveco_core::LaunchConfig>>,
+        build_requests: std::sync::Mutex<Vec<open_deveco_core::BuildRequest>>,
+    }
+
+    impl open_deveco_core::BuildService for ConfirmationBackend {
+        fn name(&self) -> &'static str {
+            "confirmation-fixture"
+        }
+        fn sync_project(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            self.syncs
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &std::path::Path,
+            target: BuildTarget,
+            sign: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(open_deveco_core::BuildArtifact {
+                target,
+                output_path: "entry-signed.hap".into(),
+                signed: sign,
+            })
+        }
+        fn run_build(
+            &self,
+            req: &open_deveco_core::BuildRequest,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.build_requests.lock().unwrap().push(req.clone());
+            let target = req.target.unwrap_or(BuildTarget::Hap);
+            Ok(open_deveco_core::BuildReport {
+                success: true,
+                artifact: Some(open_deveco_core::BuildArtifact {
+                    target,
+                    output_path: "entry-signed.hap".into(),
+                    signed: true,
+                }),
+                ..Default::default()
+            })
+        }
+    }
+
+    impl open_deveco_core::DeviceService for ConfirmationBackend {
+        fn name(&self) -> &'static str {
+            "confirmation-fixture"
+        }
+        fn list_devices(&self) -> open_deveco_core::CoreResult<Vec<open_deveco_core::DeviceInfo>> {
+            Ok(Vec::new())
+        }
+        fn install_package(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.installs
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        fn launch_ability(
+            &self,
+            config: &open_deveco_core::LaunchConfig,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.launches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.launch_configs.lock().unwrap().push(config.clone());
+            Ok("ability started".into())
+        }
+        fn resolve_pid(&self, _: &str, _: &str) -> open_deveco_core::CoreResult<Option<u32>> {
+            Ok(Some(42))
+        }
+        fn start_hilog(&self, _: &str, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    impl open_deveco_core::DapService for ConfirmationBackend {
+        fn name(&self) -> &'static str {
+            "confirmation-fixture"
+        }
+        fn start_session(
+            &self,
+            _: open_deveco_core::DebugSessionConfig,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugSessionHandle> {
+            let n = self
+                .sessions
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            Ok(open_deveco_core::DebugSessionHandle {
+                session_id: format!("session-{n}"),
+            })
+        }
+        fn stop_session(
+            &self,
+            _: &open_deveco_core::DebugSessionHandle,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    fn install_confirmation_services() -> (
+        RestoreServices,
+        std::sync::Arc<ConfirmationBackend>,
+        std::sync::Arc<std::sync::Mutex<Vec<open_deveco_core::RunConfigurations>>>,
+    ) {
+        let old = crate::services::app_services();
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = std::sync::Arc::new(ConfirmationBackend::default());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(MemoryProjectService {
+                saved: saved.clone(),
+            }),
+            build: backend.clone(),
+            device: backend.clone(),
+            dap: backend.clone(),
+            ..old.clone()
+        });
+        (RestoreServices(old), backend, saved)
+    }
+
+    fn confirmation_project() -> open_deveco_core::ProjectInfo {
+        open_deveco_core::ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: "demo".into(),
+            bundle_name: Some("com.example.demo".into()),
+            modules: vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: "entry".into(),
+                targets: vec![open_deveco_core::ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: vec!["default".into()],
+                }],
+                abilities: vec!["EntryAbility".into()],
+                device_types: vec![],
+            }],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                ..Default::default()
+            }],
+            build_modes: vec!["debug".into(), "release".into()],
+        }
+    }
+
+    fn wait_counter(
+        counter: &std::sync::atomic::AtomicUsize,
+        expected: usize,
+        what: &str,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let current = counter.load(std::sync::atomic::Ordering::Relaxed);
+            if current >= expected {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("timed out waiting for {what}: got {current}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn confirmation_status() -> String {
+        format!(
+            "open={} pending={} active={} busy={} run={} debug={} err={}",
+            profiles::is_open(),
+            match profiles::pending_launch_intent() {
+                Some(profiles::LaunchIntent::Run) => "Run",
+                Some(profiles::LaunchIntent::Debug) => "Debug",
+                None => "none",
+            },
+            profiles::active_name(),
+            store::build_busy(),
+            store::run_output::tabs().len(),
+            store::debug_sessions::tabs().len(),
+            profiles::error().unwrap_or_default()
+        )
+    }
+
+    #[component]
+    fn ConfirmationHarness() -> impl IntoElement {
+        let origin = element_ref();
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            let project = confirmation_project();
+            let options =
+                |name: &str, show: bool, args: &[&str]| open_deveco_core::RunConfiguration {
+                    name: name.into(),
+                    module_name: "entry".into(),
+                    product_name: "default".into(),
+                    target_name: "default".into(),
+                    ability_name: "EntryAbility".into(),
+                    show_before_launch: show,
+                    sync_before_build: show,
+                    launch_args: args.iter().map(|arg| (*arg).into()).collect(),
+                    ..Default::default()
+                };
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        options("entry", true, &["--entry"]),
+                        options("second", true, &["--second"]),
+                    ],
+                    active: 0,
+                },
+            );
+            profiles::seed_devices_for_test(
+                vec![open_deveco_core::DeviceInfo {
+                    id: "phone".into(),
+                    name: "phone".into(),
+                    state: open_deveco_core::DeviceState::Online,
+                    is_emulator: false,
+                }],
+                "phone",
+            );
+        });
+        let _timer = set_interval(Duration::from_millis(20), store::poll_runtime_streams);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        crate::controls::text_field_with_ref(origin)
+                            .test_id("confirm-origin")
+                            .auto_focus(true)
+                            .w(px(120.)),
+                    )
+                    .child(
+                        crate::controls::primary_button("Run active", store::trigger_run)
+                            .test_id("confirm-run"),
+                    )
+                    .child(
+                        crate::controls::primary_button("Run twice", || {
+                            store::trigger_run();
+                            store::trigger_run();
+                        })
+                        .test_id("confirm-run-twice"),
+                    )
+                    .child(
+                        crate::controls::primary_button("Run second", || {
+                            store::run_config(1);
+                        })
+                        .test_id("confirm-run-second"),
+                    )
+                    .child(
+                        crate::controls::primary_button("Debug active", store::trigger_debug)
+                            .test_id("confirm-debug"),
+                    )
+                    .child(
+                        crate::controls::primary_button("Open config", profiles::open)
+                            .test_id("confirm-open"),
+                    ),
+            )
+            .child(text(confirmation_status).test_id("confirm-status"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    fn start_confirmation_harness() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConfirmationHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn show_before_launch_checkbox_is_visible_defaults_off_and_persists() -> Result<(), String> {
+        let (_restore, _backend, saved) = install_confirmation_services();
+
+        #[component]
+        fn OffHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                profiles::seed_profiles_for_test(
+                    confirmation_project(),
+                    open_deveco_core::RunConfigurations {
+                        items: vec![open_deveco_core::RunConfiguration {
+                            name: "entry".into(),
+                            ..Default::default()
+                        }],
+                        active: 0,
+                    },
+                );
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(|| {
+                    format!("show={}", profiles::draft().config.show_before_launch)
+                }))
+                .child(
+                    crate::controls::primary_button("Open config", profiles::open)
+                        .test_id("confirm-open"),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(when(profiles::is_open, content)),
+                )
+        }
+
+        let mut app = Headless::start({
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<OffHarness>());
+            config.viewport = Size::new(px(1000.), px(1700.));
+            config
+        })
+        .unwrap();
+        app.wait_for("id:confirm-open")?;
+        app.press("id:confirm-open")?;
+        app.wait_for("id:run_config.show_before_launch")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.show_before_launch")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        app.press("id:run_config.show_before_launch")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.show_before_launch")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        app.press("id:ok-profile")?;
+        app.wait_until(
+            "show page option is persisted per configuration",
+            Duration::from_secs(2),
+            |_| {
+                saved
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|profiles| profiles.items[0].show_before_launch)
+            },
+        )
+    }
+
+    #[test]
+    fn confirmation_cancels_cleanly_validates_and_launches_confirmed_parameters_once()
+    -> Result<(), String> {
+        let (_restore, backend, saved) = install_confirmation_services();
+        let mut app = start_confirmation_harness();
+        let gone = Duration::from_secs(2);
+
+        app.wait_for("id:confirm-origin")?;
+        app.type_text("id:confirm-origin", "a")?;
+        app.wait_for("text:/open=false pending=none/")?;
+
+        // Cancel discards the pending launch and restores editor focus.
+        app.press("id:confirm-run")?;
+        app.wait_for("id:ok-profile")?;
+        app.wait_for("text:/open=true pending=Run/")?;
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(backend.syncs.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(
+            backend.installs.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        app.press("id:cancel-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        app.wait_for("text:/open=false pending=none/")?;
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        app.press_key("b")?;
+        assert_eq!(
+            app.screen().input_text("id:confirm-origin")?,
+            Some("ab"),
+            "focus should return to the editor after closing the confirmation page"
+        );
+
+        // Repeated launch clicks share one confirmation page; validation errors
+        // keep it open, then confirmation launches once with edited parameters.
+        app.press("id:confirm-run-twice")?;
+        app.wait_for("id:ok-profile")?;
+        app.wait_for("text:/open=true pending=Run/")?;
+        app.clear("id:configuration-name")?;
+        app.press("id:ok-profile")?;
+        app.wait_for("Enter a unique, non-empty configuration name.")?;
+        app.wait_for("id:ok-profile")?;
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 0);
+        app.type_text("id:configuration-name", "confirmed-entry")?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        wait_counter(&backend.builds, 1, "build")?;
+        wait_counter(&backend.syncs, 1, "sync")?;
+        wait_counter(&backend.installs, 1, "install")?;
+        wait_counter(&backend.launches, 1, "launch")?;
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(backend.syncs.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            backend.installs.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(backend.build_requests.lock().unwrap().len(), 1);
+        assert_eq!(
+            backend.launch_configs.lock().unwrap()[0].launch_args,
+            vec!["--entry"]
+        );
+        {
+            let recorded = saved.lock().unwrap();
+            let last = recorded.last().expect("confirmed profiles");
+            assert_eq!(last.items[0].name, "confirmed-entry");
+            assert!(last.items[0].show_before_launch);
+            assert!(last.items[0].sync_before_build);
+        }
+        app.wait_for("text:/active=confirmed-entry/")?;
+        app.wait_for("text:/open=false pending=none/")?;
+        app.wait_for("text:/busy=false/")?;
+
+        // Another row launches its own confirmation page and parameters.
+        app.press("id:confirm-run-second")?;
+        app.wait_for("id:ok-profile")?;
+        app.wait_for("text:/open=true pending=Run/")?;
+        assert_eq!(
+            app.screen().input_text("id:configuration-name")?,
+            Some("second")
+        );
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        wait_counter(&backend.launches, 2, "second launch")?;
+        wait_counter(&backend.builds, 2, "second build")?;
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(backend.build_requests.lock().unwrap().len(), 2);
+        assert_eq!(
+            backend.launch_configs.lock().unwrap()[1].launch_args,
+            vec!["--second"]
+        );
+        app.wait_for("text:/active=second/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn confirmation_preserves_debug_intent_and_runs_before_launch_once() -> Result<(), String> {
+        let (_restore, backend, _saved) = install_confirmation_services();
+        let mut app = start_confirmation_harness();
+        let gone = Duration::from_secs(2);
+
+        app.wait_for("id:confirm-debug")?;
+        app.press("id:confirm-debug")?;
+        app.wait_for("id:ok-profile")?;
+        app.wait_for("text:/open=true pending=Debug/")?;
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            backend.sessions.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        wait_counter(&backend.sessions, 1, "debug session")?;
+        wait_counter(&backend.launches, 1, "debug launch")?;
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            backend.sessions.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            backend.launches.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(backend.launch_configs.lock().unwrap()[0].debug_mode);
+        app.wait_for("text:/open=false pending=none/")?;
         Ok(())
     }
 }
