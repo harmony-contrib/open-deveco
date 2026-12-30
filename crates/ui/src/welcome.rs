@@ -63,6 +63,10 @@ pub fn welcome_screen() -> impl IntoElement {
                 .child(welcome_content()),
         )
         .child(crate::maintenance::settings_transfer())
+        .child(when(
+            store::loading::is_open,
+            crate::modals::loading::overlay,
+        ))
 }
 
 fn welcome_sidebar(compact: bool) -> impl IntoElement {

@@ -7084,3 +7084,10 @@ services:
   empty: "No services added. Use Add Service to manage workspace services."
   status_open: "Open"
   status_idle: "Closed"
+
+loading:
+  opening_project: "Opening project"
+  detecting_project: "Detecting project structure…"
+  scanning_files: "Scanning project files…"
+  restoring_session: "Restoring editor session…"
+  indexing_project: "Indexing resources and dependencies…"

@@ -7084,3 +7084,10 @@ services:
   empty: "尚未添加服务。点击“添加服务”以管理工作区服务。"
   status_open: "已打开"
   status_idle: "已关闭"
+
+loading:
+  opening_project: "正在打开项目"
+  detecting_project: "正在检测工程结构…"
+  scanning_files: "正在扫描工程文件…"
+  restoring_session: "正在恢复编辑器会话…"
+  indexing_project: "正在索引资源与依赖…"

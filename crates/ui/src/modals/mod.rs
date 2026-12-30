@@ -2,6 +2,7 @@
 
 pub(crate) fn is_open() -> bool {
     crate::projects::asking()
+        || crate::store::loading::is_open()
         || crate::store::quick_popups_open()
         || crate::companion::visible()
         || crate::tips::is_open()
@@ -69,6 +70,7 @@ pub mod dialogs;
 pub(crate) mod documentation;
 pub mod entry;
 pub(crate) mod folders;
+pub(crate) mod loading;
 pub mod lsp;
 pub(crate) mod module_load;
 pub(crate) mod navigation;

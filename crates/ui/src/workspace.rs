@@ -241,6 +241,10 @@ pub fn workspace_shell() -> impl IntoElement {
             tool_close::dialog,
         ))
         .child(presentation_assistant::overlay())
+        .child(when(
+            store::loading::is_open,
+            crate::modals::loading::overlay,
+        ))
         .child(floating_context_menu_layer())
 }
 

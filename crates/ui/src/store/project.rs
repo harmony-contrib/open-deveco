@@ -696,6 +696,569 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     super::testing::open();
 }
 
+#[derive(Default)]
+struct ProjectLoadGen(u64);
+
+struct SessionPayload {
+    files: Vec<FileEntry>,
+    open_tabs: Vec<usize>,
+    active_file_index: Option<usize>,
+    session: Option<open_deveco_core::WorkspaceSession>,
+    recent_projects: Vec<RecentProject>,
+    signing_products: Vec<open_deveco_core::ProductSigning>,
+    profiles: open_deveco_core::RunConfigurations,
+    profile_error: Option<CoreError>,
+    watches: Vec<String>,
+    bookmarks: Vec<open_deveco_core::Bookmark>,
+    debug_breakpoints: DebugBreakpoints,
+    breakpoints_err: Option<CoreError>,
+    missing_breakpoint_files: Vec<PathBuf>,
+    initial_log: String,
+}
+
+enum LoadStage {
+    Failed(String),
+    Detected {
+        project: ProjectInfo,
+        folders: Vec<PathBuf>,
+    },
+    Scanned {
+        tree_nodes: Vec<ProjectTreeNode>,
+        collapsed_dirs: HashSet<SharedString>,
+    },
+    SessionReady(Box<SessionPayload>),
+    Finished {
+        resources: Vec<ResourceEntry>,
+        ohpm_modules: Vec<OhpmModuleDeps>,
+        watch_err: Option<CoreError>,
+        db_err: Option<CoreError>,
+        cleaned_breakpoints: bool,
+        debug_breakpoints: DebugBreakpoints,
+        missing_breakpoint_files: Vec<PathBuf>,
+    },
+}
+
+/// Switches to the workspace immediately, displays the loading modal, and loads
+/// project detection, tree scan, session restoration, resources, and OHPM
+/// metadata progressively on a background thread without blocking the UI.
+pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
+    let Some((folder, rest)) = paths.split_first() else {
+        return;
+    };
+    let folder = folder.clone();
+    let rest = rest.to_vec();
+    let gen_sig = crate::projects::local::<ProjectLoadGen>();
+    let generation = gen_sig.with_untracked(|g| g.0.wrapping_add(1));
+    gen_sig.set(ProjectLoadGen(generation));
+
+    let services = app_services();
+    let (saved_prefs, toolchain, switching_project) = state().with_untracked(|s| {
+        (
+            s.preferences.clone(),
+            s.toolchain.clone(),
+            s.screen == AppScreen::Welcome || s.project.root != folder,
+        )
+    });
+    if switching_project {
+        super::exit_zen_mode_for_navigation();
+    }
+    let placeholder_name = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project")
+        .to_owned();
+    let root_display = folder.display().to_string();
+    state().update(|s| {
+        if switching_project {
+            super::cpp::reset(s);
+            s.analysis = Default::default();
+            s.output = Default::default();
+            s.reload = None;
+            s.hvigor = None;
+            s.hvigor_pending = None;
+            s.compact_pane = None;
+            s.dock = Default::default();
+            s.dock_focus_history.clear();
+            s.active_left_tab = LeftToolTab::Project;
+            s.active_right_tab = RightPanelTab::Previewer;
+            s.active_bottom_tab = BottomTab::BuildOutput;
+            s.presentation_mode = None;
+            s.zen_mode = None;
+        }
+        s.project = ProjectInfo {
+            arkui_x: None,
+            name: placeholder_name,
+            root: folder.clone(),
+            bundle_name: None,
+            modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        };
+        s.folders = vec![folder.clone()];
+        s.tree_nodes.clear();
+        s.collapsed_dirs.clear();
+        tree_view::invalidate(s, true);
+        s.member_outlines.clear();
+        s.files.clear();
+        s.open_tabs.clear();
+        s.groups = Default::default();
+        s.active_file_index = None;
+        s.split_mode = None;
+        s.split_file_index = None;
+        s.show_new_project_modal = false;
+        s.show_clone_repo_modal = false;
+        s.local_history_modal = None;
+        s.screen = AppScreen::Workspace;
+        s.status_message = StatusText::Custom(
+            format!("{}{root_display}", nsh_core::t!("loading.opening_project")).into(),
+        );
+    });
+    super::loading::begin(
+        nsh_core::t!("loading.opening_project"),
+        nsh_core::t!("loading.detecting_project"),
+        Some(10),
+    );
+
+    let (tx, rx) = std::sync::mpsc::channel::<LoadStage>();
+    let worker_services = services.clone();
+    std::thread::spawn(move || {
+        let project = match worker_services.project.detect_project(&folder) {
+            Ok(info) => info,
+            Err(err) => {
+                let _ = tx.send(LoadStage::Failed(format!(
+                    "{}: {err}",
+                    nsh_core::t!("status.err_open_project")
+                )));
+                return;
+            }
+        };
+        let mut folders = vec![project.root.clone()];
+        let unloaded = tree_view::unloaded_roots_for(&project, &saved_prefs);
+        if let Err(err) = extend_roots(&mut folders, rest) {
+            let _ = tx.send(LoadStage::Failed(format!(
+                "{}: {err}",
+                nsh_core::t!("status.err_scan_project")
+            )));
+            return;
+        }
+        let _ = tx.send(LoadStage::Detected {
+            project: project.clone(),
+            folders: folders.clone(),
+        });
+
+        let (tree_nodes, mut files, collapsed_dirs) =
+            match scan_folders_excluding(&folders, &unloaded, &saved_prefs) {
+                Ok(tree) => tree,
+                Err(err) => {
+                    let _ = tx.send(LoadStage::Failed(format!(
+                        "{}: {err}",
+                        nsh_core::t!("status.err_scan_project")
+                    )));
+                    return;
+                }
+            };
+        let tree_count = tree_nodes.len();
+        let _ = tx.send(LoadStage::Scanned {
+            tree_nodes,
+            collapsed_dirs,
+        });
+
+        let db_err = worker_services.project.save_recent_project(&project).err();
+        release_workspace_documents(&worker_services);
+        worker_services.plugins.set_workspace(Some(&project.root));
+        worker_services
+            .plugins
+            .set_project(&project.root, Some((&project).into()));
+        worker_services
+            .lsp
+            .configure_workspace(&project.root, &toolchain);
+        let session = worker_services
+            .project
+            .load_workspace_session(&project.root)
+            .unwrap_or_else(|e| {
+                log::warn!("Failed to load workspace session: {e}");
+                None
+            });
+        let (mut open_tabs, mut active_file_index) = super::session::open_tabs(
+            &worker_services,
+            &project.root,
+            &mut files,
+            session.as_ref(),
+        );
+        let mut initial_log = format!(
+            "[project] {}",
+            nsh_core::t!(
+                "activity.opened",
+                root = project.root.display(),
+                count = tree_count
+            )
+        );
+        if open_tabs.is_empty()
+            && !session.as_ref().is_some_and(|s| s.tabs.is_empty())
+            && let Some(idx) = pick_initial_file_index(&files)
+            && let Some(entry) = files.get_mut(idx)
+        {
+            match worker_services.project.read_project_file(&entry.full_path) {
+                Ok(text) => {
+                    let _ =
+                        worker_services
+                            .lsp
+                            .open_document(&entry.full_path, entry.language, &text);
+                    entry.content = Some(text.into());
+                    open_tabs.push(idx);
+                    active_file_index = Some(idx);
+                }
+                Err(err) => {
+                    initial_log = format!(
+                        "[project] {} {}: {err}",
+                        nsh_core::t!("status.err_read_file"),
+                        entry.path
+                    );
+                }
+            }
+        }
+        let recent_projects = match worker_services.project.list_recent_projects() {
+            Ok(records) => records.into_iter().map(record_to_recent).collect(),
+            Err(_) => Vec::new(),
+        };
+        let signing = worker_services
+            .build
+            .signing_provider()
+            .and_then(|provider| match provider.settings(&project.root) {
+                Ok(settings) => Some(settings),
+                Err(err) => {
+                    initial_log.push_str(&format!("\n[sign] {err}"));
+                    None
+                }
+            });
+        let defaults = || {
+            let mut profiles = configurations::defaults(&project);
+            if let Some(settings) = &signing {
+                for profile in &mut profiles.items {
+                    configurations::choose_product(&project, profile, &settings.selected_product);
+                }
+            }
+            profiles
+        };
+        let (profiles, profile_error) = match worker_services
+            .project
+            .load_run_configurations(&project.root)
+        {
+            Ok(Some(configs)) => (configs, None),
+            Ok(None) => (defaults(), None),
+            Err(e) => (defaults(), Some(e)),
+        };
+        worker_services
+            .lsp
+            .set_workspace_product(&project.root, &profiles.items[profiles.active].product_name);
+        let watches = worker_services
+            .project
+            .load_watches(&project.root)
+            .unwrap_or_else(|e| {
+                log::warn!("load watches: {e}");
+                Vec::new()
+            });
+        let bookmarks = worker_services
+            .project
+            .load_bookmarks(&project.root)
+            .unwrap_or_else(|e| {
+                log::warn!("load bookmarks: {e}");
+                Vec::new()
+            });
+        let (mut debug_breakpoints, breakpoints_err) =
+            match worker_services.project.load_breakpoints(&project.root) {
+                Ok(loaded) => (loaded, None),
+                Err(e) => {
+                    log::warn!("load breakpoints: {e}");
+                    (DebugBreakpoints::default(), Some(e))
+                }
+            };
+        let (missing_breakpoint_files, cleaned_breakpoints) =
+            super::debug::reconcile_loaded_breakpoints(&files, &mut debug_breakpoints);
+
+        let _ = tx.send(LoadStage::SessionReady(Box::new(SessionPayload {
+            files,
+            open_tabs,
+            active_file_index,
+            session,
+            recent_projects,
+            signing_products: signing
+                .map(|settings| settings.products)
+                .unwrap_or_default(),
+            profiles,
+            profile_error,
+            watches,
+            bookmarks,
+            debug_breakpoints: debug_breakpoints.clone(),
+            breakpoints_err,
+            missing_breakpoint_files: missing_breakpoint_files.clone(),
+            initial_log,
+        })));
+
+        let resources = worker_services
+            .project
+            .index_resources(&project.root)
+            .unwrap_or_default();
+        worker_services.lsp.update_resource_index(resources.clone());
+        let watch_err = worker_services.project.watch_folders(&folders).err();
+        let ohpm_modules = worker_services
+            .project
+            .list_ohpm_modules(&project.root)
+            .unwrap_or_default();
+        let _ = tx.send(LoadStage::Finished {
+            resources,
+            ohpm_modules,
+            watch_err,
+            db_err,
+            cleaned_breakpoints,
+            debug_breakpoints,
+            missing_breakpoint_files,
+        });
+    });
+
+    spawn(async move {
+        loop {
+            let mut batch = Vec::new();
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(stage) => batch.push(stage),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if gen_sig.with_untracked(|g| g.0 != generation) {
+                return;
+            }
+            let mut done = false;
+            for stage in batch {
+                match stage {
+                    LoadStage::Failed(msg) => {
+                        super::loading::finish();
+                        state().update(|s| s.screen = AppScreen::Welcome);
+                        welcome_error(msg);
+                        return;
+                    }
+                    LoadStage::Detected { project, folders } => {
+                        super::inspection::reset();
+                        super::todo::reset();
+                        crate::panels::quality::reset();
+                        super::migration::reset();
+                        super::preview::reset();
+                        crate::plugins::workspace_changed();
+                        crate::windows::signing::close();
+                        crate::windows::breakpoints::close();
+                        state().update(|s| {
+                            s.project = project;
+                            s.folders = folders;
+                            s.sync_follow_up_cpp = None;
+                        });
+                        super::loading::update(nsh_core::t!("loading.scanning_files"), Some(30));
+                    }
+                    LoadStage::Scanned {
+                        tree_nodes,
+                        collapsed_dirs,
+                    } => {
+                        state().update(|s| {
+                            s.tree_nodes = tree_nodes;
+                            s.collapsed_dirs = collapsed_dirs;
+                            tree_view::invalidate(s, true);
+                            tree_view::apply_saved_preferences(s);
+                        });
+                        super::loading::update(nsh_core::t!("loading.restoring_session"), Some(60));
+                    }
+                    LoadStage::SessionReady(payload) => {
+                        let SessionPayload {
+                            files,
+                            open_tabs,
+                            active_file_index,
+                            session,
+                            recent_projects,
+                            signing_products,
+                            profiles,
+                            profile_error,
+                            watches,
+                            bookmarks,
+                            debug_breakpoints,
+                            breakpoints_err,
+                            missing_breakpoint_files,
+                            initial_log,
+                        } = *payload;
+                        if !recent_projects.is_empty() {
+                            let recent_copy = recent_projects.clone();
+                            crate::projects::other_windows(|| {
+                                state().update(|s| s.recent_projects = recent_copy.clone())
+                            });
+                        }
+                        state().update(|s| {
+                            if !recent_projects.is_empty() {
+                                s.recent_projects = recent_projects;
+                            }
+                            s.watches = watches;
+                            s.breakpoints = debug_breakpoints.breakpoints;
+                            s.removed_line_breakpoints.clear();
+                            s.exceptions = debug_breakpoints.exceptions;
+                            s.native_exceptions = debug_breakpoints.native_exceptions;
+                            s.maximized_tool = None;
+                            super::navigation::install(s, bookmarks);
+                            s.formats = Default::default();
+                            s.config_changes.clear();
+                            s.cmake_changes.clear();
+                            s.banner_dismissed.clear();
+                            s.simplified_editors.clear();
+                            s.pending_jump = None;
+                            super::ai::reset();
+                            s.member_outlines.clear();
+                            s.native_projects = native::index(&files);
+                            s.files = files;
+                            s.open_tabs = open_tabs;
+                            super::editor::clear_disk_sync();
+                            for &idx in &s.open_tabs {
+                                if let Some(entry) = s.files.get(idx)
+                                    && !entry.dirty
+                                    && super::format::is_text(&entry.full_path)
+                                    && !analysis::is_package(&entry.full_path)
+                                    && let Some(text) = &entry.content
+                                {
+                                    super::editor::record_disk_baseline(
+                                        entry.full_path.clone(),
+                                        text.clone(),
+                                    );
+                                }
+                            }
+                            s.groups = Default::default();
+                            s.active_file_index = active_file_index;
+                            reveal_active_ancestors(s);
+                            s.rename_target = None;
+                            s.rename_draft.clear();
+                            s.rename_error = None;
+                            s.pending_jump = None;
+                            refresh_active_lsp_analysis(&services, s);
+                            s.kit.reset();
+                            s.git_branch = None;
+                            if s.active_left_tab == LeftToolTab::Git {
+                                s.active_left_tab = LeftToolTab::Project;
+                            }
+                            if s.active_bottom_tab == BottomTab::Git {
+                                s.active_bottom_tab = BottomTab::BuildOutput;
+                            }
+                            super::session::restore_layout(s, session.as_ref());
+                            s.preview_revision = s.preview_revision.wrapping_add(1);
+                            s.creating_entry = false;
+                            s.delete_target_rel = None;
+                            s.signing_products = signing_products;
+                            s.profiles = profiles;
+                            s.profile_editor = None;
+                            s.profile_delete_confirm = None;
+                            if let Some(err) = profile_error {
+                                push_log(s, format!("[configurations] {err}"));
+                            }
+                            if let Some(err) = breakpoints_err {
+                                push_log(s, format!("[dap] {err}"));
+                            } else if !missing_breakpoint_files.is_empty() {
+                                push_log(
+                                    s,
+                                    format!(
+                                        "[dap] {}",
+                                        super::debug::missing_breakpoints_message(
+                                            &s.project.root,
+                                            &missing_breakpoint_files,
+                                        )
+                                    ),
+                                );
+                            }
+                            push_log(s, initial_log);
+                        });
+                        super::loading::update(nsh_core::t!("loading.indexing_project"), Some(85));
+                    }
+                    LoadStage::Finished {
+                        resources,
+                        ohpm_modules,
+                        watch_err,
+                        db_err,
+                        cleaned_breakpoints,
+                        debug_breakpoints,
+                        missing_breakpoint_files,
+                    } => {
+                        let root_display = current_project_root_untracked().display().to_string();
+                        state().update(|s| {
+                            replace_resources(s, resources);
+                            s.ohpm_modules = ohpm_modules;
+                            s.preview_watched = watch_err.is_none();
+                            s.welcome_notice = db_err.as_ref().map(|e| {
+                                format!("{}: {e}", nsh_core::t!("status.err_sqlite_warn")).into()
+                            });
+                            s.status_message = StatusText::Custom(
+                                format!("{}{root_display}", nsh_core::t!("status.loaded_project"))
+                                    .into(),
+                            );
+                            push_log(
+                                s,
+                                format!(
+                                    "[resource] {}",
+                                    nsh_core::t!("activity.indexed", count = s.resources.len())
+                                ),
+                            );
+                            if let Some(err) = watch_err {
+                                push_log(
+                                    s,
+                                    format!(
+                                        "[watch] {}: {err}",
+                                        nsh_core::t!("activity.watch_error")
+                                    ),
+                                );
+                            }
+                            if let Some(err) = db_err {
+                                push_log(
+                                    s,
+                                    format!(
+                                        "[sqlite] {}: {err}",
+                                        nsh_core::t!("status.err_sqlite_warn")
+                                    ),
+                                );
+                            } else {
+                                push_log(
+                                    s,
+                                    format!(
+                                        "[sqlite] {}: {root_display}",
+                                        nsh_core::t!("activity.saved_recent")
+                                    ),
+                                );
+                            }
+                        });
+                        super::loading::finish();
+                        tree_view::refresh_libraries();
+                        if cleaned_breakpoints {
+                            let root = current_project_root_untracked();
+                            super::debug::persist_breakpoints_for(&root, &debug_breakpoints);
+                            super::debug::notify_pruned_breakpoints(
+                                &root,
+                                &missing_breakpoint_files,
+                            );
+                        }
+                        super::scratch::refresh();
+                        request_tree_members();
+                        native::prepare(false);
+                        native::queue_configure(None);
+                        super::lsp::update_plugin_inventory();
+                        super::sdk::refresh_sdk_installed();
+                        super::testing::open();
+                        done = true;
+                    }
+                }
+            }
+            if done || disconnected {
+                super::loading::finish();
+                return;
+            }
+            nsh_core::element::timer(std::time::Duration::from_millis(24)).await;
+        }
+    });
+}
+
 type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);
 
 /// Tree IDs are namespaced independently of disk paths. Identical folder
