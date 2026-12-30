@@ -89,7 +89,13 @@ pub(crate) fn format_styled(
     style: LanguageStyle,
 ) -> CoreResult<String> {
     if language != LanguageId::Json5 {
-        return script(path, language, text, style);
+        let formatted = script(path, language, text, style)?;
+        if style.import_sort && matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
+            return Ok(super::sort_imports::sort_imports(
+                path, language, &formatted,
+            ));
+        }
+        return Ok(formatted);
     }
     if path
         .extension()
@@ -169,6 +175,87 @@ mod tests {
         .unwrap();
         assert_eq!(out.trim(), "const x = [1, 2];");
     }
+    #[test]
+    fn import_sort_matches_the_preview_and_preserves_side_effects() {
+        let source = concat!(
+            "import { zeta } from './zeta';\n",
+            "import { alpha } from './alpha';\n",
+            "\n",
+            "function devices() {\n",
+            "  return [];\n",
+            "}\n",
+        );
+        let off_style = LanguageStyle::default();
+        let on_style = LanguageStyle {
+            import_sort: true,
+            ..Default::default()
+        };
+        let imports = |text: &str| {
+            text.lines()
+                .filter(|line| line.starts_with("import "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        for (name, language) in [
+            ("x.ts", LanguageId::TypeScript),
+            ("Index.ets", LanguageId::ArkTs),
+        ] {
+            let path = Path::new(name);
+            let off = format_styled(path, language, source, off_style).unwrap();
+            let on = format_styled(path, language, source, on_style).unwrap();
+            assert_eq!(
+                imports(&off),
+                [
+                    "import { zeta } from './zeta';",
+                    "import { alpha } from './alpha';",
+                ],
+                "{name}"
+            );
+            assert_eq!(
+                imports(&on),
+                [
+                    "import { alpha } from './alpha';",
+                    "import { zeta } from './zeta';",
+                ],
+                "{name}"
+            );
+            assert_eq!(format_styled(path, language, &on, on_style).unwrap(), on);
+        }
+        let side_effects = concat!(
+            "import './first';\n",
+            "import { zeta } from './zeta';\n",
+            "import './second';\n",
+            "import { alpha } from './alpha';\n",
+        );
+        let output = format_styled(
+            Path::new("x.ts"),
+            LanguageId::TypeScript,
+            side_effects,
+            on_style,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                "import './first';\n",
+                "import { alpha } from './alpha';\n",
+                "import './second';\n",
+                "import { zeta } from './zeta';\n",
+            )
+        );
+        let json5 = format_styled(
+            Path::new("x.json5"),
+            LanguageId::Json5,
+            "{ zeta: 1, alpha: 2 }",
+            LanguageStyle {
+                import_sort: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!json5.contains("import "));
+    }
+
     #[test]
     fn json_profiles_distinguish_strict_and_json5_syntax() {
         let style = LanguageStyle {
