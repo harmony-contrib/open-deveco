@@ -357,8 +357,16 @@ pub(crate) fn attach_paths(paths: Vec<PathBuf>) {
 }
 
 fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()> {
+    extend_roots_with(app_services().project.as_ref(), roots, paths)
+}
+
+fn extend_roots_with(
+    project: &dyn ProjectService,
+    roots: &mut Vec<PathBuf>,
+    paths: Vec<PathBuf>,
+) -> CoreResult<()> {
     for path in paths {
-        let next = app_services().project.detect_project(&path)?.root;
+        let next = project.detect_project(&path)?.root;
         if !roots.iter().any(|r| next.starts_with(r)) {
             roots.push(next);
         }
@@ -699,6 +707,24 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
 #[derive(Default)]
 struct ProjectLoadGen(u64);
 
+enum LoadFailure {
+    OpenProject(String),
+    ScanProject(String),
+}
+
+enum InitialLog {
+    Opened {
+        root: PathBuf,
+        count: usize,
+        sign_error: Option<String>,
+    },
+    ReadError {
+        path: SharedString,
+        error: String,
+        sign_error: Option<String>,
+    },
+}
+
 struct SessionPayload {
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
@@ -713,11 +739,11 @@ struct SessionPayload {
     debug_breakpoints: DebugBreakpoints,
     breakpoints_err: Option<CoreError>,
     missing_breakpoint_files: Vec<PathBuf>,
-    initial_log: String,
+    initial_log: InitialLog,
 }
 
 enum LoadStage {
-    Failed(String),
+    Failed(LoadFailure),
     Detected {
         project: ProjectInfo,
         folders: Vec<PathBuf>,
@@ -759,6 +785,9 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             s.screen == AppScreen::Welcome || s.project.root != folder,
         )
     });
+    // Release the previous project's UI state on the engine thread before
+    // spawning the worker thread (worker threads have no reactive runtime).
+    release_workspace_documents(&services);
     if switching_project {
         super::exit_zen_mode_for_navigation();
     }
@@ -825,20 +854,14 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         let project = match worker_services.project.detect_project(&folder) {
             Ok(info) => info,
             Err(err) => {
-                let _ = tx.send(LoadStage::Failed(format!(
-                    "{}: {err}",
-                    nsh_core::t!("status.err_open_project")
-                )));
+                let _ = tx.send(LoadStage::Failed(LoadFailure::OpenProject(err.to_string())));
                 return;
             }
         };
         let mut folders = vec![project.root.clone()];
         let unloaded = tree_view::unloaded_roots_for(&project, &saved_prefs);
-        if let Err(err) = extend_roots(&mut folders, rest) {
-            let _ = tx.send(LoadStage::Failed(format!(
-                "{}: {err}",
-                nsh_core::t!("status.err_scan_project")
-            )));
+        if let Err(err) = extend_roots_with(worker_services.project.as_ref(), &mut folders, rest) {
+            let _ = tx.send(LoadStage::Failed(LoadFailure::ScanProject(err.to_string())));
             return;
         }
         let _ = tx.send(LoadStage::Detected {
@@ -846,17 +869,18 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             folders: folders.clone(),
         });
 
-        let (tree_nodes, mut files, collapsed_dirs) =
-            match scan_folders_excluding(&folders, &unloaded, &saved_prefs) {
-                Ok(tree) => tree,
-                Err(err) => {
-                    let _ = tx.send(LoadStage::Failed(format!(
-                        "{}: {err}",
-                        nsh_core::t!("status.err_scan_project")
-                    )));
-                    return;
-                }
-            };
+        let (tree_nodes, mut files, collapsed_dirs) = match scan_folders_with(
+            worker_services.project.as_ref(),
+            &folders,
+            &unloaded,
+            &saved_prefs,
+        ) {
+            Ok(tree) => tree,
+            Err(err) => {
+                let _ = tx.send(LoadStage::Failed(LoadFailure::ScanProject(err.to_string())));
+                return;
+            }
+        };
         let tree_count = tree_nodes.len();
         let _ = tx.send(LoadStage::Scanned {
             tree_nodes,
@@ -864,11 +888,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         });
 
         let db_err = worker_services.project.save_recent_project(&project).err();
-        release_workspace_documents(&worker_services);
-        worker_services.plugins.set_workspace(Some(&project.root));
-        worker_services
-            .plugins
-            .set_project(&project.root, Some((&project).into()));
         worker_services
             .lsp
             .configure_workspace(&project.root, &toolchain);
@@ -885,14 +904,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             &mut files,
             session.as_ref(),
         );
-        let mut initial_log = format!(
-            "[project] {}",
-            nsh_core::t!(
-                "activity.opened",
-                root = project.root.display(),
-                count = tree_count
-            )
-        );
+        let mut read_error = None;
         if open_tabs.is_empty()
             && !session.as_ref().is_some_and(|s| s.tabs.is_empty())
             && let Some(idx) = pick_initial_file_index(&files)
@@ -909,11 +921,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                     active_file_index = Some(idx);
                 }
                 Err(err) => {
-                    initial_log = format!(
-                        "[project] {} {}: {err}",
-                        nsh_core::t!("status.err_read_file"),
-                        entry.path
-                    );
+                    read_error = Some((entry.path.clone(), err.to_string()));
                 }
             }
         }
@@ -921,16 +929,29 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             Ok(records) => records.into_iter().map(record_to_recent).collect(),
             Err(_) => Vec::new(),
         };
+        let mut sign_error = None;
         let signing = worker_services
             .build
             .signing_provider()
             .and_then(|provider| match provider.settings(&project.root) {
                 Ok(settings) => Some(settings),
                 Err(err) => {
-                    initial_log.push_str(&format!("\n[sign] {err}"));
+                    sign_error = Some(err.to_string());
                     None
                 }
             });
+        let initial_log = match read_error {
+            Some((path, error)) => InitialLog::ReadError {
+                path,
+                error,
+                sign_error,
+            },
+            None => InitialLog::Opened {
+                root: project.root.clone(),
+                count: tree_count,
+                sign_error,
+            },
+        };
         let defaults = || {
             let mut profiles = configurations::defaults(&project);
             if let Some(settings) = &signing {
@@ -1036,13 +1057,25 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             let mut done = false;
             for stage in batch {
                 match stage {
-                    LoadStage::Failed(msg) => {
+                    LoadStage::Failed(failure) => {
+                        let msg = match failure {
+                            LoadFailure::OpenProject(err) => {
+                                format!("{}: {err}", nsh_core::t!("status.err_open_project"))
+                            }
+                            LoadFailure::ScanProject(err) => {
+                                format!("{}: {err}", nsh_core::t!("status.err_scan_project"))
+                            }
+                        };
                         super::loading::finish();
                         state().update(|s| s.screen = AppScreen::Welcome);
                         welcome_error(msg);
                         return;
                     }
                     LoadStage::Detected { project, folders } => {
+                        services.plugins.set_workspace(Some(&project.root));
+                        services
+                            .plugins
+                            .set_project(&project.root, Some((&project).into()));
                         super::inspection::reset();
                         super::todo::reset();
                         crate::panels::quality::reset();
@@ -1173,7 +1206,41 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                     ),
                                 );
                             }
-                            push_log(s, initial_log);
+                            let formatted_log = match initial_log {
+                                InitialLog::Opened {
+                                    root,
+                                    count,
+                                    sign_error,
+                                } => {
+                                    let mut line = format!(
+                                        "[project] {}",
+                                        nsh_core::t!(
+                                            "activity.opened",
+                                            root = root.display(),
+                                            count = count
+                                        )
+                                    );
+                                    if let Some(err) = sign_error {
+                                        line.push_str(&format!("\n[sign] {err}"));
+                                    }
+                                    line
+                                }
+                                InitialLog::ReadError {
+                                    path,
+                                    error,
+                                    sign_error,
+                                } => {
+                                    let mut line = format!(
+                                        "[project] {} {path}: {error}",
+                                        nsh_core::t!("status.err_read_file")
+                                    );
+                                    if let Some(err) = sign_error {
+                                        line.push_str(&format!("\n[sign] {err}"));
+                                    }
+                                    line
+                                }
+                            };
+                            push_log(s, formatted_log);
                         });
                         super::loading::editor_ready(
                             nsh_core::t!("loading.indexing_project"),
@@ -1290,7 +1357,15 @@ fn scan_folders_excluding(
     unloaded: &[PathBuf],
     prefs: &open_deveco_core::IdePreferences,
 ) -> CoreResult<FolderTree> {
-    let project = app_services().project;
+    scan_folders_with(app_services().project.as_ref(), roots, unloaded, prefs)
+}
+
+fn scan_folders_with(
+    project: &dyn ProjectService,
+    roots: &[PathBuf],
+    unloaded: &[PathBuf],
+    prefs: &open_deveco_core::IdePreferences,
+) -> CoreResult<FolderTree> {
     assemble_tree_filtered(roots, unloaded, prefs, |root| {
         project.list_project_files_excluding(root, unloaded)
     })
