@@ -885,6 +885,21 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
             key,
         )
     };
+    let debug_item = {
+        let item = with_shortcut(
+            command(
+                store::run_action_label("toolbar.debug").to_string(),
+                profiles::can_debug_active(),
+                store::trigger_debug,
+            ),
+            "toolbar.debug",
+        );
+        if let Some(reason) = profiles::active_debug_disabled_reason() {
+            item.detail(tr_string(reason)())
+        } else {
+            item
+        }
+    };
     let goto = crate::workbench::action("navigation.goto");
     let line_column = (goto.enabled)().then(|| {
         with_shortcut(
@@ -1156,14 +1171,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     "debugger.launch",
                     crate::windows::launch::open,
                 ),
-                with_shortcut(
-                    command(
-                        store::run_action_label("toolbar.debug").to_string(),
-                        store::debug_sessions::can_launch() && store::arkui_x::allows_debug(),
-                        store::trigger_debug,
-                    ),
-                    "toolbar.debug",
-                ),
+                debug_item,
                 registered_action("run_tabs.rerun"),
                 running_list(),
                 action_if(
@@ -1794,6 +1802,8 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::arkui_x::targets(),
                 store::arkui_x::allows_run(),
                 store::arkui_x::allows_debug(),
+                profiles::can_debug_active(),
+                profiles::active_debug_disabled_reason(),
             ),
             store::native::projects(),
             (

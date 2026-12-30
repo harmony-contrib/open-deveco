@@ -421,7 +421,7 @@ actions! {
     }
     "menu.run" {
         "toolbar.run", "shift+f10", "ctrl+f5", || idle() && !store::run_output::stopping() && store::arkui_x::allows_run(), store::trigger_run;
-        "toolbar.debug", "shift+f9", "f5", || store::debug_sessions::can_launch() && store::arkui_x::allows_debug(), store::trigger_debug;
+        "toolbar.debug", "shift+f9", "f5", store::can_debug_active, store::trigger_debug;
         "run_tabs.rerun", "", "ctrl+shift+f5", store::debug_sessions::can_rerun, store::debug_sessions::rerun;
         "run_tabs.mute", "", "", store::can_mute_breakpoints, store::mute_breakpoints;
         "run_tabs.force_step", "alt+shift+f7", "", store::can_force_step_into, store::force_step_into;

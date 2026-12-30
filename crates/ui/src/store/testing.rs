@@ -312,6 +312,25 @@ pub(crate) fn run_all_for(config: &RunConfiguration) -> Result<(), String> {
     });
     outcome
 }
+
+/// Debug tests with an explicit run configuration's product, module and test
+/// kind, without changing the active configuration.
+pub(crate) fn debug_all_for(config: &RunConfiguration) -> Result<(), String> {
+    let group = match config.kind {
+        open_deveco_core::RunConfigurationKind::LocalTest => {
+            Some((config.module_name.clone(), TestKind::LocalTest))
+        }
+        open_deveco_core::RunConfigurationKind::OhosTest => {
+            Some((config.module_name.clone(), TestKind::OhosInstrumentTest))
+        }
+        _ => None,
+    };
+    let mut outcome = Err(nsh_core::t!("status.task_lost").to_string());
+    crate::projects::on_project(|| {
+        outcome = start_in_project_with(config, group, vec![], Mode::Debug);
+    });
+    outcome
+}
 pub(crate) fn run_group(module: String, kind: TestKind) {
     start(Some((module, kind)), vec![], Mode::Run)
 }

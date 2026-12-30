@@ -938,10 +938,10 @@ fn deploy_action_label(key: &'static str) -> SharedString {
     }
 }
 
-fn deploy_disabled_reason(key: &'static str, target: BuildTarget) -> Option<&'static str> {
+fn deploy_disabled_reason(key: &'static str) -> Option<&'static str> {
     match key {
-        "toolbar.run" => store::arkui_x::run_disabled_reason(target),
-        "toolbar.debug" => store::arkui_x::debug_disabled_reason(target),
+        "toolbar.run" => store::arkui_x::run_disabled_reason(store::active_target()),
+        "toolbar.debug" => profiles::active_debug_disabled_reason(),
         _ => None,
     }
 }
@@ -949,11 +949,11 @@ fn deploy_disabled_reason(key: &'static str, target: BuildTarget) -> Option<&'st
 fn deploy_action_tooltip(
     key: &'static str,
     base: impl Fn() -> SharedString,
-    target: BuildTarget,
+    reason: impl Fn() -> Option<&'static str>,
 ) -> SharedString {
     if store::run_output::stopping() {
         deploy_action_label(key)
-    } else if let Some(reason) = deploy_disabled_reason(key, target) {
+    } else if let Some(reason) = reason() {
         format!("{} — {}", base(), nsh_core::t!(reason)).into()
     } else {
         base()
@@ -989,20 +989,16 @@ fn task_action(
             store::build_busy()
                 || (deploy_action && (!profiles::has_active() || store::run_output::stopping()))
                 || match key {
-                    "toolbar.debug" => {
-                        !store::debug_sessions::can_launch() || !store::arkui_x::allows_debug()
-                    }
+                    "toolbar.debug" => !profiles::can_debug_active(),
                     "toolbar.run" => !store::arkui_x::allows_run(),
                     _ => false,
                 }
         };
         if deploy_action {
             let tip = hint_tooltip(move || {
-                deploy_action_tooltip(
-                    key,
-                    crate::controls::action_hint(key),
-                    store::active_target(),
-                )
+                deploy_action_tooltip(key, crate::controls::action_hint(key), move || {
+                    deploy_disabled_reason(key)
+                })
             });
             toolbar_action_with_hint(icon, key, move || deploy_action_label(key), tip, run)
                 .disabled(disabled)
@@ -2140,7 +2136,7 @@ fn native_actions() -> AnyElement {
 fn inline_deploy_button(
     icon: Lucide,
     key: &'static str,
-    row_target: BuildTarget,
+    disabled_reason: impl Fn() -> Option<&'static str> + Copy + 'static,
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
@@ -2153,7 +2149,7 @@ fn inline_deploy_button(
                 crate::icons::Tone::Success.color()
             }
         },
-        move || deploy_action_tooltip(key, || deploy_action_label(key), row_target),
+        move || deploy_action_tooltip(key, || deploy_action_label(key), disabled_reason),
         disabled,
         on_press,
     )
@@ -2816,13 +2812,14 @@ fn config_menu_row(
         );
     let run_button = {
         let row_target = cfg.target;
+        let run_reason = move || store::arkui_x::run_disabled_reason(row_target);
         let run_disabled = move || {
             store::run_output::conflicting_busy() || !store::arkui_x::target_allows_run(row_target)
         };
         inline_deploy_button(
             Lucide::Play,
             "toolbar.run",
-            row_target,
+            run_reason,
             run_disabled,
             move || {
                 menu.dispatch(|| store::run_config(idx));
@@ -2832,14 +2829,12 @@ fn config_menu_row(
         .element_ref(&entry.run_ref)
     };
     let debug_button = {
-        let row_target = cfg.target;
-        let debug_disabled = move || {
-            !store::debug_sessions::can_launch() || !store::arkui_x::target_allows_debug(row_target)
-        };
+        let debug_reason = move || profiles::debug_disabled_reason(idx);
+        let debug_disabled = move || !profiles::can_debug_config(idx);
         inline_deploy_button(
             Lucide::Bug,
             "toolbar.debug",
-            row_target,
+            debug_reason,
             debug_disabled,
             move || {
                 menu.dispatch(|| store::debug_config(idx));
@@ -7472,5 +7467,451 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    mod debug_dispatch_tests {
+        use super::*;
+        use open_deveco_core::{
+            AppServices, BuildArtifact, BuildService, CoreResult, DeviceInfo, DeviceService,
+            ProjectInfo, RunConfiguration, RunConfigurationKind, RunConfigurations, TestEvent,
+            TestKind, TestRunReport, TestRunRequest, TestService, TestSuite,
+        };
+        use std::{
+            path::Path,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, AtomicUsize},
+            },
+        };
+
+        #[derive(Clone, Default)]
+        struct Events(Arc<Mutex<Vec<String>>>);
+
+        impl Events {
+            fn push(&self, line: impl Into<String>) {
+                self.0.lock().unwrap().push(line.into());
+            }
+            fn snapshot(&self) -> Vec<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+
+        struct BuildDouble {
+            events: Events,
+        }
+
+        impl BuildService for BuildDouble {
+            fn name(&self) -> &'static str {
+                "debug-build-double"
+            }
+            fn sync_project(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn build(&self, _: &Path, target: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
+                self.events.push("build");
+                Ok(BuildArtifact {
+                    target,
+                    output_path: std::path::PathBuf::from("demo/entry-signed.hap"),
+                    signed: true,
+                })
+            }
+        }
+
+        struct TestDouble {
+            events: Events,
+        }
+
+        impl TestService for TestDouble {
+            fn name(&self) -> &'static str {
+                "debug-test-double"
+            }
+            fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+                Ok(Vec::new())
+            }
+            fn run(
+                &self,
+                req: &TestRunRequest,
+                _: &AtomicBool,
+                _: &mut dyn FnMut(TestEvent),
+            ) -> CoreResult<TestRunReport> {
+                let group = req
+                    .group
+                    .as_ref()
+                    .map(|(module, kind)| format!("{module}:{kind:?}"))
+                    .unwrap_or_else(|| "all".into());
+                self.events.push(format!(
+                    "test:debug={}:group={group}:targets={}",
+                    req.debug.is_some(),
+                    req.targets.len()
+                ));
+                Ok(TestRunReport::default())
+            }
+        }
+
+        struct DeviceDouble {
+            events: Events,
+        }
+
+        impl DeviceService for DeviceDouble {
+            fn name(&self) -> &'static str {
+                "debug-device-double"
+            }
+            fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+                self.events.push("device-install");
+                Ok(())
+            }
+        }
+
+        struct Doubles {
+            events: Events,
+            build: Arc<BuildDouble>,
+            tests: Arc<TestDouble>,
+            device: Arc<DeviceDouble>,
+            saves: Arc<AtomicUsize>,
+        }
+
+        impl Doubles {
+            fn new() -> Self {
+                let events = Events::default();
+                Self {
+                    events: events.clone(),
+                    build: Arc::new(BuildDouble {
+                        events: events.clone(),
+                    }),
+                    tests: Arc::new(TestDouble {
+                        events: events.clone(),
+                    }),
+                    device: Arc::new(DeviceDouble { events }),
+                    saves: Arc::new(AtomicUsize::new(0)),
+                }
+            }
+
+            fn install(&self) -> RestoreConfigServices {
+                let previous = crate::services::default_services();
+                let original = crate::services::test_services();
+                crate::services::set_app_services(AppServices {
+                    project: Arc::new(MockCrossConfigProject::new(Arc::clone(&self.saves))),
+                    build: self.build.clone(),
+                    tests: self.tests.clone(),
+                    device: self.device.clone(),
+                    ..original
+                });
+                RestoreConfigServices(previous)
+            }
+        }
+
+        fn project(root: &Path) -> ProjectInfo {
+            ProjectInfo {
+                arkui_x: None,
+                name: "dispatch-demo".into(),
+                root: root.to_path_buf(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: vec![open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: vec![open_deveco_core::ModuleTargetInfo {
+                        name: "default".into(),
+                        apply_to_products: Vec::new(),
+                    }],
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: vec!["phone".into()],
+                }],
+                products: vec![open_deveco_core::ProductInfo {
+                    name: "default".into(),
+                    bundle_name: Some("com.example.demo".into()),
+                    ..Default::default()
+                }],
+                build_modes: vec!["debug".into(), "release".into()],
+            }
+        }
+
+        fn profile(name: &str, kind: RunConfigurationKind) -> RunConfiguration {
+            RunConfiguration {
+                name: name.into(),
+                kind,
+                product_name: "default".into(),
+                module_name: "entry".into(),
+                target_name: "default".into(),
+                target: BuildTarget::Hap,
+                ..Default::default()
+            }
+        }
+
+        fn profiles() -> RunConfigurations {
+            let mut hvigor = profile("Hvigor", RunConfigurationKind::HvigorTask);
+            hvigor.hvigor_task = "assembleApp".into();
+            let mut compound = profile("Compound", RunConfigurationKind::Compound);
+            compound.compound_targets = vec!["App".into()];
+            RunConfigurations {
+                items: vec![
+                    profile("App", RunConfigurationKind::App),
+                    profile("Attach", RunConfigurationKind::Attach),
+                    profile("Local", RunConfigurationKind::LocalTest),
+                    profile("Ohos", RunConfigurationKind::OhosTest),
+                    hvigor,
+                    compound,
+                ],
+                active: 0,
+            }
+        }
+
+        fn test_suite(kind: TestKind) -> TestSuite {
+            TestSuite {
+                module: "entry".into(),
+                kind,
+                file: std::path::PathBuf::from("entry/src/test/Math.test.ets"),
+                name: "Math".into(),
+                line: 1,
+                parents: Vec::new(),
+                skipped: false,
+                cases: Vec::new(),
+            }
+        }
+
+        fn seed_workspace(root: &Path) {
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            crate::store::testing::tree().update(|tree| {
+                tree.scanning = false;
+                tree.suites = vec![
+                    test_suite(TestKind::LocalTest),
+                    test_suite(TestKind::OhosInstrumentTest),
+                ];
+            });
+            profiles::seed_profiles_for_test(project(root), profiles());
+        }
+
+        fn has_text(screen: &nsh_testing::Screen, needle: &str) -> bool {
+            screen.texts().iter().any(|text| text.contains(needle))
+        }
+
+        #[component]
+        fn RowDebugHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            let root = std::env::temp_dir().join("open-deveco-test-row-debug-dispatch");
+            seed_workspace(&root);
+            let _pump = set_interval(Duration::from_millis(15), store::poll_runtime_streams);
+            view()
+                .size_full()
+                .flex_col()
+                .child(test_run_controls())
+                .child(crate::windows::attach::window())
+                .child(text(|| {
+                    format!(
+                        "active={} attach={} busy={} status={}",
+                        profiles::active_name(),
+                        crate::windows::attach::is_open(),
+                        store::build_busy(),
+                        store::status_message()
+                    )
+                }))
+        }
+
+        #[test]
+        fn config_row_debug_dispatches_builtin_configuration_types_with_service_doubles()
+        -> Result<(), String> {
+            let doubles = Doubles::new();
+            let _restore = doubles.install();
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<RowDebugHarness>());
+            config.environment.os = Os::MacOs;
+            config.viewport = Size::new(px(1280.), px(720.));
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:toolbar.run_config")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.debug-config.1")?;
+            assert!(app.screen().enabled("id:toolbar.debug-config.1")?);
+            app.press("id:toolbar.debug-config.1")?;
+            app.wait_for("text:/attach=true/")?;
+            app.press("id:attach.cancel")?;
+            app.wait_for("text:/attach=false/")?;
+            app.press_key("escape")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.debug-config.2")?;
+            assert!(app.screen().enabled("id:toolbar.debug-config.2")?);
+            app.press("id:toolbar.debug-config.2")?;
+            app.wait_until("local test debug", Duration::from_secs(5), |screen| {
+                doubles
+                    .events
+                    .snapshot()
+                    .iter()
+                    .any(|event| event == "test:debug=true:group=entry:LocalTest:targets=0")
+                    && has_text(screen, "busy=false")
+            })?;
+            app.press_key("escape")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.debug-config.3")?;
+            assert!(app.screen().enabled("id:toolbar.debug-config.3")?);
+            app.press("id:toolbar.debug-config.3")?;
+            app.wait_until("ohos test debug", Duration::from_secs(5), |screen| {
+                doubles.events.snapshot().iter().any(|event| {
+                    event == "test:debug=true:group=entry:OhosInstrumentTest:targets=0"
+                }) && has_text(screen, "busy=false")
+            })?;
+            app.press_key("escape")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.debug-config.4")?;
+            assert!(!app.screen().enabled("id:toolbar.debug-config.4")?);
+            assert!(
+                app.screen()
+                    .press_target("id:toolbar.debug-config.4")?
+                    .is_none()
+            );
+            assert_eq!(
+                app.screen()
+                    .accessibility(Some("id:toolbar.debug-config.4"))?
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Debug — Hvigor task configurations cannot be debugged")
+            );
+
+            app.press_key("escape")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.debug-config.5")?;
+            assert!(!app.screen().enabled("id:toolbar.debug-config.5")?);
+            assert_eq!(
+                app.screen()
+                    .accessibility(Some("id:toolbar.debug-config.5"))?
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Debug — Compound configurations cannot be debugged")
+            );
+
+            assert_eq!(
+                doubles.events.snapshot(),
+                vec![
+                    "test:debug=true:group=entry:LocalTest:targets=0".to_owned(),
+                    "test:debug=true:group=entry:OhosInstrumentTest:targets=0".to_owned(),
+                ]
+            );
+            Ok(())
+        }
+
+        #[component]
+        fn MenuDebugHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            let root = std::env::temp_dir().join("open-deveco-test-menu-debug-dispatch");
+            seed_workspace(&root);
+            let _pump = set_interval(Duration::from_millis(15), store::poll_runtime_streams);
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::app_menu::expanded_menu())
+                .child(crate::windows::attach::window())
+                .child(crate::controls::secondary_button("Select Attach", || {
+                    profiles::choose(1)
+                }))
+                .child(crate::controls::secondary_button("Select Local", || {
+                    profiles::choose(2)
+                }))
+                .child(crate::controls::secondary_button("Select Ohos", || {
+                    profiles::choose(3)
+                }))
+                .child(crate::controls::secondary_button("Select Hvigor", || {
+                    profiles::choose(4)
+                }))
+                .child(crate::controls::secondary_button("Select Compound", || {
+                    profiles::choose(5)
+                }))
+                .child(crate::controls::secondary_button("Direct Debug", || {
+                    store::trigger_debug()
+                }))
+                .child(text(|| {
+                    format!(
+                        "active={} attach={} busy={} status={}",
+                        profiles::active_name(),
+                        crate::windows::attach::is_open(),
+                        store::build_busy(),
+                        store::status_message()
+                    )
+                }))
+        }
+
+        #[test]
+        fn main_menu_debug_dispatches_builtin_configuration_types_with_service_doubles()
+        -> Result<(), String> {
+            let doubles = Doubles::new();
+            let _restore = doubles.install();
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<MenuDebugHarness>());
+            config.environment.os = Os::Windows;
+            config.viewport = Size::new(px(1280.), px(720.));
+            let mut app = Headless::start(config).unwrap();
+            let debug_label = |name: &str| format!("Debug ‘{name}’");
+
+            app.wait_for("text:/active=App/")?;
+            app.press("Select Attach")?;
+            app.wait_for("text:/active=Attach/")?;
+            app.press("Run")?;
+            app.press(&debug_label("Attach"))?;
+            app.wait_for("text:/attach=true/")?;
+            app.press("id:attach.cancel")?;
+            app.wait_for("text:/attach=false/")?;
+            app.press_key("escape")?;
+
+            app.press("Select Local")?;
+            app.wait_for("text:/active=Local/")?;
+            app.press("Run")?;
+            app.press(&debug_label("Local"))?;
+            app.wait_until("local test debug", Duration::from_secs(5), |screen| {
+                doubles
+                    .events
+                    .snapshot()
+                    .iter()
+                    .any(|event| event == "test:debug=true:group=entry:LocalTest:targets=0")
+                    && has_text(screen, "busy=false")
+            })?;
+            app.press_key("escape")?;
+
+            app.press("Select Ohos")?;
+            app.wait_for("text:/active=Ohos/")?;
+            app.press("Run")?;
+            app.press(&debug_label("Ohos"))?;
+            app.wait_until("ohos test debug", Duration::from_secs(5), |screen| {
+                doubles.events.snapshot().iter().any(|event| {
+                    event == "test:debug=true:group=entry:OhosInstrumentTest:targets=0"
+                }) && has_text(screen, "busy=false")
+            })?;
+            app.press_key("escape")?;
+
+            app.press("Select Hvigor")?;
+            app.wait_for("text:/active=Hvigor/")?;
+            app.press("Run")?;
+            app.wait_for("text:/Hvigor task configurations cannot be debugged/")?;
+            assert!(!app.screen().enabled(&debug_label("Hvigor"))?);
+            app.press_key("escape")?;
+            app.press("Direct Debug")?;
+            app.wait_for("text:/status=Hvigor task configurations cannot be debugged/")?;
+
+            app.press("Select Compound")?;
+            app.wait_for("text:/active=Compound/")?;
+            app.press("Run")?;
+            app.wait_for("text:/Compound configurations cannot be debugged/")?;
+            assert!(!app.screen().enabled(&debug_label("Compound"))?);
+            app.press_key("escape")?;
+            app.press("Direct Debug")?;
+            app.wait_for("text:/status=Compound configurations cannot be debugged/")?;
+
+            assert_eq!(
+                doubles.events.snapshot(),
+                vec![
+                    "test:debug=true:group=entry:LocalTest:targets=0".to_owned(),
+                    "test:debug=true:group=entry:OhosInstrumentTest:targets=0".to_owned(),
+                ]
+            );
+            Ok(())
+        }
     }
 }

@@ -565,24 +565,69 @@ pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
     }
 }
 
-pub(crate) fn can_debug_config(index: usize) -> bool {
-    state().with(|s| {
-        let Some(cfg) = s.profiles.items.get(index) else {
-            return false;
-        };
-        if !super::debug_sessions::can_launch() {
-            return false;
-        }
-        if cfg.kind == open_deveco_core::RunConfigurationKind::Plugin {
+pub(super) fn debug_kind_disabled_reason(config: &RunConfiguration) -> Option<&'static str> {
+    match config.kind {
+        open_deveco_core::RunConfigurationKind::Compound => Some("run_config.compound_no_debug"),
+        open_deveco_core::RunConfigurationKind::HvigorTask => Some("run_config.hvigor_no_debug"),
+        open_deveco_core::RunConfigurationKind::Plugin => {
             let catalog = app_services().plugins.catalog();
-            return open_deveco_core::plugin::find_run_configuration_type(
+            let supported = open_deveco_core::plugin::find_run_configuration_type(
                 &catalog,
-                &cfg.plugin_type,
+                &config.plugin_type,
             )
             .is_some_and(|spec| spec.supports_debug);
+            (!supported).then_some("run_config.plugin_no_debug")
         }
-        super::arkui_x::target_allows_debug(cfg.target)
+        _ => None,
+    }
+}
+
+pub(super) fn debug_config_disabled_reason(config: &RunConfiguration) -> Option<&'static str> {
+    if let Some(reason) = debug_kind_disabled_reason(config) {
+        return Some(reason);
+    }
+    if config.kind == open_deveco_core::RunConfigurationKind::Plugin {
+        return None;
+    }
+    super::arkui_x::debug_disabled_reason(config.target)
+}
+
+pub(crate) fn debug_disabled_reason(index: usize) -> Option<&'static str> {
+    state().with(|s| {
+        s.profiles
+            .items
+            .get(index)
+            .and_then(debug_config_disabled_reason)
     })
+}
+
+pub(crate) fn active_debug_disabled_reason() -> Option<&'static str> {
+    state().with(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .and_then(debug_config_disabled_reason)
+    })
+}
+
+pub(crate) fn can_debug_config(index: usize) -> bool {
+    let allowed = state().with(|s| {
+        s.profiles
+            .items
+            .get(index)
+            .is_some_and(|cfg| debug_config_disabled_reason(cfg).is_none())
+    });
+    allowed && super::debug_sessions::can_launch()
+}
+
+pub(crate) fn can_debug_active() -> bool {
+    let allowed = state().with(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .is_some_and(|cfg| debug_config_disabled_reason(cfg).is_none())
+    });
+    allowed && super::debug_sessions::can_launch()
 }
 
 pub(crate) fn debug_config(index: usize) {

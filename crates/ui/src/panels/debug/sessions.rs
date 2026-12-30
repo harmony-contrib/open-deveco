@@ -47,7 +47,7 @@ pub(super) fn header() -> impl IntoElement {
                                 store::trigger_debug,
                             )
                             .test_id("debug-new-session")
-                            .disabled(|| !sessions::can_launch()),
+                            .disabled(|| !store::can_debug_active()),
                         ),
                 )
                 .child(dynamic(move || {
