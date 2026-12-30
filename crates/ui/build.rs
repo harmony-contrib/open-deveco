@@ -9,6 +9,11 @@ use lucide_static_svg::Icon;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // tree-sitter's C Wasm runtime declares wasmtime_c_api symbols as
+    // dllimport while libwasmtime_c_api is statically linked on MSVC.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/ignore:4217");
+    }
     let mut code = String::from("#[allow(dead_code, non_upper_case_globals)]\nimpl Lucide {\n");
     let mut tests = String::from("#[cfg(test)]\nconst CATALOG: &[(&str, Lucide)] = &[\n");
     for icon in Icon::all() {
