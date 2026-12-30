@@ -1,14 +1,21 @@
 //! Editable keymap with per-preset overrides. Persist first so the displayed
 //! bindings never disagree with what the next launch will load.
+use std::collections::HashMap;
+
 use super::*;
 use crate::{
-    controls::{button, item_background, primary_button, secondary_button, text_field},
+    controls::{
+        button, item_background, lucide_icon, primary_button, secondary_button,
+        secondary_icon_button, text_field,
+    },
     i18n::{tr, tr_string},
+    icons::Lucide,
 };
 use nsh_base::theme;
 use nsh_core::{
-    KeyEvent,
+    KeyEvent, LineHeight,
     keymap::{Key, shifted},
+    platform::Os,
 };
 
 #[derive(Default)]
@@ -318,9 +325,7 @@ fn save(prefs: KeymapSettings) -> Result<(), String> {
     Ok(())
 }
 
-fn protected(stroke: Keystroke) -> bool {
-    let os = super::runtime_os();
-    let apple = super::runtime_apple_keys();
+fn protected_for(stroke: Keystroke, os: Os, apple: bool) -> bool {
     let m = stroke.modifiers;
     stroke.reserved(os).is_some()
         || !(m.ctrl || m.cmd || m.alt || matches!(stroke.key, Key::F(_)))
@@ -338,14 +343,21 @@ fn protected(stroke: Keystroke) -> bool {
         .any(|k| Keystroke::parse_with(k, apple) == Ok(stroke))
 }
 
-fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool {
-    let os = super::runtime_os();
-    let apple = super::runtime_apple_keys();
+fn protected(stroke: Keystroke) -> bool {
+    protected_for(stroke, super::runtime_os(), super::runtime_apple_keys())
+}
+
+fn protected_shortcut_for(
+    shortcut: &Shortcut,
+    action_default: Option<&str>,
+    os: Os,
+    apple: bool,
+) -> bool {
     match shortcut {
         Shortcut::Mouse(_) => false,
         Shortcut::Keys(keys) if keys.len() == 1 => {
             let stroke = keys[0];
-            protected(stroke)
+            protected_for(stroke, os, apple)
                 && action_default
                     .and_then(|default| parse_shortcut(default, apple).ok())
                     .as_ref()
@@ -358,6 +370,213 @@ fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool
                 })
         }
     }
+}
+
+fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool {
+    protected_shortcut_for(
+        shortcut,
+        action_default,
+        super::runtime_os(),
+        super::runtime_apple_keys(),
+    )
+}
+
+/// Global system shortcuts that intercept a stroke before Open-DevEco sees
+/// it. Only exact, known combinations are listed: ordinary application
+/// shortcuts such as Cmd+S or Cmd+O are not system conflicts.
+const MACOS_SYSTEM_SHORTCUTS: &[(&str, &str)] = &[
+    ("cmd+space", "workbench.system_shortcut_spotlight"),
+    ("cmd+alt+space", "workbench.system_shortcut_finder_search"),
+    ("cmd+tab", "workbench.system_shortcut_app_switcher"),
+    ("cmd+shift+tab", "workbench.system_shortcut_app_switcher"),
+    ("ctrl+space", "workbench.system_shortcut_input_source"),
+    ("ctrl+alt+space", "workbench.system_shortcut_input_source"),
+    ("cmd+shift+3", "workbench.system_shortcut_screenshot"),
+    ("cmd+shift+4", "workbench.system_shortcut_screenshot"),
+    ("cmd+shift+5", "workbench.system_shortcut_screenshot"),
+    ("cmd+ctrl+shift+3", "workbench.system_shortcut_screenshot"),
+    ("cmd+ctrl+shift+4", "workbench.system_shortcut_screenshot"),
+    ("ctrl+up", "workbench.system_shortcut_mission_control"),
+    ("ctrl+down", "workbench.system_shortcut_mission_control"),
+    ("ctrl+left", "workbench.system_shortcut_mission_control"),
+    ("ctrl+right", "workbench.system_shortcut_mission_control"),
+    ("cmd+alt+esc", "workbench.system_shortcut_force_quit"),
+    ("cmd+ctrl+q", "workbench.system_shortcut_lock_screen"),
+    ("cmd+shift+q", "workbench.system_shortcut_log_out"),
+    (
+        "cmd+ctrl+space",
+        "workbench.system_shortcut_character_viewer",
+    ),
+    ("cmd+alt+d", "workbench.system_shortcut_dock"),
+    ("cmd+`", "workbench.system_shortcut_window_cycle"),
+    ("cmd+shift+/", "workbench.system_shortcut_help_search"),
+];
+
+fn system_shortcut_supported(os: Os) -> bool {
+    matches!(os, Os::MacOs)
+}
+
+fn system_shortcut_name(stroke: Keystroke, os: Os) -> Option<&'static str> {
+    if stroke.reserved(os).is_some() {
+        return Some("workbench.system_shortcut_reserved");
+    }
+    if !system_shortcut_supported(os) {
+        return None;
+    }
+    MACOS_SYSTEM_SHORTCUTS.iter().find_map(|(token, name)| {
+        (Keystroke::parse_with(token, true).ok() == Some(stroke)).then_some(*name)
+    })
+}
+
+fn shortcut_system_name(shortcut: &Shortcut, os: Os) -> Option<&'static str> {
+    match shortcut {
+        Shortcut::Keys(keys) => keys
+            .iter()
+            .find_map(|stroke| system_shortcut_name(*stroke, os)),
+        Shortcut::Mouse(_) => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConflictKind {
+    System(&'static str),
+    Reserved,
+    Duplicate(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShortcutConflict {
+    key: String,
+    kind: ConflictKind,
+}
+
+fn push_conflict(conflicts: &mut Vec<ShortcutConflict>, key: &str, kind: ConflictKind) {
+    let key = key.trim();
+    if !conflicts
+        .iter()
+        .any(|conflict| conflict.key == key && conflict.kind == kind)
+    {
+        conflicts.push(ShortcutConflict {
+            key: key.to_owned(),
+            kind,
+        });
+    }
+}
+
+fn conflict_report(
+    rows: &[RowData],
+    plugin_shortcuts: &HashMap<String, (String, String)>,
+    os: Os,
+    apple: bool,
+) -> Vec<Vec<ShortcutConflict>> {
+    struct Entry {
+        index: usize,
+        target: RowTarget,
+        shortcut: Shortcut,
+        key: String,
+    }
+
+    let mut report = vec![Vec::new(); rows.len()];
+    let mut entries = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let keys: Vec<String> = match &row.target {
+            RowTarget::Builtin(_) => row.raw_keys.clone(),
+            RowTarget::Plugin(id) => plugin_shortcuts
+                .get(id)
+                .map(|(token, _)| vec![token.clone()])
+                .unwrap_or_default(),
+        };
+        for key in keys {
+            let Ok(shortcut) = parse_shortcut_checked(&key, apple) else {
+                continue;
+            };
+            if let Some(name) = shortcut_system_name(&shortcut, os) {
+                push_conflict(&mut report[index], &key, ConflictKind::System(name));
+            } else if protected_shortcut_for(&shortcut, Some(row.default_key.as_str()), os, apple) {
+                push_conflict(&mut report[index], &key, ConflictKind::Reserved);
+            }
+            entries.push(Entry {
+                index,
+                target: row.target.clone(),
+                shortcut,
+                key,
+            });
+        }
+    }
+    for left in &entries {
+        for right in &entries {
+            if left.index == right.index || left.shortcut != right.shortcut {
+                continue;
+            }
+            if target_contextual(&left.target)
+                || target_contextual(&right.target)
+                || contexts_disjoint(&left.target, &right.target)
+            {
+                continue;
+            }
+            push_conflict(
+                &mut report[left.index],
+                &left.key,
+                ConflictKind::Duplicate(rows[right.index].label.clone()),
+            );
+        }
+    }
+    report
+}
+
+fn conflict_kind_label(kind: &ConflictKind) -> String {
+    match kind {
+        ConflictKind::System(name) => format!(
+            "{}: {}",
+            tr_string("workbench.conflict_system")(),
+            tr_string(name)()
+        ),
+        ConflictKind::Reserved => tr_string("workbench.conflict_reserved")(),
+        ConflictKind::Duplicate(other) => {
+            format!("{}: {other}", tr_string("workbench.conflict_duplicate")())
+        }
+    }
+}
+
+fn conflict_badge(conflicts: &[ShortcutConflict]) -> Option<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for conflict in conflicts {
+        let label = conflict_kind_label(&conflict.kind);
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    (!labels.is_empty()).then(|| labels.join(" · "))
+}
+
+fn row_binding_text(
+    row: &RowData,
+    plugin_shortcuts: &HashMap<String, (String, String)>,
+    apple: bool,
+) -> (String, String) {
+    match &row.target {
+        RowTarget::Builtin(_) => (display_keys(row, apple), row.raw_keys.join(" ")),
+        RowTarget::Plugin(id) => plugin_shortcuts
+            .get(id)
+            .map(|(token, label)| (label.clone(), token.clone()))
+            .unwrap_or_default(),
+    }
+}
+
+fn row_matches_query(row: &RowData, shortcuts: &str, raw_keys_text: &str, query: &str) -> bool {
+    query.is_empty()
+        || format!(
+            "{} {} {shortcuts} {} {raw_keys_text}",
+            row.group, row.label, row.display_id
+        )
+        .to_lowercase()
+        .contains(query)
+}
+
+fn conflict_shortcut_label(key: &str, os: Os, apple: bool) -> String {
+    parse_shortcut(key, apple)
+        .map(|shortcut| shortcut.label(os, apple))
+        .unwrap_or_else(|_| key.to_owned())
 }
 
 fn all_shortcuts(prefs: &KeymapSettings) -> Vec<(RowTarget, String, Shortcut)> {
@@ -843,6 +1062,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
         String::new()
     });
     let finding = signal(false);
+    let showing_conflicts = signal(false);
     let preset = move |value, label, id: &'static str| {
         let selected = move || settings().preset == value;
         secondary_button(tr(label), move || {
@@ -936,12 +1156,158 @@ pub(crate) fn settings_page() -> impl IntoElement {
                             theme().border
                         }
                     }),
+                )
+                .child(
+                    secondary_icon_button(
+                        Lucide::TriangleExclamationPoint,
+                        tr("workbench.show_system_conflicts"),
+                        move || {
+                            showing_conflicts.update(|value| *value = !*value);
+                            editor.message.set(String::new());
+                        },
+                    )
+                    .test_id("keymap.system-conflicts")
+                    .selected(move || showing_conflicts.get())
+                    .border_color(move || {
+                        if showing_conflicts.get() {
+                            theme().ring
+                        } else {
+                            theme().border
+                        }
+                    }),
                 ),
         )
         .child(when(
             move || finding.get(),
             move || find_field(editor, query),
         ))
+        .child(dynamic(move || {
+            let prefs = settings();
+            let os = super::runtime_os();
+            let apple = super::runtime_apple_keys();
+            let plugin_shortcuts = crate::plugins::effective_shortcuts_for(&prefs);
+            let all_rows = rows_for(&prefs);
+            let report = conflict_report(&all_rows, &plugin_shortcuts, os, apple);
+            let total = report
+                .iter()
+                .filter(|conflicts| !conflicts.is_empty())
+                .count();
+            if !showing_conflicts.get() && total == 0 {
+                return Vec::new();
+            }
+            let q = query.get().trim().to_lowercase();
+            let scope = if system_shortcut_supported(os) {
+                tr_string("workbench.conflict_scope_macos")()
+            } else {
+                tr_string("workbench.conflict_scope_other")()
+            };
+            let mut children = Vec::new();
+            children.push(
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(|| theme().radius)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().sidebar)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
+                                color(theme().destructive)
+                            }))
+                            .child(
+                                text(SharedString::from(if total == 0 {
+                                    tr_string("workbench.conflict_title")()
+                                } else {
+                                    tr_string("workbench.conflict_summary")()
+                                        .replace("%{count}", &total.to_string())
+                                }))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(|| theme().foreground)
+                                .flex_1(),
+                            ),
+                    )
+                    .child(
+                        text(tr("workbench.conflict_resolution"))
+                            .text_size(px(11.))
+                            .whitespace_normal()
+                            .line_height(LineHeight::Normal)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(SharedString::from(scope))
+                            .test_id("keymap.conflict-scope")
+                            .text_size(px(11.))
+                            .whitespace_normal()
+                            .line_height(LineHeight::Normal)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .into_element(),
+            );
+            let mut jumps = Vec::new();
+            for (index, row) in all_rows.iter().enumerate() {
+                if report[index].is_empty() {
+                    continue;
+                }
+                let (shortcuts, raw_keys_text) = row_binding_text(row, &plugin_shortcuts, apple);
+                if !row_matches_query(row, &shortcuts, &raw_keys_text, &q) {
+                    continue;
+                }
+                let label = row.label.clone();
+                let tokens = report[index]
+                    .iter()
+                    .map(|conflict| conflict_shortcut_label(&conflict.key, os, apple))
+                    .collect::<Vec<_>>();
+                let tokens = tokens.join(", ");
+                let badge = conflict_badge(&report[index]).unwrap_or_default();
+                let select = editor;
+                let query = query;
+                jumps.push(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            secondary_button(SharedString::from(label), move || {
+                                select.select(index);
+                                query.set(String::new());
+                            })
+                            .test_id(&format!("keymap.conflict-jump-{index}")),
+                        )
+                        .child(
+                            text(SharedString::from(tokens))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            text(SharedString::from(badge))
+                                .text_size(px(11.))
+                                .text_color(|| theme().destructive)
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .into_element(),
+                );
+            }
+            if !jumps.is_empty() {
+                children.push(
+                    scroll()
+                        .w_full()
+                        .max_h(px(132.))
+                        .child(view().w_full().flex_col().gap_1().children(jumps))
+                        .into_element(),
+                );
+            }
+            children
+        }))
         .child(
             scroll()
                 .flex_1()
@@ -953,29 +1319,23 @@ pub(crate) fn settings_page() -> impl IntoElement {
                     let mut rows = Vec::new();
                     let mut last: Option<String> = None;
                     let prefs = settings();
+                    let os = super::runtime_os();
                     let apple = super::runtime_apple_keys();
                     let plugin_shortcuts = crate::plugins::effective_shortcuts_for(&prefs);
                     let all_rows = rows_for(&prefs);
+                    let report = conflict_report(&all_rows, &plugin_shortcuts, os, apple);
+                    let any_conflicts = report.iter().any(|conflicts| !conflicts.is_empty());
+                    let conflicts_only = showing_conflicts.get();
                     for (index, row) in all_rows.iter().enumerate() {
-                        let (shortcuts, raw_keys_text) = match &row.target {
-                            RowTarget::Builtin(_) => {
-                                (display_keys(row, apple), row.raw_keys.join(" "))
-                            }
-                            RowTarget::Plugin(id) => plugin_shortcuts
-                                .get(id)
-                                .map(|(token, label)| (label.clone(), token.clone()))
-                                .unwrap_or_default(),
-                        };
+                        let conflicts = &report[index];
+                        if conflicts_only && conflicts.is_empty() {
+                            continue;
+                        }
+                        let (shortcuts, raw_keys_text) =
+                            row_binding_text(row, &plugin_shortcuts, apple);
                         let label = row.label.clone();
                         let group = row.group.clone();
-                        if !q.is_empty()
-                            && !format!(
-                                "{group} {label} {shortcuts} {} {raw_keys_text}",
-                                row.display_id
-                            )
-                            .to_lowercase()
-                            .contains(&q)
-                        {
+                        if !row_matches_query(row, &shortcuts, &raw_keys_text, &q) {
                             continue;
                         }
                         if last.as_deref() != Some(group.as_str()) {
@@ -1002,26 +1362,37 @@ pub(crate) fn settings_page() -> impl IntoElement {
                                 theme().foreground
                             }
                         };
+                        let badge = conflict_badge(conflicts);
+                        let mut row_button = button()
+                            .w_full()
+                            .px_3()
+                            .h(px(27.))
+                            .test_id(&format!("keymap.row-{index}"))
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .selected(selected)
+                            .bg(move || item_background(selected(), false))
+                            .hover(move |s| s.bg(move || item_background(selected(), true)))
+                            .on_press(move || editor.select(index))
+                            .child(
+                                text(SharedString::from(label))
+                                    .text_size(px(13.))
+                                    .text_color(color)
+                                    .flex_1()
+                                    .truncate(),
+                            );
+                        if let Some(badge) = badge {
+                            row_button = row_button.child(
+                                text(SharedString::from(badge))
+                                    .text_size(px(10.))
+                                    .text_color(|| theme().destructive)
+                                    .max_w(px(240.))
+                                    .truncate(),
+                            );
+                        }
                         rows.push(
-                            button()
-                                .w_full()
-                                .px_3()
-                                .h(px(27.))
-                                .test_id(&format!("keymap.row-{index}"))
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .selected(selected)
-                                .bg(move || item_background(selected(), false))
-                                .hover(move |s| s.bg(move || item_background(selected(), true)))
-                                .on_press(move || editor.select(index))
-                                .child(
-                                    text(SharedString::from(label))
-                                        .text_size(px(13.))
-                                        .text_color(color)
-                                        .flex_1()
-                                        .truncate(),
-                                )
+                            row_button
                                 .child(
                                     text(SharedString::from(shortcuts))
                                         .text_size(px(12.))
@@ -1031,7 +1402,14 @@ pub(crate) fn settings_page() -> impl IntoElement {
                         );
                     }
                     if rows.is_empty() {
-                        rows.push(text(tr("plugins.no_matches")).m_2().into_element());
+                        let message = if !conflicts_only {
+                            tr_string("plugins.no_matches")()
+                        } else if !any_conflicts {
+                            tr_string("workbench.no_system_conflicts")()
+                        } else {
+                            tr_string("workbench.no_conflict_matches")()
+                        };
+                        rows.push(text(SharedString::from(message)).m_2().into_element());
                     }
                     rows
                 })),
@@ -1369,5 +1747,239 @@ mod tests {
         app.wait_for("Changed true")?;
         app.press_key("mod+b")?;
         app.wait_for("Changed false")
+    }
+
+    fn keymap_with(overrides: &[(&str, &str)]) -> KeymapSettings {
+        let mut prefs = KeymapSettings {
+            preset: KeymapPreset::DevEco,
+            ..Default::default()
+        };
+        let map = prefs.overrides.entry(prefs.preset).or_default();
+        for (id, key) in overrides {
+            map.insert((*id).to_owned(), (*key).to_owned());
+        }
+        prefs
+    }
+
+    #[test]
+    fn system_shortcut_conflicts_match_exact_platform_combos() {
+        let apple = true;
+        for (key, expected) in [
+            ("cmd+space", Some("workbench.system_shortcut_spotlight")),
+            ("ctrl+space", Some("workbench.system_shortcut_input_source")),
+            ("cmd+shift+4", Some("workbench.system_shortcut_screenshot")),
+            (
+                "ctrl+right",
+                Some("workbench.system_shortcut_mission_control"),
+            ),
+            ("cmd+alt+esc", Some("workbench.system_shortcut_force_quit")),
+            ("cmd+q", Some("workbench.system_shortcut_reserved")),
+            ("cmd+h", Some("workbench.system_shortcut_reserved")),
+            ("cmd+s", None),
+            ("cmd+o", None),
+            ("cmd+d", None),
+            ("cmd+backspace", None),
+            ("alt+shift+f", None),
+        ] {
+            let shortcut = parse_shortcut(key, apple).unwrap();
+            assert_eq!(
+                shortcut_system_name(&shortcut, Os::MacOs),
+                expected,
+                "{key}"
+            );
+        }
+        let chord = parse_shortcut("ctrl+k ctrl+space", apple).unwrap();
+        assert_eq!(
+            shortcut_system_name(&chord, Os::MacOs),
+            Some("workbench.system_shortcut_input_source")
+        );
+        assert!(!system_shortcut_supported(Os::Linux));
+        assert!(!system_shortcut_supported(Os::Windows));
+        assert!(system_shortcut_supported(Os::MacOs));
+        for (key, expected) in [
+            ("ctrl+q", Some("workbench.system_shortcut_reserved")),
+            ("alt+f4", Some("workbench.system_shortcut_reserved")),
+            ("cmd+space", None),
+            ("ctrl+space", None),
+        ] {
+            let shortcut = parse_shortcut(key, false).unwrap();
+            assert_eq!(
+                shortcut_system_name(&shortcut, Os::Linux),
+                expected,
+                "{key}"
+            );
+        }
+    }
+
+    #[component]
+    fn ConflictReportHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let prefs = keymap_with(&[
+            ("editing.join", "cmd+space"),
+            ("editing.uppercase", "mod+c"),
+            ("editing.duplicate", "ctrl+alt+shift+u"),
+            ("editing.duplicate_up", "ctrl+alt+shift+u"),
+            ("lookup.replace", "mod+h"),
+            ("source.quick_def", "mod+y"),
+        ]);
+        let rows = rows_for(&prefs);
+        let plugin_shortcuts = HashMap::new();
+        let report = conflict_report(&rows, &plugin_shortcuts, Os::MacOs, true);
+        let conflicts = |id: &str| {
+            let index = rows
+                .iter()
+                .position(|row| row.display_id == id)
+                .unwrap_or_else(|| panic!("missing action {id}"));
+            &report[index]
+        };
+        assert!(conflicts("editing.join").iter().any(|conflict| {
+            conflict.kind == ConflictKind::System("workbench.system_shortcut_spotlight")
+        }));
+        assert!(
+            conflicts("editing.uppercase")
+                .iter()
+                .any(|conflict| { conflict.kind == ConflictKind::Reserved })
+        );
+        assert!(conflicts("editing.complete").iter().any(|conflict| {
+            conflict.kind == ConflictKind::System("workbench.system_shortcut_input_source")
+        }));
+        assert!(conflicts("lookup.replace").iter().any(|conflict| {
+            conflict.kind == ConflictKind::System("workbench.system_shortcut_reserved")
+        }));
+        assert!(
+            conflicts("source.quick_def")
+                .iter()
+                .any(|conflict| { conflict.kind == ConflictKind::Reserved })
+        );
+        for id in ["editing.duplicate", "editing.duplicate_up"] {
+            assert!(
+                conflicts(id)
+                    .iter()
+                    .any(|conflict| matches!(conflict.kind, ConflictKind::Duplicate(_))),
+                "{id}"
+            );
+        }
+        assert!(conflicts("menu.save_file").is_empty());
+        view().child(text("conflict-report-ok"))
+    }
+
+    #[test]
+    fn conflict_report_classifies_system_reserved_and_duplicate_bindings() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConflictReportHarness>());
+        config.environment.os = Os::MacOs;
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("conflict-report-ok")
+    }
+
+    #[component]
+    fn KeymapConflictHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let prefs = keymap_with(&[("editing.join", "cmd+space")]);
+        crate::workbench::apply_keymap(prefs);
+        view().size_full().flex_col().child(settings_page())
+    }
+
+    #[component]
+    fn CleanKeymapHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let mut prefs = KeymapSettings {
+            preset: KeymapPreset::Eclipse,
+            ..Default::default()
+        };
+        let os = crate::workbench::runtime_os();
+        let apple = crate::workbench::runtime_apple_keys();
+        for _ in 0..3 {
+            let rows = rows_for(&prefs);
+            let plugin_shortcuts = crate::plugins::effective_shortcuts_for(&prefs);
+            let report = conflict_report(&rows, &plugin_shortcuts, os, apple);
+            let overrides = prefs.overrides.entry(prefs.preset).or_default();
+            let mut changed = false;
+            for (row, conflicts) in rows.iter().zip(&report) {
+                if !conflicts.is_empty() {
+                    overrides.insert(row.override_id.clone(), String::new());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        crate::workbench::apply_keymap(prefs);
+        view().size_full().flex_col().child(settings_page())
+    }
+
+    #[test]
+    fn system_conflict_filter_combines_search_and_jumps_to_action() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KeymapConflictHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(900.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.system-conflicts")?;
+        app.wait_for("id:keymap.filter")?;
+        app.press("id:keymap.system-conflicts")?;
+        app.wait_for("System shortcut: Spotlight")?;
+        app.wait_for_gone("Save File", std::time::Duration::from_secs(1))?;
+        app.type_text("id:keymap.filter", "Join Lines")?;
+        app.wait_for("Join Lines")?;
+        app.wait_for_gone("Basic Completion", std::time::Duration::from_secs(1))?;
+        app.clear("id:keymap.filter")?;
+        app.type_text("id:keymap.filter", "no-such-action")?;
+        app.wait_for("No conflicting shortcuts match the search.")?;
+        app.clear("id:keymap.filter")?;
+        app.type_text("id:keymap.filter", "Join Lines")?;
+        let join = ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.join")
+            .unwrap();
+        app.wait_for(&format!("id:keymap.conflict-jump-{join}"))?;
+        app.press(&format!("id:keymap.conflict-jump-{join}"))?;
+        app.wait_for("Basic Completion")?;
+        app.wait_for(&format!("id:keymap.row-{join}"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_filter_reports_empty_state_and_platform_scope() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CleanKeymapHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(820.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.system-conflicts")?;
+        app.press("id:keymap.system-conflicts")?;
+        app.wait_for("No shortcut conflicts found.")?;
+        app.wait_for("id:keymap.conflict-scope")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Checks built-in macOS system shortcuts"))
+        );
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CleanKeymapHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(820.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.system-conflicts")?;
+        app.press("id:keymap.system-conflicts")?;
+        app.wait_for("id:keymap.conflict-scope")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("System shortcuts cannot be read on this platform"))
+        );
+        Ok(())
     }
 }
