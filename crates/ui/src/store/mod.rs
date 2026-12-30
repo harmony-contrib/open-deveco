@@ -26,6 +26,7 @@ pub(crate) mod banners;
 mod build;
 pub(crate) mod build_output;
 pub(crate) mod cloud;
+pub(crate) mod compound;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
 pub(crate) mod kit;
@@ -556,6 +557,7 @@ pub(super) struct IdeState {
     zen_mode: Option<presentation_mode::ZenMode>,
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
+    compound: compound::State,
     profile_editor: Option<configurations::Editor>,
     profile_delete_confirm: Option<(usize, String)>,
     devices: Vec<DeviceInfo>,
@@ -949,6 +951,7 @@ impl Default for IdeState {
             zen_mode: None,
             signing_products: Vec::new(),
             profiles,
+            compound: Default::default(),
             profile_editor: None,
             profile_delete_confirm: None,
             devices: Vec::new(),

@@ -306,6 +306,7 @@ pub(super) fn rejected(s: &mut IdeState, config: &RunConfiguration, error: &str)
 }
 
 pub(super) fn begin(
+    config: &RunConfiguration,
     name: &str,
     bundle: &str,
     ability: &str,
@@ -313,7 +314,7 @@ pub(super) fn begin(
     launch_only: bool,
 ) -> mpsc::Sender<Event> {
     let (tx, rx) = mpsc::channel();
-    let origin = state().with_untracked(|s| Origin::from(configurations::active(s)));
+    let origin = Origin::from(config);
     let cross = matches!(origin.target, BuildTarget::ArkUiX(_));
     let targets = if cross {
         vec![ability.to_owned()]

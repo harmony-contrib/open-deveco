@@ -1,7 +1,9 @@
 //! Task discovery is explicit. Simply restoring a tool window must never run
 //! a project's TypeScript plugins, especially when using the Arkdown backend.
 use super::*;
-use open_deveco_core::{BuildMode, BuildRequest, BuildTask, HvigorTask, ModuleKind, ProjectInfo};
+use open_deveco_core::{
+    BuildMode, BuildRequest, BuildTask, HvigorTask, ModuleKind, ProjectInfo, RunConfiguration,
+};
 
 #[derive(Clone)]
 pub(super) struct Listing {
@@ -19,7 +21,10 @@ pub(super) struct Pending {
 }
 
 fn modules(s: &IdeState) -> Vec<(String, String)> {
-    let active = configurations::active(s);
+    modules_for(s, &configurations::active(s).product_name)
+}
+
+fn modules_for(s: &IdeState, product: &str) -> Vec<(String, String)> {
     s.project
         .modules
         .iter()
@@ -27,7 +32,7 @@ fn modules(s: &IdeState) -> Vec<(String, String)> {
             module
                 .targets
                 .iter()
-                .filter(|target| target.applies_to(&active.product_name))
+                .filter(|target| target.applies_to(product))
                 .map(|target| (module.name.clone(), target.name.clone()))
         })
         .collect()
@@ -51,12 +56,20 @@ pub(super) fn task_applies_to(project: &ProjectInfo, product: &str, task: &Hvigo
     }
 }
 
+#[cfg(test)]
 fn task_request(s: &IdeState, task: &HvigorTask) -> Option<BuildRequest> {
-    let active = configurations::active(s);
-    if !task_applies_to(&s.project, &active.product_name, task) {
+    task_request_for(s, configurations::active(s), task)
+}
+
+fn task_request_for(
+    s: &IdeState,
+    config: &RunConfiguration,
+    task: &HvigorTask,
+) -> Option<BuildRequest> {
+    if !task_applies_to(&s.project, &config.product_name, task) {
         return None;
     }
-    let mut request = configurations::request(s, BuildTask::Build);
+    let mut request = configurations::request_for(s, config, BuildTask::Build);
     if let Some((module_name, target_name)) = &task.module {
         let module = s
             .project
@@ -354,8 +367,17 @@ pub(crate) fn daemon(command: open_deveco_core::HvigorDaemon) {
     if build_busy() {
         return;
     }
+    let config = state().with_untracked(|s| configurations::active(s).clone());
+    daemon_for(&config, command);
+}
+
+fn daemon_for(config: &RunConfiguration, command: open_deveco_core::HvigorDaemon) {
+    if build_busy() {
+        return;
+    }
     let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
-    let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
+    let request =
+        state().with_untracked(|s| configurations::request_for(s, config, BuildTask::Build));
     let (request, cancel) = start(request, build_output::Rerun::Daemon(command), job);
     let services = app_services();
     std::thread::spawn(move || {
@@ -400,6 +422,17 @@ pub(crate) fn is_explicit_command(input: &str) -> bool {
 }
 
 pub(crate) fn parse_command(input: &str) -> Option<ParsedCommand> {
+    state().with_untracked(|s| {
+        let config = configurations::active(s);
+        parse_command_for(s, config, input)
+    })
+}
+
+pub(super) fn parse_command_for(
+    s: &IdeState,
+    config: &RunConfiguration,
+    input: &str,
+) -> Option<ParsedCommand> {
     let rest = strip_command_prefix(input).unwrap_or_else(|| input.trim());
     if rest.is_empty() {
         return None;
@@ -413,15 +446,12 @@ pub(crate) fn parse_command(input: &str) -> Option<ParsedCommand> {
     }
     let mut task = HvigorTask::default();
     let name = if let Some((module, name)) = rest.trim_start_matches(':').split_once(':') {
-        task.module = state().with_untracked(|s| {
-            let scopes = modules(s);
-            let active = configurations::active(s);
-            scopes
-                .iter()
-                .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
-                .min_by_key(|(_, t)| t != &active.target_name)
-                .cloned()
-        });
+        let scopes = modules_for(s, &config.product_name);
+        task.module = scopes
+            .iter()
+            .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
+            .min_by_key(|(_, t)| t != &config.target_name)
+            .cloned();
         task.module.as_ref()?;
         name
     } else {
@@ -439,6 +469,11 @@ pub(crate) fn run(task: HvigorTask) {
 }
 
 pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
+    let config = state().with_untracked(|s| configurations::active(s).clone());
+    try_run_for(&config, task)
+}
+
+fn try_run_for(config: &RunConfiguration, task: HvigorTask) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
     }
@@ -448,7 +483,7 @@ pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
     if crate::companion::needs_node() {
         return Err(nsh_core::t!("run_anything.node_required"));
     }
-    let request = state().with_untracked(|s| task_request(s, &task));
+    let request = state().with_untracked(|s| task_request_for(s, config, &task));
     let Some(request) = request else {
         state().update(|s| {
             s.output.clear_hvigor_reruns(std::slice::from_ref(&task));
@@ -481,6 +516,35 @@ pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
         });
     });
     Ok(())
+}
+
+/// Start a saved Hvigor task configuration using its own product and target
+/// without changing the active run configuration.
+pub(super) fn run_configuration(config: &RunConfiguration) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
+    if build_busy() {
+        return Err(nsh_core::t!("run_anything.busy"));
+    }
+    if crate::companion::needs_node() {
+        return Err(nsh_core::t!("run_anything.node_required"));
+    }
+    let cmd = if config.hvigor_task.trim().is_empty() {
+        "assembleApp"
+    } else {
+        config.hvigor_task.trim()
+    };
+    let parsed = state()
+        .with_untracked(|s| parse_command_for(s, config, cmd))
+        .ok_or_else(|| nsh_core::t!("hvigor.invalid").to_string())?;
+    match parsed {
+        ParsedCommand::Daemon(command) => {
+            daemon_for(config, command);
+            Ok(())
+        }
+        ParsedCommand::Task(task) => try_run_for(config, task),
+    }
 }
 
 pub(crate) fn try_command(input: &str) -> Result<(), String> {

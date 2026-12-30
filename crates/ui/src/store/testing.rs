@@ -5,8 +5,8 @@ use super::{Activity, BottomTab, StatusText, app_services, execution, state};
 use nsh_base::editor::EditorDecoration;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, TestCase, TestEvent, TestId,
-    TestKind, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
+    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, RunConfiguration, TestCase,
+    TestEvent, TestId, TestKind, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
 };
 use std::{
     cell::RefCell,
@@ -287,6 +287,16 @@ pub(crate) fn toggle_auto() {
 pub(crate) fn run_all() {
     start(None, vec![], Mode::Run)
 }
+
+/// Run all discovered tests with an explicit run configuration's product and
+/// display options, without changing the active configuration.
+pub(crate) fn run_all_for(config: &RunConfiguration) -> Result<(), String> {
+    let mut outcome = Err(nsh_core::t!("status.task_lost").to_string());
+    crate::projects::on_project(|| {
+        outcome = start_in_project_with(config, None, vec![], Mode::Run);
+    });
+    outcome
+}
 pub(crate) fn run_group(module: String, kind: TestKind) {
     start(Some((module, kind)), vec![], Mode::Run)
 }
@@ -507,7 +517,10 @@ pub(crate) fn run_configured(group: (String, TestKind), targets: Vec<TestId>, mo
 }
 
 fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
-    crate::projects::on_project(move || start_in_project(group, targets, mode))
+    crate::projects::on_project(move || {
+        let config = state().with_untracked(|s| super::configurations::active(s).clone());
+        let _ = start_in_project_with(&config, group, targets, mode);
+    })
 }
 
 fn format_ambiguity_warning(
@@ -542,26 +555,34 @@ fn ambiguous_target_message(suites: &[TestSuite], targets: &[TestId]) -> Option<
     None
 }
 
-fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
+fn start_in_project_with(
+    config: &RunConfiguration,
+    group: Option<(String, TestKind)>,
+    targets: Vec<TestId>,
+    mode: Mode,
+) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();
-        return;
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
     }
     if crate::companion::needs_node() {
-        return;
+        return Err(nsh_core::t!("run_anything.node_required").to_string());
     }
     if super::build_busy() || super::debug_active() || recording::busy() {
-        return;
+        return Err(nsh_core::t!("run_anything.busy").to_string());
     }
     if !state().with_untracked(|s| s.tool_visible(BottomTab::Tests)) {
         state().update(|s| s.open_tool(BottomTab::Tests));
     }
-    if tree().with_untracked(|t| t.scanning || t.suites.is_empty()) {
-        return;
+    if tree().with_untracked(|t| t.scanning) {
+        return Err(nsh_core::t!("testing.scanning").to_string());
+    }
+    if tree().with_untracked(|t| t.suites.is_empty()) {
+        return Err(nsh_core::t!("testing.empty").to_string());
     }
     if state().with_untracked(|s| s.files.iter().any(|f| f.dirty)) {
         tree().update(|t| t.error = nsh_core::t!("testing.save"));
-        return;
+        return Err(nsh_core::t!("testing.save").to_string());
     }
     if let Some(warning) = tree().with_untracked(|t| ambiguous_target_message(&t.suites, &targets))
     {
@@ -577,7 +598,7 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
             false,
             SharedString::from(format!("{label} · {warning}")),
         );
-        return;
+        return Err(warning);
     }
     tree().update(|t| {
         // Auto-test never authorizes an installation on a connected device.
@@ -614,14 +635,14 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
         project: s.project.clone(),
         device_id: s.selected_device_id.clone(),
         toolchain: s.toolchain.clone(),
-        product: super::configurations::active(s).product_name.clone(),
+        product: config.product_name.clone(),
         group,
         targets,
         debug: (mode == Mode::Debug).then(|| open_deveco_core::DebugSessionConfig {
             initial_breakpoints: s.breakpoints.clone(),
             watches: s.watches.clone(),
             exceptions: s.exceptions,
-            show_globals: super::configurations::active(s).show_globals,
+            show_globals: config.show_globals,
             ..Default::default()
         }),
         coverage: mode == Mode::Coverage,
@@ -685,6 +706,7 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
         });
         let _ = tx.send(Update::Finished(result));
     });
+    Ok(())
 }
 
 fn finish_run_status(cancelled: bool, errored: bool, current_failed: bool) -> &'static str {
@@ -730,6 +752,17 @@ fn release_job(debug_session: Option<String>, status: &'static str, detail: Opti
     if let Some((success, cancelled, message)) = notice {
         super::notices::job(success, cancelled, message);
     }
+}
+
+fn record_compound_outcome(status: &'static str, detail: Option<String>) {
+    let outcome = match status {
+        "testing.cancelled" => super::compound::ChildOutcome::Cancelled,
+        "testing.failed" => super::compound::ChildOutcome::Failed(
+            detail.unwrap_or_else(|| nsh_core::t!("testing.failed").to_string()),
+        ),
+        _ => super::compound::ChildOutcome::Finished,
+    };
+    super::compound::record_outcome(outcome);
 }
 
 pub(super) fn poll() {
@@ -790,7 +823,8 @@ pub(super) fn poll() {
                     detail = Some(disconnected);
                     "testing.failed"
                 };
-                release_job(session, status, detail);
+                release_job(session, status, detail.clone());
+                record_compound_outcome(status, detail);
             }
             Update::Discovered(result) => tree().update(|s| {
                 s.scanning = false;
@@ -907,7 +941,9 @@ pub(super) fn poll() {
                         detail = Some(s.error.clone());
                     }
                 });
+                let outcome_detail = detail.clone();
                 release_job(debug_session, status, detail);
+                record_compound_outcome(status, outcome_detail);
             }
         }
     }
