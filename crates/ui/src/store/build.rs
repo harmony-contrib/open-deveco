@@ -1257,8 +1257,8 @@ pub fn poll_runtime_streams() {
         }
         (op, refreshed_mods)
     });
-    let debug_changed =
-        active_debug_sid.is_some() && state().with(|s| s.debug_snapshot != live_debug_snap);
+    let debug_changed = active_debug_sid.is_some()
+        && state().with_untracked(|s| s.debug_snapshot != live_debug_snap);
 
     if streamed.is_empty()
         && hilogs.is_empty()

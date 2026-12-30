@@ -586,7 +586,6 @@ fn navigate(split: crate::store::GroupId, handle: ComponentRef<Editor>, marker: 
     let line = marker.line;
     let column = marker.column;
     let position = EditorPosition::new(line, column);
-    store::set_editor_cursor(line, column);
     store::set_editor_cursor_pos(line.saturating_add(1), column.saturating_add(1));
     if let Some(end_column) = marker
         .end_column
