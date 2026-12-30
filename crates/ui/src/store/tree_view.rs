@@ -1367,12 +1367,36 @@ pub(super) fn invalidate(s: &mut IdeState, reset: bool) {
     changed(s);
 }
 
+#[derive(Clone, Default)]
+struct LibrariesDeferred(bool);
+
+fn set_libraries_deferred(value: bool) {
+    let slot = crate::projects::local::<LibrariesDeferred>();
+    if slot.with_untracked(|current| current.0) != value {
+        slot.set(LibrariesDeferred(value));
+    }
+}
+
+pub(super) fn resume_after_power_save() {
+    let pending =
+        crate::projects::local::<LibrariesDeferred>().with_untracked(|deferred| deferred.0);
+    if pending {
+        set_libraries_deferred(false);
+        refresh_libraries();
+    }
+}
+
 pub(super) fn refresh_libraries() {
     if state()
         .with_untracked(|s| s.screen != super::AppScreen::Workspace || s.tree_nodes.is_empty())
     {
         return;
     }
+    if super::power_save::enabled() {
+        set_libraries_deferred(true);
+        return;
+    }
+    set_libraries_deferred(false);
     // Library IDs contain the index in this roots snapshot. Ignore obsolete
     // directory listings after moving between projects or switching SDKs.
     state().update(|s| {

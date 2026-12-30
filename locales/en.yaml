@@ -152,6 +152,7 @@ menu:
   zen_mode: "Enter Zen Mode"
   exit_zen_mode: "Exit Zen Mode"
   compact_mode: "Compact Mode"
+  power_save: "Power Save Mode"
   presentation_assistant: "Presentation Assistant"
   edit: "Edit"
   find_in_files: "Find in Files…"
@@ -6343,7 +6344,11 @@ status_bar:
   lsp_restart: "Restart Language Servers"
   lsp_restarted: "Language servers restarted"
   customize: "Customize Status Bar"
+  power_save: "Power Save Mode"
   caches_invalidated: "Caches invalidated and refreshed"
+power_save:
+  title: "Power Save Mode"
+  detail: "Defers automatic document analysis, editor decorations, workspace indexing, test discovery and Git status refresh. Manual builds, searches, inspections and file conflict checks remain available."
 settings_io:
   import: "Import Settings…"
   export: "Export Settings…"

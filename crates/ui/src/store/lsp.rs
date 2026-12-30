@@ -867,7 +867,7 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
                 .language_for_path(&file.full_path)
                 .is_some_and(has_symbols));
     let words = dictionary(s);
-    defer_analysis_pending(true, true);
+    defer_analysis_pending(true, !super::power_save::enabled());
     request(
         Query::Analysis,
         services.clone(),
@@ -997,7 +997,7 @@ pub(crate) fn watch_companion() {
                 set_analysis_pending(false, false);
                 return;
             };
-            set_analysis_pending(false, true);
+            set_analysis_pending(false, !super::power_save::enabled());
             state().update(|s| {
                 if let Some(g) = s.groups.group_mut(group) {
                     g.diagnostics.clear();
@@ -2229,9 +2229,23 @@ pub(crate) fn seed_workspace_symbol_fixture(
     });
 }
 
+/// Refresh only the currently visible documents and inventory after Power
+/// Save Mode exits; coalesced pending lanes run through the query scheduler.
+pub(super) fn resume_after_power_save() {
+    if super::requests::Query::CompanionAnalysis.has_pending() {
+        set_analysis_pending(false, true);
+    }
+    let services = app_services();
+    state().with_untracked(|s| schedule_active_analysis(&services, s));
+    update_plugin_inventory();
+}
+
 /// Revoke old index entries immediately and schedule parsing off the UI thread.
 pub(super) fn update_plugin_inventory() {
     Query::Index.cancel();
+    if super::power_save::enabled() {
+        return;
+    }
     let services = app_services();
     let catalog = services.plugins.catalog();
     let index = catalog.languages.iter().any(|l| l.index_workspace);

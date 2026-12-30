@@ -1805,6 +1805,8 @@ fn persist_toolchain(close: bool) {
             services.lsp.configure_workspace(&root, &draft);
             crate::store::notices::sync_preferences(&prefs.notifications);
             let mut dropped_detail = None;
+            let power_save_mode = prefs.power_save_mode;
+            let previous_power_save = previous.power_save_mode;
             state().update(|s| {
                 if let Some(url) = &changes.ohpm_registry {
                     let host = url.trim().to_owned();
@@ -1833,6 +1835,9 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
+            if previous_power_save != power_save_mode {
+                super::power_save::apply_preference(power_save_mode);
+            }
             if close {
                 assistant_draft::discard();
             }
@@ -1995,6 +2000,7 @@ pub(crate) fn merge_preferences(
         pinned_stripe_tools,
         status_bar,
         toolbar,
+        power_save_mode,
         branch_search_actions,
         branch_show_recent,
         branch_show_tags,
@@ -2278,14 +2284,16 @@ fn sync_windows(reload_sdk: bool) {
         )
     });
     crate::projects::other_windows(|| {
-        let (changed, sdk_changed, cross_changed, spelling_changed) = state().with_untracked(|s| {
-            (
-                s.toolchain != tools,
-                s.toolchain.sdk_path != tools.sdk_path,
-                s.toolchain.arkui_x != tools.arkui_x,
-                s.preferences.spell_enabled != prefs.spell_enabled,
-            )
-        });
+        let (changed, sdk_changed, cross_changed, spelling_changed, power_changed) = state()
+            .with_untracked(|s| {
+                (
+                    s.toolchain != tools,
+                    s.toolchain.sdk_path != tools.sdk_path,
+                    s.toolchain.arkui_x != tools.arkui_x,
+                    s.preferences.spell_enabled != prefs.spell_enabled,
+                    s.preferences.power_save_mode != prefs.power_save_mode,
+                )
+            });
         crate::store::notices::sync_preferences(&prefs.notifications);
         state().update(|s| {
             update_remote_preferences(s, &prefs);
@@ -2293,6 +2301,9 @@ fn sync_windows(reload_sdk: bool) {
             s.ui_language = lang;
             s.log_level = level;
         });
+        if power_changed {
+            super::power_save::apply_preference(prefs.power_save_mode);
+        }
         if changed || reload_sdk {
             super::tree_view::refresh_libraries();
             let services = app_services();

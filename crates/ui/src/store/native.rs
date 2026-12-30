@@ -68,7 +68,33 @@ pub(crate) fn projects() -> Vec<NativeProject> {
     state().with(|s| s.native_projects.clone())
 }
 
+#[derive(Clone, Default)]
+struct PrepareDeferred(bool);
+
+fn set_prepare_deferred(value: bool) {
+    let slot = crate::projects::local::<PrepareDeferred>();
+    if slot.with_untracked(|current| current.0) != value {
+        slot.set(PrepareDeferred(value));
+    }
+}
+
+pub(super) fn resume_after_power_save() {
+    let pending = crate::projects::local::<PrepareDeferred>().with_untracked(|deferred| deferred.0);
+    if pending {
+        set_prepare_deferred(false);
+        prepare_async(false);
+    }
+    poll_configure();
+}
+
 pub(super) fn prepare(reload_cpp: bool) {
+    if !reload_cpp && super::power_save::enabled() {
+        set_prepare_deferred(true);
+        return;
+    }
+    if !reload_cpp {
+        set_prepare_deferred(false);
+    }
     let (root, languages) = state().with_untracked(|s| {
         (
             s.project.root.clone(),
@@ -86,6 +112,13 @@ pub(super) fn prepare(reload_cpp: bool) {
 /// Spawns native LSP preparation off the UI thread so starting clangd or
 /// rust-analyzer never stalls user interaction after opening a project.
 pub(super) fn prepare_async(reload_cpp: bool) {
+    if !reload_cpp && super::power_save::enabled() {
+        set_prepare_deferred(true);
+        return;
+    }
+    if !reload_cpp {
+        set_prepare_deferred(false);
+    }
     let (root, languages) = state().with_untracked(|s| {
         (
             s.project.root.clone(),
@@ -447,6 +480,9 @@ pub(super) fn queue_configure(changed: Option<&[PathBuf]>) {
 }
 
 fn poll_configure() {
+    if super::power_save::enabled() {
+        return;
+    }
     if super::trust::safe_mode_active() {
         state().update(|s| s.cmake_queue.clear());
         return;

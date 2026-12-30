@@ -183,6 +183,9 @@ pub struct IdePreferences {
     /// Use tighter spacing for toolbars, tabs, tool window rails, headers and status bar.
     #[serde(default)]
     pub compact_mode: bool,
+    /// Defer automatic background analysis while Power Save Mode is active.
+    #[serde(default)]
+    pub power_save_mode: bool,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -250,6 +253,7 @@ impl Default for IdePreferences {
             tool_window_bars: true,
             presentation_assistant: false,
             compact_mode: false,
+            power_save_mode: false,
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),
@@ -559,5 +563,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(restored.compact_mode);
+    }
+
+    #[test]
+    fn power_save_mode_defaults_false_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.power_save_mode);
+        let mut prefs = IdePreferences::default();
+        assert!(!prefs.power_save_mode);
+        prefs.power_save_mode = true;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.power_save_mode);
     }
 }

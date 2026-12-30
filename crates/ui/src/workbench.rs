@@ -184,6 +184,7 @@ actions! {
         "editor.close_tab", "ctrl+f4", "mod+w", || store::active_file_index().is_some() || crate::editor::covered_active(), store::close_active_tab;
         "menu.back_welcome", "", "", always, store::back_to_welcome;
         "menu.settings", "ctrl+alt+s", "mod+,", always, store::open_preferences;
+        "menu.power_save", "", "", always, store::toggle_power_save_mode;
     }
     "menu.edit" {
         "editing.expand", "ctrl+w", "shift+alt+right", editing::available, || editing::expand(true);

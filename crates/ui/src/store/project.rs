@@ -3375,11 +3375,26 @@ fn apply_incremental_refresh(
     super::lsp::update_plugin_inventory();
 }
 
+#[derive(Clone, Default)]
+struct TreeMembersDeferred(bool);
+
+fn set_tree_members_deferred(value: bool) {
+    let slot = crate::projects::local::<TreeMembersDeferred>();
+    if slot.with_untracked(|current| current.0) != value {
+        slot.set(TreeMembersDeferred(value));
+    }
+}
+
 /// Load member outlines for Show Members without blocking the tree projection.
 pub(crate) fn request_tree_members() {
     if !tree_view::show_members() {
         return;
     }
+    if super::power_save::enabled() {
+        set_tree_members_deferred(true);
+        return;
+    }
+    set_tree_members_deferred(false);
     let missing: Vec<(usize, PathBuf)> = state().with(|s| {
         let tree_files: HashSet<usize> = s
             .tree_nodes
@@ -3431,6 +3446,17 @@ pub(crate) fn request_tree_members() {
             }
         },
     );
+}
+
+/// Reload Show Members outlines after Power Save Mode exits when they were
+/// deferred, using the latest file table.
+pub(super) fn resume_after_power_save() {
+    let pending =
+        crate::projects::local::<TreeMembersDeferred>().with_untracked(|deferred| deferred.0);
+    if pending {
+        set_tree_members_deferred(false);
+        request_tree_members();
+    }
 }
 
 fn restore_active_tabs(
