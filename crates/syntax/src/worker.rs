@@ -40,6 +40,7 @@ enum WorkerOp {
     Query(SyntaxQueryOptions),
     NodeAt(SyntaxNodeAtOptions),
     Subtree(SyntaxSubtreeOptions),
+    LexicalRanges,
 }
 
 /// The caller serializes requests through &mut self. A separate thread handles
@@ -135,6 +136,10 @@ impl Worker {
 
     pub fn syntax_subtree(&mut self, opts: &SyntaxSubtreeOptions) -> Result<PsiSubtree, String> {
         self.control(WorkerOp::Subtree(opts.clone()))?
+    }
+
+    pub fn lexical_ranges(&mut self) -> Result<open_deveco_core::LexicalRanges, String> {
+        self.control(WorkerOp::LexicalRanges)
     }
 
     fn control<T: DeserializeOwned>(&mut self, op: WorkerOp) -> Result<T, String> {
@@ -339,6 +344,7 @@ pub fn serve() -> Result<(), String> {
                 Ok(WorkerOp::Subtree(opts)) => {
                     respond(&mut output, &Ok(engine.syntax_subtree(&opts)))
                 }
+                Ok(WorkerOp::LexicalRanges) => respond(&mut output, &Ok(engine.lexical_ranges())),
                 Err(err) => respond(&mut output, &Err::<(), _>(err.to_string())),
             };
             reply?;

@@ -903,3 +903,145 @@ fn buffer_snapshot_overrides_disk_across_unsaved_undo_save_and_roots() {
             .is_empty()
     );
 }
+
+struct MockLexicalSyntax {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl open_deveco_core::SyntaxService for MockLexicalSyntax {
+    fn lexical_ranges(
+        &self,
+        path: &std::path::Path,
+        text: &str,
+    ) -> open_deveco_core::CoreResult<Option<open_deveco_core::LexicalRanges>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if path.extension().and_then(|e| e.to_str()) != Some("ets") {
+            return Ok(None);
+        }
+        let bytes = text.as_bytes();
+        let mut comments = Vec::new();
+        let mut strings = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let start = i;
+                while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                    i += 1;
+                }
+                comments.push(start..i);
+            } else if bytes[i] == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                strings.push(start..i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(Some(open_deveco_core::LexicalRanges { comments, strings }))
+    }
+}
+
+#[test]
+fn lexical_scope_filters_search_preview_replace_and_unsaved_buffers() {
+    use open_deveco_core::{SearchLexicalScope, SyntaxService};
+    let (_dir, p, root) = fixture();
+    let file = root.join("entry/src/Sample.ets");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let source = "const count = 1\nconst label = \"count\"\n// count\n";
+    fs::write(&file, source).unwrap();
+    let syntax = std::sync::Arc::new(MockLexicalSyntax {
+        calls: Default::default(),
+    });
+    p.attach_syntax(syntax.clone());
+    let options_with = |scope| Options {
+        query: "count".into(),
+        lexical_scope: scope,
+        ..Default::default()
+    };
+    assert_eq!(
+        p.search_workspace(&root, &options_with(SearchLexicalScope::Anywhere))
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        syntax.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "ordinary full-text search must not parse syntax"
+    );
+    for (scope, count) in [
+        (SearchLexicalScope::Anywhere, 3),
+        (SearchLexicalScope::InComments, 1),
+        (SearchLexicalScope::InStringLiterals, 1),
+        (SearchLexicalScope::ExceptComments, 2),
+        (SearchLexicalScope::ExceptStringLiterals, 2),
+        (SearchLexicalScope::ExceptCommentsAndStringLiterals, 1),
+    ] {
+        let opts = options_with(scope);
+        let hits = p.search_workspace(&root, &opts).unwrap();
+        assert_eq!(hits.len(), count, "{scope:?}");
+        if let Some(hit) = hits.first() {
+            assert!(
+                p.workspace_search_line(&root, &opts, hit, None)
+                    .unwrap()
+                    .is_some(),
+                "{scope:?}"
+            );
+        }
+        let request = Request {
+            options: opts.clone(),
+            replacement: "item".into(),
+            selection: None,
+        };
+        let preview = p.preview_workspace_replace(&root, &request).unwrap();
+        assert_eq!(preview.occurrences, count, "preview {scope:?}");
+        let report = p.replace_workspace_text(&root, &request, &preview).unwrap();
+        assert_eq!(report.replacements, count, "replace {scope:?}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap().matches("item").count(),
+            count,
+            "file {scope:?}"
+        );
+        fs::write(&file, source).unwrap();
+    }
+    let buffer = "const count = 1\n// count\nlet s = \"count\"\n".to_owned();
+    let buffers = std::collections::BTreeMap::from([(file.clone(), buffer)]);
+    let opts = options_with(SearchLexicalScope::InComments);
+    let hits = p.search_workspace_buffers(&root, &opts, &buffers).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].line, 2);
+    // Unsupported languages are treated as plain code.
+    let write_syntax: &dyn SyntaxService = &*syntax;
+    assert!(
+        write_syntax
+            .lexical_ranges(&root.join("notes.txt"), "count // count")
+            .unwrap()
+            .is_none()
+    );
+    fs::write(root.join("notes.txt"), "count // count").unwrap();
+    let in_comments = Options {
+        query: "count".into(),
+        exclude_globs: vec!["*.ets".into()],
+        lexical_scope: SearchLexicalScope::InComments,
+        ..Default::default()
+    };
+    assert!(p.search_workspace(&root, &in_comments).unwrap().is_empty());
+    let except_comments = Options {
+        lexical_scope: SearchLexicalScope::ExceptComments,
+        ..in_comments
+    };
+    assert_eq!(
+        p.search_workspace(&root, &except_comments).unwrap().len(),
+        2
+    );
+}

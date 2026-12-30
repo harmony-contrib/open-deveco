@@ -1,8 +1,9 @@
 //! Find and Replace in Files. The project service owns all matching and writes.
 use crate::{
     controls::{
-        context_menu_action, context_submenu, icon_button, lucide_icon, menu_divider,
-        primary_button, secondary_button, text_field, with_context_menu,
+        context_menu_action, context_submenu, hint_tooltip, icon_button, icon_menu_radio_action,
+        lucide_icon, menu_divider, popup_menu, primary_button, secondary_button, text_field,
+        with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -12,7 +13,8 @@ use crate::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    WorkspaceReplacePreview, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
+    SearchLexicalScope, WorkspaceReplacePreview, WorkspaceReplaceRequest, WorkspaceSearchMatch,
+    WorkspaceSearchOptions,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -417,6 +419,62 @@ fn filters() -> bool {
 fn blocked() -> bool {
     busy() || state().with(|s| s.options.query.is_empty())
 }
+fn scope_key(scope: SearchLexicalScope) -> &'static str {
+    match scope {
+        SearchLexicalScope::Anywhere => "lookup.scope_anywhere",
+        SearchLexicalScope::InComments => "lookup.scope_comments",
+        SearchLexicalScope::InStringLiterals => "lookup.scope_strings",
+        SearchLexicalScope::ExceptComments => "lookup.scope_except_comments",
+        SearchLexicalScope::ExceptStringLiterals => "lookup.scope_except_strings",
+        SearchLexicalScope::ExceptCommentsAndStringLiterals => "lookup.scope_except_both",
+    }
+}
+fn scope_menu() -> impl IntoElement {
+    let label = move || {
+        let scope = state().with(|s| s.options.lexical_scope);
+        SharedString::from(format!(
+            "{}: {}",
+            nsh_core::t!("lookup.scope"),
+            nsh_core::t!(scope_key(scope))
+        ))
+    };
+    let mut menu = popup_menu().trigger(
+        view()
+            .test_id("search.lexical_scope")
+            .w(px(26.))
+            .h(px(26.))
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .rounded(|| theme().radius)
+            .cursor_pointer()
+            .focusable(true)
+            .accessible(true)
+            .label(label)
+            .tooltip(hint_tooltip(label))
+            .bg(move || {
+                if state().with(|s| s.options.lexical_scope.requires_lexical_ranges()) {
+                    theme().sidebar_primary
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .child(lucide_icon(Lucide::Funnel, 14.5, || {
+                color(theme().sidebar_foreground)
+            })),
+    );
+    for scope in SearchLexicalScope::ALL {
+        menu = menu.child(icon_menu_radio_action(
+            move || state().with(|s| s.options.lexical_scope == scope),
+            tr(scope_key(scope)),
+            move || edit(|s| s.options.lexical_scope = scope),
+        ));
+    }
+    menu
+}
 fn header() -> View {
     let field = element_ref();
     let directory = computed(|| state().with(|s| s.directory.clone()));
@@ -596,6 +654,7 @@ fn header() -> View {
                     .disabled(locked)
                     .test_id("search.regex"),
                 )
+                .child(scope_menu())
                 .child(view().flex_1())
                 .child(
                     primary_button(tr("panels.search_btn"), search)
@@ -604,6 +663,35 @@ fn header() -> View {
                         .disabled(blocked),
                 ),
         )
+        .child(when(
+            || state().with(|s| s.options.lexical_scope.requires_lexical_ranges()),
+            || {
+                view()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        text(move || {
+                            SharedString::from(format!(
+                                "{}: {}",
+                                nsh_core::t!("lookup.scope"),
+                                nsh_core::t!(scope_key(
+                                    state().with(|s| { s.options.lexical_scope })
+                                ))
+                            ))
+                        })
+                        .test_id("search.lexical_scope.active")
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        text(tr("lookup.scope_support"))
+                            .test_id("search.lexical_scope.hint")
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+            },
+        ))
         .child(when(filters, || {
             view()
                 .flex_col()
@@ -1672,6 +1760,73 @@ mod tests {
                 format!("build={}|{}", lines.len(), lines.join("\n"))
             }))
             .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn search_scope_menu_filters_preview_and_replace_requests() -> Result<(), String> {
+        let _lock = SEARCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = app_services();
+        let _restore = RestoreServices(prev);
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mock = Arc::new(SearchMockProject {
+            roots: Arc::new(Mutex::new(Vec::new())),
+            writes: writes.clone(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            matches: vec![WorkspaceSearchMatch {
+                relative_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
+                full_path: PathBuf::from("/tmp/Index.ets"),
+                line: 12,
+                column: 5,
+                preview: "Text('Hello Harmony')".to_owned(),
+            }],
+        });
+        install_search_mock(mock);
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SearchPanelHarness>());
+        config.viewport = Size::new(Points(400.0), Points(520.0));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("headless search panel should start");
+
+        app.wait_for("id:search.lexical_scope")?;
+        app.press("id:search.lexical_scope")?;
+        app.wait_for("注释")?;
+        assert!(app.screen().shows("任何地方"));
+        assert!(app.screen().shows("在字符串字面量中"));
+        assert!(app.screen().shows("排除注释"));
+        assert!(app.screen().shows("字符串字面量除外"));
+        assert!(app.screen().shows("注释和字符串字面量除外"));
+        app.press("注释")?;
+        app.wait_for("id:search.lexical_scope.active")?;
+        app.wait_for("id:search.lexical_scope.hint")?;
+        assert!(app.screen().shows("搜索范围: 注释"));
+        assert!(
+            app.screen()
+                .shows("范围过滤仅适用于有语法支持的文件；其余文件按代码处理。")
+        );
+
+        app.press("id:search.mode")?;
+        app.type_text("在工作区中搜索文本...", "Hello")?;
+        app.press("搜索")?;
+        app.wait_for("Text('Hello Harmony')")?;
+        app.type_text("id:search.value", "World")?;
+        app.press("id:search.all")?;
+        app.wait_for("id:search.confirm")?;
+        app.press("id:search.confirm")?;
+        app.wait_for("Text('Hello Harmony')")?;
+        app.wait_until(
+            "scoped replace request",
+            std::time::Duration::from_secs(2),
+            |_| writes.lock().unwrap().len() == 1,
+        )?;
+        {
+            let written = writes.lock().unwrap();
+            assert_eq!(
+                written[0].options.lexical_scope,
+                SearchLexicalScope::InComments
+            );
+            assert_eq!(written[0].replacement, "World");
+        }
+        Ok(())
     }
 
     #[test]

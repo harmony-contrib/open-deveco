@@ -112,6 +112,7 @@ fn assemble_workspace(
         [cj.clone(), rs.clone(), cpp.clone()],
     );
     project.attach_plugins(plugins.clone());
+    project.attach_syntax(syntax.clone());
     device.attach_plugins(plugins.clone());
     if let Some(ai_svc) = &ai
         && let Some(provider) = dap.plugin_dap_ai_provider()

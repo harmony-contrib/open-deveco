@@ -504,3 +504,119 @@ fn cross_extension_injections_support_zed_captures_and_combined_blocks() {
         "missing combined cross-extension keyword in second script fragment: {tokens:?}"
     );
 }
+
+fn lexical_class(
+    ranges: &open_deveco_core::LexicalRanges,
+    at: usize,
+    needle: &str,
+) -> (bool, bool) {
+    ranges.classify(at..at + needle.len())
+}
+
+#[test]
+fn lexical_ranges_cover_comments_strings_templates_and_unicode() {
+    let service = SyntaxManager::default();
+    let source = concat!(
+        "const count = 1\n",
+        "const label = \"count \\\"count\\\"\"\n",
+        "// count\n",
+        "/* count\n",
+        " count */\n",
+        "const tpl = `count ${count} count`\n",
+        "const zh = \"计数\" // 计数\n",
+        "const esc = \"count \\\"// count\\\"\"\n",
+        "const multi = `count\n",
+        "count`\n",
+    );
+    let ranges = service
+        .lexical_ranges(Path::new("sample.ets"), source)
+        .unwrap()
+        .expect("arkts has a lexical scanner");
+    let occurrences: Vec<usize> = source.match_indices("count").map(|(at, _)| at).collect();
+    assert_eq!(occurrences.len(), 13);
+    let classes: Vec<(bool, bool)> = occurrences
+        .iter()
+        .map(|&at| lexical_class(&ranges, at, "count"))
+        .collect();
+    assert_eq!(
+        classes.iter().filter(|(c, s)| !c && !s).count(),
+        2,
+        "plain code: declaration and template interpolation"
+    );
+    assert_eq!(
+        classes.iter().filter(|(c, _)| *c).count(),
+        3,
+        "line comment and both block comment lines"
+    );
+    assert_eq!(
+        classes.iter().filter(|(_, s)| *s).count(),
+        8,
+        "plain strings, escaped quotes, string comment marker and templates"
+    );
+    assert_eq!(classes[0], (false, false));
+    assert_eq!(classes[1], (false, true));
+    assert_eq!(classes[2], (false, true));
+    assert_eq!(classes[3], (true, false));
+    assert_eq!(classes[4], (true, false));
+    assert_eq!(classes[5], (true, false));
+    assert_eq!(
+        classes[6],
+        (false, true),
+        "template fragment before interpolation"
+    );
+    assert_eq!(classes[7], (false, false), "template interpolation is code");
+    assert_eq!(
+        classes[8],
+        (false, true),
+        "template fragment after interpolation"
+    );
+    assert_eq!(
+        classes[11],
+        (false, true),
+        "escaped quote keeps string open"
+    );
+    assert_eq!(
+        classes[12],
+        (false, true),
+        "comment marker inside string stays string"
+    );
+
+    let zh: Vec<usize> = source.match_indices("计数").map(|(at, _)| at).collect();
+    assert_eq!(zh.len(), 2);
+    assert_eq!(lexical_class(&ranges, zh[0], "计数"), (false, true));
+    assert_eq!(lexical_class(&ranges, zh[1], "计数"), (true, false));
+
+    let block_line = source.find("count\n count").unwrap();
+    assert_eq!(
+        lexical_class(&ranges, block_line, "count\n count"),
+        (true, false),
+        "multiline block comment match"
+    );
+    let template_line = source.find("count\ncount").unwrap();
+    assert_eq!(
+        lexical_class(&ranges, template_line, "count\ncount"),
+        (false, true),
+        "multiline template literal match"
+    );
+}
+
+#[test]
+fn lexical_ranges_use_textmate_scopes_and_report_unsupported_paths() {
+    let service = SyntaxManager::default();
+    assert!(
+        service
+            .lexical_ranges(Path::new("notes.txt"), "// count\n\"count\"")
+            .unwrap()
+            .is_none(),
+        "plain text has no lexical language"
+    );
+    let source = "// 计数\nlet label = \"count\"\n";
+    let ranges = service
+        .lexical_ranges(Path::new("main.cj"), source)
+        .unwrap()
+        .expect("cangjie textmate grammar classifies comments and strings");
+    let comment = source.find("计数").unwrap();
+    assert_eq!(lexical_class(&ranges, comment, "计数"), (true, false));
+    let string = source.find("count").unwrap();
+    assert_eq!(lexical_class(&ranges, string, "count"), (false, true));
+}

@@ -57,6 +57,7 @@ pub struct ProjectManager {
     history: history::Tracker,
     sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     plugins: std::sync::RwLock<Option<std::sync::Arc<dyn open_deveco_core::plugin::PluginService>>>,
+    syntax: std::sync::RwLock<Option<std::sync::Arc<dyn open_deveco_core::SyntaxService>>>,
 }
 
 impl std::fmt::Debug for ProjectManager {
@@ -110,6 +111,7 @@ impl ProjectManager {
             history: Default::default(),
             sdk_cancels: Default::default(),
             plugins: std::sync::RwLock::new(None),
+            syntax: std::sync::RwLock::new(None),
         }
     }
 
@@ -119,6 +121,18 @@ impl ProjectManager {
         plugins: std::sync::Arc<dyn open_deveco_core::plugin::PluginService>,
     ) {
         *self.plugins.write().unwrap_or_else(|e| e.into_inner()) = Some(plugins);
+    }
+
+    /// Attach the language syntax service used by scoped workspace search.
+    pub fn attach_syntax(&self, syntax: std::sync::Arc<dyn open_deveco_core::SyntaxService>) {
+        *self.syntax.write().unwrap_or_else(|e| e.into_inner()) = Some(syntax);
+    }
+
+    fn syntax_service(&self) -> Option<std::sync::Arc<dyn open_deveco_core::SyntaxService>> {
+        self.syntax
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn enforce_vcs_pre_commit(
@@ -1481,7 +1495,8 @@ impl ProjectService for ProjectManager {
         root: &Path,
         options: &open_deveco_core::WorkspaceSearchOptions,
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
-        scanner::search::search(root, options)
+        let syntax = self.syntax_service();
+        scanner::search::search(root, options, syntax.as_deref())
     }
     /// Find against the latest editor snapshots, without writing the files.
     fn search_workspace_buffers(
@@ -1490,7 +1505,8 @@ impl ProjectService for ProjectManager {
         options: &open_deveco_core::WorkspaceSearchOptions,
         buffers: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
-        scanner::search::with_buffers(root, options, buffers)
+        let syntax = self.syntax_service();
+        scanner::search::with_buffers(root, options, buffers, syntax.as_deref())
     }
 
     fn workspace_search_line(
@@ -1500,7 +1516,8 @@ impl ProjectService for ProjectManager {
         hit: &WorkspaceSearchMatch,
         buffer: Option<&str>,
     ) -> CoreResult<Option<String>> {
-        scanner::search::matched_line(root, options, hit, buffer)
+        let syntax = self.syntax_service();
+        scanner::search::matched_line(root, options, hit, buffer, syntax.as_deref())
     }
 
     fn preview_workspace_replace(
@@ -1508,7 +1525,8 @@ impl ProjectService for ProjectManager {
         root: &Path,
         request: &open_deveco_core::WorkspaceReplaceRequest,
     ) -> CoreResult<open_deveco_core::WorkspaceReplacePreview> {
-        scanner::search::preview(root, request)
+        let syntax = self.syntax_service();
+        scanner::search::preview(root, request, syntax.as_deref())
     }
     fn replace_workspace_text(
         &self,
@@ -1516,7 +1534,8 @@ impl ProjectService for ProjectManager {
         request: &open_deveco_core::WorkspaceReplaceRequest,
         preview: &open_deveco_core::WorkspaceReplacePreview,
     ) -> CoreResult<open_deveco_core::WorkspaceReplaceReport> {
-        scanner::search::replace(self, root, request, preview)
+        let syntax = self.syntax_service();
+        scanner::search::replace(self, root, request, preview, syntax.as_deref())
     }
     fn resource_catalog(&self, root: &Path) -> CoreResult<open_deveco_core::ResourceCatalog> {
         scanner::resource_edit::catalog(root)
