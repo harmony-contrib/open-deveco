@@ -32,7 +32,9 @@ impl Default for Host {
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Page {
     Palette,
-    Everywhere,
+    Everywhere {
+        scope: super::search::Scope,
+    },
     Picker {
         provider: String,
         title: String,
@@ -112,7 +114,7 @@ pub(super) fn workbench() -> Arc<Workbench> {
 /// unchanged. Only a removed/disabled plugin closes its own page.
 fn refreshed_page(page: &Page, next: &Catalog) -> Option<Page> {
     match page {
-        Page::Palette | Page::Everywhere => Some(page.clone()),
+        Page::Palette | Page::Everywhere { .. } => Some(page.clone()),
         Page::Picker {
             provider,
             title,

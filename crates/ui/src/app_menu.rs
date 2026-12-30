@@ -944,6 +944,13 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     store::source::navigation::go(store::source::navigation::Navigate::Type)
                 }),
                 menu("source.hierarchy", navigation_actions(document)),
+                action("workbench.goto_class", plugins::open_search_classes),
+                action("workbench.goto_file", plugins::open_search_files),
+                action(
+                    "modals.workspace_symbol_title",
+                    store::open_workspace_symbol_modal,
+                ),
+                action("workbench.goto_text", plugins::open_search_text),
                 action("workbench.everywhere", plugins::open_everywhere),
                 registered_action("workbench.commands"),
                 action_if(
@@ -957,10 +964,6 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     store::lite_companion().is_some(),
                     "workbench.lite_companion",
                     store::open_lite_companion,
-                ),
-                action(
-                    "modals.workspace_symbol_title",
-                    store::open_workspace_symbol_modal,
                 ),
                 action_if(document, "explorer.locate_file", store::locate_active_file),
                 action_if(

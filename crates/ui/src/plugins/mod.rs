@@ -33,7 +33,8 @@ pub(super) use tools::{
 
 pub(crate) use commands::run_from_notification as run_command;
 pub(super) use commands::{
-    bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,
+    bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette, open_search_classes,
+    open_search_files, open_search_text,
 };
 pub(crate) use commands::{effective_shortcuts_for, effective_single_strokes};
 pub(crate) use contributions::tool_windows;
@@ -61,7 +62,7 @@ pub(crate) fn everywhere_open() -> bool {
     controller::ui_state().with_untracked(|s| {
         matches!(
             s.page,
-            Some(controller::Page::Everywhere | controller::Page::Palette)
+            Some(controller::Page::Everywhere { .. } | controller::Page::Palette)
         )
     })
 }

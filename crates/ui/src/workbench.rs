@@ -148,6 +148,9 @@ actions! {
         "navigation.recent_locations", "mod+shift+e", "", always, store::navigation::open_recent_locations;
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
         "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
+        "workbench.goto_file", "", "", always, plugins::open_search_files;
+        "workbench.goto_class", "", "", always, plugins::open_search_classes;
+        "workbench.goto_text", "", "", always, plugins::open_search_text;
         "workbench.definition", "mod+b", "f12", document, definition;
         "source.implementation", "mod+alt+b", "ctrl+f12", document, || navigation::go(Navigate::Implementation);
         "source.type", "mod+shift+b", "", document, || navigation::go(Navigate::Type);
@@ -571,6 +574,14 @@ impl Action {
         if self.id == "source.type_info" && preset != KeymapPreset::DevEco {
             return "";
         }
+        // DevEco opens Go to File with Cmd+Shift+O on macOS. Other presets
+        // keep their own file picker bindings.
+        if self.id == "workbench.goto_file" {
+            return match (preset, apple) {
+                (KeymapPreset::DevEco, true) => "mod+shift+o",
+                _ => "",
+            };
+        }
         // DevEco uses F10 on macOS. The VS Code and Visual Studio presets
         // reserve F10 for Step Over, and Option+O produces a printable character.
         if apple && self.id == "cpp.switch" {
@@ -676,7 +687,23 @@ impl Action {
         }
         let mut keys = Vec::new();
         if !key.is_empty() {
-            keys.push(key);
+            // A user binding already on this stroke keeps ownership when the
+            // DevEco profile gains a new default.
+            let claimed = if self.id == "workbench.goto_file"
+                && prefs.preset == KeymapPreset::DevEco
+                && let Some(overrides) = overrides
+                && let Ok(stroke) = Keystroke::parse_with(key, apple)
+            {
+                overrides.iter().any(|(id, value)| {
+                    ACTIONS.iter().any(|a| a.id == id)
+                        && Keystroke::parse_with(value, apple) == Ok(stroke)
+                })
+            } else {
+                false
+            };
+            if !claimed {
+                keys.push(key);
+            }
         }
         // Preserve the original workbench accelerators until explicitly overridden.
         if prefs.preset == KeymapPreset::DevEco {
@@ -1404,6 +1431,83 @@ mod tests {
         for apple in [false, true] {
             assert!(find.keys(&prefs, apple).is_empty());
         }
+    }
+
+    #[test]
+    fn direct_search_shortcuts_follow_deveco_macos_and_preserve_presets_and_overrides() {
+        let files = action("workbench.goto_file");
+        let class = action("workbench.goto_class");
+        let text = action("workbench.goto_text");
+        let symbol = action("modals.workspace_symbol_title");
+        let mut prefs = KeymapSettings::default();
+        assert_eq!(files.keys(&prefs, true), ["mod+shift+o"]);
+        assert_eq!(
+            Keystroke::parse_with("mod+shift+o", true)
+                .unwrap()
+                .label(nsh_core::platform::Os::MacOs, true),
+            "⇧⌘O"
+        );
+        assert!(files.keys(&prefs, false).is_empty());
+        assert_eq!(symbol.keys(&prefs, true), ["mod+alt+o", "ctrl+shift+o"]);
+        assert_eq!(
+            symbol.keys(&prefs, false),
+            ["ctrl+alt+shift+n", "ctrl+shift+o"]
+        );
+        for apple in [false, true] {
+            assert!(class.keys(&prefs, apple).is_empty());
+            assert!(text.keys(&prefs, apple).is_empty());
+        }
+
+        for preset in [
+            KeymapPreset::VsCode,
+            KeymapPreset::Eclipse,
+            KeymapPreset::VisualStudio,
+        ] {
+            prefs = KeymapSettings {
+                preset,
+                ..Default::default()
+            };
+            for apple in [false, true] {
+                assert!(files.keys(&prefs, apple).is_empty(), "{preset:?} {apple}");
+                assert!(class.keys(&prefs, apple).is_empty(), "{preset:?} {apple}");
+                assert!(text.keys(&prefs, apple).is_empty(), "{preset:?} {apple}");
+            }
+        }
+        prefs.preset = KeymapPreset::VsCode;
+        assert_eq!(symbol.keys(&prefs, true), ["mod+shift+o"]);
+
+        prefs = KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert(files.id.into(), "ctrl+alt+9".into());
+        assert_eq!(files.keys(&prefs, true), ["ctrl+alt+9"]);
+
+        prefs = KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert(symbol.id.into(), "mod+shift+o".into());
+        assert!(files.keys(&prefs, true).is_empty());
+        assert_eq!(symbol.keys(&prefs, true), ["mod+shift+o"]);
+
+        prefs = KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("menu.open_ohpm".into(), "mod+shift+o".into());
+        assert!(files.keys(&prefs, true).is_empty());
+        assert_eq!(action("menu.open_ohpm").keys(&prefs, true), ["mod+shift+o"]);
+
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert(files.id.into(), String::new());
+        assert!(files.keys(&prefs, true).is_empty());
     }
 
     #[test]
