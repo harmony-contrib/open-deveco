@@ -61,13 +61,26 @@ pub(crate) fn request_search_text(
 ) {
     let project = app_services().project;
     let root = state().with_untracked(|s| s.project.root.clone());
+    // Share Find in Files' snapshot: unsaved editor buffers override disk
+    // without writing files, so both entry points return identical matches.
+    let buffers = search_buffers(&root);
+    let options = WorkspaceSearchOptions {
+        query,
+        limit,
+        ..Default::default()
+    };
+    let active_root = root.clone();
     super::requests::Query::SearchText.schedule(
         move |_, _| {
             project
-                .search_workspace_text(&root, &query, false, limit)
+                .search_workspace_buffers(&root, &options, &buffers)
                 .map_err(|error| error.to_string())
         },
-        finish,
+        move |result| {
+            if current_project_root_untracked() == active_root {
+                finish(result);
+            }
+        },
     );
 }
 
@@ -2521,6 +2534,56 @@ pub(crate) fn seed_dirty_project_file(relative: &str) {
     state().update(|s| {
         s.files[0].full_path = s.project.root.join(relative);
         s.files[0].dirty = true;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_search_workspace(root: PathBuf, files: &[(&str, &str, bool)]) {
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.root = root.clone();
+        s.project.name = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("search")
+            .to_owned();
+        s.folders = vec![root.clone()];
+        s.files = files
+            .iter()
+            .map(|(relative, content, dirty)| FileEntry {
+                full_path: root.join(relative),
+                path: (*relative).to_owned().into(),
+                display_name: relative
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(relative)
+                    .to_owned()
+                    .into(),
+                language: open_deveco_core::LanguageId::ArkTs,
+                content: Some((*content).to_owned().into()),
+                dirty: *dirty,
+                pinned: false,
+            })
+            .collect();
+        s.active_file_index = (!s.files.is_empty()).then_some(0);
+        s.open_tabs = (!s.files.is_empty()).then_some(vec![0]).unwrap_or_default();
+        s.tree_nodes.clear();
+        s.collapsed_dirs.clear();
+        s.pending_jump = None;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_search_buffer(relative: &str, content: &str, dirty: bool) {
+    state().update(|s| {
+        if let Some(file) = s
+            .files
+            .iter_mut()
+            .find(|file| file.path.as_str() == relative)
+        {
+            file.content = Some(content.to_owned().into());
+            file.dirty = dirty;
+        }
     });
 }
 

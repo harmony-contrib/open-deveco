@@ -2902,3 +2902,614 @@ mod headless {
         ui.wait_for("split Some(1)")
     }
 }
+
+#[cfg(test)]
+mod text_snapshot {
+    use super::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo,
+        ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        WorkspaceSearchOptions,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    static TEXT_SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+
+    const DISK_HIT: &str =
+        "base line\nconst emoji = '🌳';\nDiskOnlyLine\nCancelFirst\nCancelSecond\n";
+    const UNSAVED_HIT: &str =
+        "base line\nconst emoji = '🌳'; UniqueUnsaved\nCancelFirst\nCancelSecond\n";
+
+    fn snapshot_root() -> PathBuf {
+        std::env::temp_dir().join("open-deveco-issue-948-snapshot")
+    }
+
+    fn switch_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("open-deveco-issue-948-{name}"))
+    }
+
+    struct SearchGate {
+        query: String,
+        entered: AtomicBool,
+        open: Mutex<bool>,
+        ready: Condvar,
+    }
+
+    impl SearchGate {
+        fn new(query: &str) -> Arc<Self> {
+            Arc::new(Self {
+                query: query.to_owned(),
+                entered: AtomicBool::new(false),
+                open: Mutex::new(false),
+                ready: Condvar::new(),
+            })
+        }
+
+        fn wait(&self) {
+            self.entered.store(true, Ordering::SeqCst);
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.ready.wait(open).unwrap();
+            }
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.ready.notify_all();
+        }
+    }
+
+    struct SnapshotProject {
+        disk: Mutex<BTreeMap<PathBuf, String>>,
+        gates: Mutex<Vec<Arc<SearchGate>>>,
+        calls: Mutex<Vec<(String, BTreeMap<PathBuf, String>)>>,
+        completed: AtomicUsize,
+        text_calls: AtomicUsize,
+    }
+
+    impl SnapshotProject {
+        fn new(disk: BTreeMap<PathBuf, String>) -> Self {
+            Self {
+                disk: Mutex::new(disk),
+                gates: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
+                completed: AtomicUsize::new(0),
+                text_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn add_gate(&self, query: &str) -> Arc<SearchGate> {
+            let gate = SearchGate::new(query);
+            self.gates.lock().unwrap().push(gate.clone());
+            gate
+        }
+
+        fn set_disk(&self, path: PathBuf, content: &str) {
+            self.disk.lock().unwrap().insert(path, content.to_owned());
+        }
+
+        fn search(
+            &self,
+            root: &Path,
+            options: &WorkspaceSearchOptions,
+            buffers: &BTreeMap<PathBuf, String>,
+        ) -> Vec<open_deveco_core::WorkspaceSearchMatch> {
+            if let Some(gate) = self
+                .gates
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|gate| gate.query == options.query)
+                .cloned()
+            {
+                gate.wait();
+            }
+            let disk = self.disk.lock().unwrap();
+            search_text(&disk, root, options, buffers)
+        }
+    }
+
+    fn search_text(
+        disk: &BTreeMap<PathBuf, String>,
+        root: &Path,
+        options: &WorkspaceSearchOptions,
+        buffers: &BTreeMap<PathBuf, String>,
+    ) -> Vec<open_deveco_core::WorkspaceSearchMatch> {
+        if options.query.is_empty() || options.limit == 0 {
+            return Vec::new();
+        }
+        let needle = if options.case_sensitive {
+            options.query.clone()
+        } else {
+            options.query.to_ascii_lowercase()
+        };
+        let mut hits = Vec::new();
+        for (path, disk_text) in disk {
+            if !path.starts_with(root) {
+                continue;
+            }
+            let text = buffers.get(path).unwrap_or(disk_text);
+            if text.len() > 2 * 1024 * 1024 || text.contains('\0') {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)
+                .expect("search root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+            for (index, line) in text.split('\n').enumerate() {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let haystack = if options.case_sensitive {
+                    line.to_owned()
+                } else {
+                    line.to_ascii_lowercase()
+                };
+                let mut from = 0;
+                while let Some(offset) = haystack[from..].find(&needle) {
+                    let at = from + offset;
+                    let column = line[..at].encode_utf16().count() as u32 + 1;
+                    hits.push(open_deveco_core::WorkspaceSearchMatch {
+                        relative_path: relative.clone(),
+                        full_path: path.clone(),
+                        line: index as u32 + 1,
+                        column,
+                        preview: line.trim().to_owned(),
+                    });
+                    if hits.len() >= options.limit {
+                        return hits;
+                    }
+                    from = at + needle.len().max(1);
+                }
+            }
+        }
+        hits
+    }
+
+    impl ProjectService for SnapshotProject {
+        fn name(&self) -> &'static str {
+            "snapshot-project"
+        }
+
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "Snapshot".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+
+        fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+            self.disk
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .ok_or_else(|| CoreError::InvalidInput(format!("missing {}", path.display())))
+        }
+
+        fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+            self.disk
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), content.to_owned());
+            Ok(())
+        }
+
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn search_workspace_text(
+            &self,
+            root: &Path,
+            query: &str,
+            case_sensitive: bool,
+            limit: usize,
+        ) -> CoreResult<Vec<open_deveco_core::WorkspaceSearchMatch>> {
+            self.text_calls.fetch_add(1, Ordering::SeqCst);
+            let disk = self.disk.lock().unwrap();
+            Ok(search_text(
+                &disk,
+                root,
+                &WorkspaceSearchOptions {
+                    query: query.into(),
+                    case_sensitive,
+                    limit,
+                    ..Default::default()
+                },
+                &BTreeMap::new(),
+            ))
+        }
+
+        fn search_workspace(
+            &self,
+            root: &Path,
+            options: &WorkspaceSearchOptions,
+        ) -> CoreResult<Vec<open_deveco_core::WorkspaceSearchMatch>> {
+            self.search_workspace_text(root, &options.query, options.case_sensitive, options.limit)
+        }
+
+        fn search_workspace_buffers(
+            &self,
+            root: &Path,
+            options: &WorkspaceSearchOptions,
+            buffers: &BTreeMap<PathBuf, String>,
+        ) -> CoreResult<Vec<open_deveco_core::WorkspaceSearchMatch>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((options.query.clone(), buffers.clone()));
+            let hits = self.search(root, options, buffers);
+            self.completed.fetch_add(1, Ordering::SeqCst);
+            Ok(hits)
+        }
+    }
+
+    struct RestoreServices(AppServices);
+
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn install(project: Arc<SnapshotProject>) -> RestoreServices {
+        let previous = crate::services::app_services();
+        crate::services::set_app_services(AppServices {
+            project,
+            ..crate::services::test_services()
+        });
+        RestoreServices(previous)
+    }
+
+    fn wait_atomic(ui: &mut Headless, what: &str, done: impl Fn() -> bool) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if done() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("{what} never happened"));
+            }
+            ui.wait(Duration::from_millis(20))?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[component]
+    fn SnapshotHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let jump = signal(Option::<(u32, u32)>::None);
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Seed", || {
+                store::seed_search_workspace(
+                    snapshot_root(),
+                    &[("entry/Index.ets", DISK_HIT, false)],
+                );
+            }))
+            .child(secondary_button("Unsaved", || {
+                store::seed_search_buffer("entry/Index.ets", UNSAVED_HIT, true);
+            }))
+            .child(secondary_button("Undo", || {
+                store::seed_search_buffer("entry/Index.ets", DISK_HIT, true);
+            }))
+            .child(secondary_button("Saved", || {
+                store::seed_search_buffer("entry/Index.ets", UNSAVED_HIT, false);
+            }))
+            .child(secondary_button("Open Search", || {
+                crate::plugins::open_everywhere();
+            }))
+            .child(secondary_button("Capture Jump", move || {
+                jump.set(store::take_pending_jump());
+            }))
+            .child(text(move || match jump.get() {
+                Some((line, column)) => format!("jump Some(({line}, {column}))"),
+                None => "jump none".to_owned(),
+            }))
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn search_everywhere_text_uses_unsaved_buffers_and_utf16_jumps() -> Result<(), String> {
+        let _lock = TEXT_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = snapshot_root();
+        let path = root.join("entry/Index.ets");
+        let mock = Arc::new(SnapshotProject::new(BTreeMap::from([(
+            path.clone(),
+            DISK_HIT.to_owned(),
+        )])));
+        let _restore = install(mock.clone());
+        let config = EngineConfig::new(nsh_testing::windowed_root::<SnapshotHarness>());
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("jump none")?;
+        ui.press("Seed")?;
+        ui.press("Unsaved")?;
+
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "UniqueUnsaved")?;
+        ui.wait_for("entry/Index.ets:2:21")?;
+        assert!(ui.screen().shows("const emoji = '🌳'; UniqueUnsaved"));
+        {
+            let calls = mock.calls.lock().unwrap();
+            let (query, buffers) = calls.last().expect("search call");
+            assert_eq!(query, "UniqueUnsaved");
+            assert_eq!(buffers.get(&path).map(String::as_str), Some(UNSAVED_HIT));
+        }
+        assert_eq!(mock.text_calls.load(Ordering::SeqCst), 0);
+        ui.press("id:workbench.result-0")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(2))?;
+        ui.press("Capture Jump")?;
+        ui.wait_for("jump Some((1, 20))")?;
+
+        // A line deleted in the unsaved buffer no longer matches disk content.
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "DiskOnlyLine")?;
+        ui.wait_for("Nothing to show")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // Undo restores the disk snapshot without saving.
+        ui.press("Undo")?;
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "UniqueUnsaved")?;
+        ui.wait_for("Nothing to show")?;
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "DiskOnlyLine")?;
+        ui.wait_for("entry/Index.ets:3:1")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // Saving publishes the text to disk and clears dirty buffers.
+        mock.set_disk(path.clone(), UNSAVED_HIT);
+        ui.press("Saved")?;
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "UniqueUnsaved")?;
+        ui.wait_for("entry/Index.ets:2:21")?;
+        {
+            let calls = mock.calls.lock().unwrap();
+            let (query, buffers) = calls.last().expect("saved search call");
+            assert_eq!(query, "UniqueUnsaved");
+            assert!(
+                buffers.is_empty(),
+                "clean saved buffers must resolve to disk"
+            );
+        }
+        assert!(ui.screen().shows("jump Some((1, 20))"));
+        Ok(())
+    }
+
+    #[test]
+    fn search_everywhere_text_discards_superseded_query_results() -> Result<(), String> {
+        let _lock = TEXT_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = snapshot_root();
+        let path = root.join("entry/Index.ets");
+        let mock = Arc::new(SnapshotProject::new(BTreeMap::from([(
+            path,
+            DISK_HIT.to_owned(),
+        )])));
+        let first = mock.add_gate("CancelFirst");
+        let second = mock.add_gate("CancelSecond");
+        let _restore = install(mock.clone());
+        let config = EngineConfig::new(nsh_testing::windowed_root::<SnapshotHarness>());
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("jump none")?;
+        ui.press("Seed")?;
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "CancelFirst")?;
+        wait_atomic(&mut ui, "first search enters", || {
+            first.entered.load(Ordering::SeqCst)
+        })?;
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "CancelSecond")?;
+        first.release();
+        wait_atomic(&mut ui, "superseded search reaches second query", || {
+            second.entered.load(Ordering::SeqCst)
+        })?;
+        assert_eq!(mock.completed.load(Ordering::SeqCst), 1);
+        assert!(!ui.screen().shows("entry/Index.ets:4:1"));
+        assert!(!ui.screen().shows("CancelFirst"));
+        second.release();
+        ui.wait_for("entry/Index.ets:5:1")?;
+        ui.wait_for("CancelSecond")?;
+        assert!(!ui.screen().shows("entry/Index.ets:4:1"));
+        assert_eq!(mock.completed.load(Ordering::SeqCst), 2);
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "CancelFirst");
+        assert_eq!(calls[1].0, "CancelSecond");
+        Ok(())
+    }
+
+    #[component]
+    fn SwitchHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let result = signal("result idle".to_owned());
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Seed A", || {
+                store::seed_search_workspace(
+                    switch_root("a"),
+                    &[("entry/Index.ets", "ProjectADisk\n", false)],
+                );
+                store::seed_search_buffer("entry/Index.ets", "ProjectAUnsaved\n", true);
+            }))
+            .child(secondary_button("Switch B", || {
+                store::seed_search_workspace(
+                    switch_root("b"),
+                    &[("entry/Index.ets", "ProjectBToken\n", false)],
+                );
+            }))
+            .child(secondary_button("Start A", move || {
+                store::request_search_text("ProjectAUnsaved".into(), 10, move |outcome| {
+                    result.set(match outcome {
+                        Ok(hits) => {
+                            format!("result {:?}", hits.first().map(|hit| hit.preview.clone()))
+                        }
+                        Err(error) => format!("error {error}"),
+                    });
+                });
+            }))
+            .child(text(move || result.get()))
+            .child(text(|| {
+                format!("root {}", store::current_project_root().display())
+            }))
+            .child(secondary_button("Open Search", || {
+                crate::plugins::open_everywhere();
+            }))
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn switching_projects_drops_stale_text_results_and_uses_new_root() -> Result<(), String> {
+        let _lock = TEXT_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root_a = switch_root("a");
+        let root_b = switch_root("b");
+        let path_a = root_a.join("entry/Index.ets");
+        let path_b = root_b.join("entry/Index.ets");
+        let mock = Arc::new(SnapshotProject::new(BTreeMap::from([
+            (path_a.clone(), "ProjectADisk\n".to_owned()),
+            (path_b, "ProjectBToken\n".to_owned()),
+        ])));
+        let gate = mock.add_gate("ProjectAUnsaved");
+        let _restore = install(mock.clone());
+        let config = EngineConfig::new(nsh_testing::windowed_root::<SwitchHarness>());
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("result idle")?;
+        ui.press("Seed A")?;
+        ui.wait_for(&format!("root {}", root_a.display()))?;
+        ui.press("Start A")?;
+        wait_atomic(&mut ui, "old project search enters", || {
+            gate.entered.load(Ordering::SeqCst)
+        })?;
+        {
+            let calls = mock.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].1.get(&path_a).map(String::as_str),
+                Some("ProjectAUnsaved\n")
+            );
+        }
+        ui.press("Switch B")?;
+        ui.wait_for(&format!("root {}", root_b.display()))?;
+        gate.release();
+        wait_atomic(&mut ui, "stale search completes", || {
+            mock.completed.load(Ordering::SeqCst) == 1
+        })?;
+        ui.wait(Duration::from_millis(100))?;
+        assert!(ui.screen().shows("result idle"));
+        assert!(!ui.screen().shows("ProjectAUnsaved"));
+
+        ui.press("Open Search")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.text")?;
+        ui.type_text("id:workbench.query", "ProjectBToken")?;
+        ui.wait_for("entry/Index.ets:1:1")?;
+        ui.wait_for("ProjectBToken")?;
+        {
+            let calls = mock.calls.lock().unwrap();
+            let (query, buffers) = calls.last().expect("new project search");
+            assert_eq!(query, "ProjectBToken");
+            assert!(
+                buffers.is_empty(),
+                "new project must not inherit old buffers"
+            );
+        }
+        Ok(())
+    }
+}
