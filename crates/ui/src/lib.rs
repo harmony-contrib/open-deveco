@@ -117,6 +117,7 @@ fn initialize_ui() {
     theme::initialize();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
+    store::check_arkdown_version_on_startup();
 }
 
 /// Render the welcome screen and workbench inside a host-owned surface.

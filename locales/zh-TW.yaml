@@ -3677,6 +3677,7 @@ build_sync:
   repair_install_arkdown: "一鍵安裝 Arkdown"
   installing_arkdown: "正在安裝 Arkdown…"
   installed_arkdown: "Arkdown 安裝完成"
+  upgrading_arkdown: "偵測到 Arkdown {current} 低於最低要求 {min}，正在自動升級…"
   repair_install_ohpm_rs: "一鍵安裝 ohpm-rs"
   installing_ohpm_rs: "正在安裝 ohpm-rs…"
   installed_ohpm_rs: "ohpm-rs 安裝完成"

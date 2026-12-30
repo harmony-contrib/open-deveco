@@ -3677,6 +3677,7 @@ build_sync:
   repair_install_arkdown: "Install Arkdown"
   installing_arkdown: "Installing Arkdown…"
   installed_arkdown: "Arkdown installed"
+  upgrading_arkdown: "Arkdown {current} is below the required {min}; upgrading automatically…"
   repair_install_ohpm_rs: "Install ohpm-rs"
   installing_ohpm_rs: "Installing ohpm-rs…"
   installed_ohpm_rs: "ohpm-rs installed"

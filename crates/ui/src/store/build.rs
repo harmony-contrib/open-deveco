@@ -157,6 +157,14 @@ enum ToolInstallEvent {
 }
 
 fn spawn_tool_install(kind: ToolInstallKind) {
+    spawn_tool_install_with_options(kind, true, None);
+}
+
+fn spawn_tool_install_with_options(
+    kind: ToolInstallKind,
+    reveal_panel: bool,
+    startup_notice: Option<String>,
+) {
     let host = crate::projects::local::<ToolInstallState>();
     if host.with_untracked(|s| entry_ref(s, kind).installing) {
         return;
@@ -173,11 +181,15 @@ fn spawn_tool_install(kind: ToolInstallKind) {
             "build_sync.installed_ohpm_rs",
         ),
     };
+    let initial_detail: SharedString = startup_notice
+        .clone()
+        .unwrap_or_else(|| nsh_core::t!(installing_key))
+        .into();
     host.update(|s| {
         let entry = entry_mut(s, kind);
         entry.installing = true;
         entry.percent = 5;
-        entry.detail = nsh_core::t!(installing_key).into();
+        entry.detail = initial_detail.clone();
     });
 
     let services = app_services();
@@ -185,10 +197,20 @@ fn spawn_tool_install(kind: ToolInstallKind) {
     let toolchain = state().with_untracked(|s| s.toolchain.clone());
     let (tx, rx) = mpsc::channel::<ToolInstallEvent>();
 
-    build_output::select(build_output::Page::Tools);
+    if reveal_panel {
+        build_output::select(build_output::Page::Tools);
+    }
     state().update(|s| {
-        s.open_tool(BottomTab::BuildOutput);
-        push_log(s, format!("[{tag}] {}", nsh_core::t!(installing_key)));
+        if reveal_panel {
+            s.open_tool(BottomTab::BuildOutput);
+        }
+        let msg = startup_notice
+            .clone()
+            .unwrap_or_else(|| nsh_core::t!(installing_key));
+        push_log(s, format!("[{tag}] {msg}"));
+        if let Some(notice) = startup_notice {
+            s.status_message = StatusText::Custom(notice.into());
+        }
     });
 
     std::thread::spawn(move || {
@@ -355,6 +377,56 @@ pub(crate) fn output_reports_missing_arkdown(
 
 pub fn install_arkdown() {
     spawn_tool_install(ToolInstallKind::Arkdown);
+}
+
+static ARKDOWN_STARTUP_CHECKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Checks the installed `arkdown` CLI version once at startup on a background
+/// thread. Automatically upgrades only when `arkdown` is already installed and
+/// its version is strictly older than [`MIN_ARKDOWN_VERSION`].
+pub(crate) fn check_arkdown_version_on_startup() {
+    if ARKDOWN_STARTUP_CHECKED
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let services = app_services();
+    let toolchain = state().with_untracked(|s| s.toolchain.clone());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let version = services.build.arkdown_version(&toolchain).ok().flatten();
+        let _ = tx.send(version);
+    });
+    spawn(async move {
+        let current = loop {
+            match rx.try_recv() {
+                Ok(Some(version)) => break version,
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {
+                    nsh_core::element::timer(Duration::from_millis(80)).await;
+                }
+            }
+        };
+        if !is_arkdown_version_outdated(&current, MIN_ARKDOWN_VERSION) {
+            return;
+        }
+        log::info!(
+            "Detected outdated arkdown {current} (minimum {MIN_ARKDOWN_VERSION}); starting automatic upgrade"
+        );
+        let notice = nsh_core::t!(
+            "build_sync.upgrading_arkdown",
+            current = current,
+            min = MIN_ARKDOWN_VERSION
+        );
+        spawn_tool_install_with_options(ToolInstallKind::Arkdown, false, Some(notice));
+    });
 }
 
 pub fn device_summary() -> SharedString {

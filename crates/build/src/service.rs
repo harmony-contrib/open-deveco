@@ -166,6 +166,9 @@ impl BuildRunner {
 }
 
 impl BuildService for BuildRunner {
+    fn arkdown_version(&self, toolchain: &ToolchainSettings) -> CoreResult<Option<String>> {
+        self.detect_arkdown_version(toolchain)
+    }
     fn install_arkdown(
         &self,
         toolchain: &ToolchainSettings,
