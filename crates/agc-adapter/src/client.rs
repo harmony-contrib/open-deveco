@@ -192,6 +192,55 @@ impl AgcClient {
         Ok(bytes)
     }
 
+    /// Look up registered AGC apps matching the supplied bundle names (up to 50 per call).
+    pub fn lookup_registered_apps(&self, bundles: &[String]) -> Result<Vec<Value>, String> {
+        let mut clean = Vec::new();
+        for bundle in bundles {
+            let trimmed = bundle.trim();
+            if !trimmed.is_empty() && !clean.iter().any(|existing: &String| existing == trimmed) {
+                validate_field(trimmed, "bundle name")?;
+                clean.push(trimmed.to_owned());
+            }
+        }
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        let token = self.ensure_token()?;
+        let mut apps = Vec::new();
+        for chunk in clean.chunks(50) {
+            let joined = chunk.join(",");
+            let encoded = encode_query_component(&joined);
+            let url = format!(
+                "{}/api/publish/v2/appid-list?packageName={encoded}",
+                self.api_base
+            );
+            let doc = self.get_json(&url, &token)?;
+            check_ret(&doc, "app ID lookup")?;
+            if let Some(list) = doc["appids"].as_array() {
+                for item in list {
+                    let Some(id) = item["value"]
+                        .as_str()
+                        .or_else(|| item["appId"].as_str())
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let bundle = item["key"]
+                        .as_str()
+                        .or_else(|| item["packageName"].as_str())
+                        .unwrap_or_else(|| chunk.first().map(String::as_str).unwrap_or_default());
+                    let name = item["appName"].as_str().unwrap_or(bundle);
+                    apps.push(json!({
+                        "id": id,
+                        "name": name,
+                        "bundle": bundle,
+                    }));
+                }
+            }
+        }
+        Ok(apps)
+    }
+
     fn find_app_id(&self, token: &str, bundle: &str) -> Result<String, String> {
         let encoded = encode_query_component(bundle);
         let url = format!(
@@ -611,7 +660,21 @@ mod tests {
             client_id: "test-client-1234".into(),
             client_secret: "test-secret".into(),
             device_type: 4,
+            team_id: Some("team-1".into()),
+            team_name: Some("Test Co".into()),
         }
+    }
+
+    #[test]
+    fn looks_up_registered_apps_by_bundle_list() {
+        let mock = spawn_mock(2, true);
+        let client = AgcClient::for_test(mock.base.clone(), test_creds());
+        let apps = client
+            .lookup_registered_apps(&["org.example.app".into()])
+            .unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0]["id"], "app-99");
+        assert_eq!(apps[0]["bundle"], "org.example.app");
     }
 
     #[test]

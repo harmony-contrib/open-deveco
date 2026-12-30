@@ -22,19 +22,20 @@ open-deveco-agc-adapter status
 open-deveco-agc-adapter logout
 ```
 
-`login` 也可直接从标准输入读取 JSON 对象：
+`login` 也可直接从标准输入读取 JSON 对象（支持按 `teamId` / `teamName` 保存多个团队的客户端凭据）：
 
 ```json
-{"clientId":"<id>","clientSecret":"<secret>","deviceType":4}
+{"clientId":"<id>","clientSecret":"<secret>","deviceType":4,"teamId":"<team-id>","teamName":"Example Corp"}
 ```
 
 其中 `deviceType` 为 AGC 设备类型编号（默认 `4` 手机；常见值 `5` 平板、`19` PC / 2-in-1）。
 
-在无头或 CI 环境中可通过环境变量覆盖（必须同时设置）：
+在无头或 CI 环境中可通过环境变量覆盖（必须同时设置 ID 与 Secret）：
 
 - `AGC_CLIENT_ID`
 - `AGC_CLIENT_SECRET`
 - `AGC_DEVICE_TYPE`（可选，正整数）
+- `AGC_TEAM_ID` / `AGC_TEAM_NAME`（可选，用于在界面团队下拉框中展示）
 
 ## 接入 Open-DevEco
 
@@ -49,6 +50,8 @@ open-deveco-agc-adapter logout
 
 | 操作 | 协议 | 说明 |
 | --- | --- | --- |
+| `list-teams` | 签名适配 JSON | 返回已配置的团队列表 `{"teams":[{"id","name"}]}`，供界面团队下拉框切换 |
+| `list-apps` | 签名适配 JSON | 按传入 `bundles` 调用 `/api/publish/v2/appid-list` 查询已注册应用 |
 | `register-device` | 签名适配 JSON | 查询 `/api/publish/v2/device/list`，若 UDID 未注册则调用 `POST /api/publish/v2/device` |
 | `issue-debug-certificate` | 签名适配 JSON | 调用 `POST /api/publish/v3/cert`（`certType: 1`）并下载 `.cer` PEM（不自动删除账号已有证书） |
 | `issue-debug-profile` | 签名适配 JSON | 查询 `appId`、`deviceId` 与匹配证书 SHA-256 的 `certId`，调用 `POST /api/publish/v3/provision`（`provisionType: 1`）下载 `.p7b` |

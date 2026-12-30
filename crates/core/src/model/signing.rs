@@ -57,3 +57,18 @@ pub struct SignatureVerification {
     pub certificate: CertificateInfo,
     pub debug: bool,
 }
+
+/// Developer team returned by an optional external signing adapter.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SigningTeam {
+    pub id: String,
+    pub name: String,
+}
+
+/// Registered app returned by an optional external signing adapter.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SigningApp {
+    pub id: String,
+    pub name: String,
+    pub bundle: String,
+}

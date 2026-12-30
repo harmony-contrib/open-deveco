@@ -6,7 +6,7 @@ mod credentials;
 
 use client::AgcClient;
 use credentials::{
-    CredentialStore, SystemKeyring, mask_client_id, prompt_credentials, resolve_credentials,
+    CredentialStore, SystemKeyring, mask_client_id, prompt_credentials, resolve_teams,
 };
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -27,7 +27,7 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
         .first()
         .map(String::as_str)
         .ok_or_else(|| {
-            "Usage: open-deveco-agc-adapter <login|logout|status|register-device|issue-debug-certificate|issue-debug-profile|cloud-account|cloud-sign-out>"
+            "Usage: open-deveco-agc-adapter <login|logout|status|list-teams|list-apps|register-device|issue-debug-certificate|issue-debug-profile|cloud-account|cloud-sign-out>"
                 .to_owned()
         })?;
     if args.len() > 1 {
@@ -42,11 +42,13 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
             let creds = prompt_credentials(&mut reader, &mut writer)?;
             let client = AgcClient::production(creds.clone());
             client.ensure_token()?;
-            store.save(&creds)?;
+            store.upsert(creds.clone())?;
             println!(
                 "{}",
                 json!({
                     "configured": true,
+                    "teamId": creds.team_id(),
+                    "teamName": creds.team_name(),
                     "account": mask_client_id(&creds.client_id),
                     "deviceType": creds.device_type,
                 })
@@ -59,26 +61,71 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
             Ok(())
         }
         "status" => {
-            let resolved = resolve_credentials(store)?;
+            let resolved = resolve_teams(store)?;
             let output = match resolved {
-                Some((creds, source)) => json!({
-                    "configured": true,
-                    "source": source.as_str(),
-                    "account": mask_client_id(&creds.client_id),
-                    "deviceType": creds.device_type,
-                }),
+                Some((cfg, source)) => {
+                    let teams: Vec<Value> = cfg
+                        .teams
+                        .iter()
+                        .map(|t| {
+                            json!({
+                                "id": t.team_id(),
+                                "name": t.team_name(),
+                                "account": mask_client_id(&t.client_id),
+                                "deviceType": t.device_type,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "configured": true,
+                        "source": source.as_str(),
+                        "active": cfg.active,
+                        "teams": teams,
+                    })
+                }
                 None => json!({
                     "configured": false,
                     "source": "none",
+                    "teams": [],
                 }),
             };
             println!("{output}");
             Ok(())
         }
+        "list-teams" => {
+            let resolved = resolve_teams(store)?;
+            let teams: Vec<Value> = resolved
+                .map(|(cfg, _)| {
+                    cfg.teams
+                        .into_iter()
+                        .map(|t| json!({"id": t.team_id(), "name": t.team_name()}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            println!("{}", json!({"teams": teams}));
+            Ok(())
+        }
+        "list-apps" => {
+            let req = read_stdin_json()?;
+            let bundles: Vec<String> = req["bundles"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let client = production_client(store, req["team"].as_str())?;
+            let apps = client.lookup_registered_apps(&bundles)?;
+            println!("{}", json!({"apps": apps}));
+            Ok(())
+        }
         "cloud-account" => {
-            let resolved = resolve_credentials(store)?;
+            let resolved = resolve_teams(store)?;
             let result = resolved
-                .map(|(creds, _)| json!({"label": format!("AGC {}", mask_client_id(&creds.client_id))}))
+                .and_then(|(cfg, _)| cfg.find(None).map(|t| json!({"label": t.team_name()})))
                 .unwrap_or(Value::Null);
             println!("{}", json!({"ok": true, "result": result}));
             Ok(())
@@ -91,7 +138,7 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
         "register-device" => {
             let req = read_stdin_json()?;
             let udid = required_str(&req, "udid")?;
-            let client = production_client(store)?;
+            let client = production_client(store, req["team"].as_str())?;
             client.register_device(udid)?;
             println!("{}", json!({"registered": true}));
             Ok(())
@@ -99,7 +146,7 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
         "issue-debug-certificate" => {
             let req = read_stdin_json()?;
             let csr = required_str(&req, "csr")?;
-            let client = production_client(store)?;
+            let client = production_client(store, req["team"].as_str())?;
             let certificate = client.issue_debug_certificate(csr)?;
             println!("{}", json!({"certificate": certificate}));
             Ok(())
@@ -110,7 +157,7 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
             let name = required_str(&req, "name")?;
             let udid = required_str(&req, "udid")?;
             let cert = required_str(&req, "certificate")?;
-            let client = production_client(store)?;
+            let client = production_client(store, req["team"].as_str())?;
             let profile = client.issue_debug_profile(bundle, name, udid, cert)?;
             println!("{}", json!({"profile": profile}));
             Ok(())
@@ -119,10 +166,14 @@ fn dispatch(args: &[String], store: &dyn CredentialStore) -> Result<(), String> 
     }
 }
 
-fn production_client(store: &dyn CredentialStore) -> Result<AgcClient, String> {
-    let (creds, _) = resolve_credentials(store)?.ok_or_else(|| {
+fn production_client(store: &dyn CredentialStore, team: Option<&str>) -> Result<AgcClient, String> {
+    let (cfg, _) = resolve_teams(store)?.ok_or_else(|| {
         "AGC credentials not configured; run `open-deveco-agc-adapter login`".to_owned()
     })?;
+    let creds = cfg
+        .find(team)
+        .cloned()
+        .ok_or_else(|| "Selected AGC team is not configured".to_owned())?;
     Ok(AgcClient::production(creds))
 }
 
@@ -159,20 +210,24 @@ mod tests {
     }
 
     #[test]
-    fn supports_status_logout_and_cloud_account_commands() {
+    fn supports_status_list_teams_logout_and_cloud_account_commands() {
         let store = MemoryStore::default();
         dispatch(&["status".into()], &store).unwrap();
         dispatch(&["cloud-account".into()], &store).unwrap();
+        dispatch(&["list-teams".into()], &store).unwrap();
         store
-            .save(&credentials::Credentials {
+            .upsert(credentials::Credentials {
                 client_id: "client-9876".into(),
                 client_secret: "secret".into(),
                 device_type: 4,
+                team_id: Some("team-9876".into()),
+                team_name: Some("Example Corp".into()),
             })
             .unwrap();
         dispatch(&["status".into()], &store).unwrap();
+        dispatch(&["list-teams".into()], &store).unwrap();
         dispatch(&["cloud-sign-out".into()], &store).unwrap();
-        assert!(store.load().unwrap().is_none());
+        assert!(store.load_config().unwrap().is_none());
         dispatch(&["logout".into()], &store).unwrap();
     }
 }

@@ -13,7 +13,8 @@ mod release;
 mod signing;
 pub use release::*;
 pub use signing::{
-    CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
+    CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningApp,
+    SigningSettings, SigningTeam,
 };
 mod debug;
 mod device;

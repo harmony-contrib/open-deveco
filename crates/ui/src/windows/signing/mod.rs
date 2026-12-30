@@ -25,8 +25,8 @@ use nsh_core::{
     prelude::*,
 };
 use open_deveco_core::{
-    CertificateInfo, CoreResult, SignatureVerification, SigningConfig, SigningProvider,
-    SigningSettings,
+    CertificateInfo, CoreResult, SignatureVerification, SigningApp, SigningConfig, SigningProvider,
+    SigningSettings, SigningTeam,
 };
 
 use super::{tool_window, window_title_bar};
@@ -65,6 +65,11 @@ struct Session {
     wizard_open: bool,
     adding: bool,
     automatic: bool,
+    link_app: bool,
+    teams: Vec<SigningTeam>,
+    teams_loaded: bool,
+    registered_apps: Vec<SigningApp>,
+    apps_team: String,
     cert: Option<CertificateInfo>,
     certs: BTreeMap<String, CertificateInfo>,
     report: Option<SignatureVerification>,
@@ -112,6 +117,9 @@ impl Session {
             .configs
             .get(index)
             .is_some_and(is_auto_debug_signing);
+        if self.automatic {
+            self.link_app = true;
+        }
     }
     fn select(&mut self, name: String) {
         self.structure.select_product(&name);

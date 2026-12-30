@@ -2,7 +2,7 @@
 //! is never discovered from PATH, project settings, or the current directory.
 use crate::BuildRunner;
 use open_deveco_core::{
-    CoreError, CoreResult, RemoteSigner, SigningConfig,
+    CoreError, CoreResult, RemoteSigner, SigningApp, SigningConfig, SigningTeam,
     cloud::{AgcAdapter, AgcUpdate},
 };
 use std::{
@@ -72,6 +72,14 @@ impl RemoteSigner for Adapters {
 
     fn distribute(&self, team: &str, app: &Path) -> CoreResult<()> {
         self.signer()?.distribute(team, app)
+    }
+
+    fn list_teams(&self) -> CoreResult<Vec<SigningTeam>> {
+        self.signer()?.list_teams()
+    }
+
+    fn list_apps(&self, team: &str, bundles: &[String]) -> CoreResult<Vec<SigningApp>> {
+        self.signer()?.list_apps(team, bundles)
     }
 }
 
