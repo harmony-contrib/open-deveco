@@ -276,6 +276,55 @@ pub(super) fn open_sdk(value: &str, level: u32) -> serde_json::Value {
     }
 }
 
+/// Parse exactly three canonical numeric components without leading zeros.
+fn numeric_components(text: &str) -> Option<[u32; 3]> {
+    if !version(text) {
+        return None;
+    }
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut out = [0; 3];
+    for (slot, part) in out.iter_mut().zip(parts) {
+        if part.len() > 1 && part.starts_with('0') {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    Some(out)
+}
+
+/// Validate and normalize a HarmonyOS SDK version for Hvigor.
+///
+/// Legacy releases such as `6.1.1(24)` and bare API levels below API 26 are
+/// accepted, while API 26+ uses unified `major.minor.patch` versions.
+/// A unified version carrying a matching legacy API suffix can be reduced
+/// losslessly; mixed forms that disagree on the API level are rejected.
+fn harmony_sdk(value: &str, level: u32) -> Option<serde_json::Value> {
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return (level < 26).then(|| json!(level));
+    }
+    if let Some((release, suffix)) = value.split_once('(') {
+        let api = suffix.strip_suffix(')')?.parse::<u32>().ok()?;
+        let [major, minor, patch] = numeric_components(release)?;
+        if api != level || minor > 99 || patch > 99 {
+            return None;
+        }
+        if major < 26 {
+            return ((1..=9).contains(&major) && minor <= 9 && patch <= 9 && level < 26)
+                .then(|| json!(value));
+        }
+        return (major <= 99 && level == major).then(|| json!(release));
+    }
+    let [major, minor, patch] = numeric_components(value)?;
+    if (26..=99).contains(&major) && minor <= 99 && patch <= 99 && level == major {
+        Some(json!(value))
+    } else {
+        None
+    }
+}
+
 fn valid_identifier(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -352,6 +401,9 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputErro
     if compatible < 4
         || compatible > compile
         || !matches!(opts.runtime_os.as_str(), "HarmonyOS" | "OpenHarmony")
+        || (opts.runtime_os == "HarmonyOS"
+            && (harmony_sdk(&opts.compile_sdk, compile).is_none()
+                || harmony_sdk(&opts.compatible_sdk, compatible).is_none()))
     {
         return Err(Sdk);
     }
@@ -486,12 +538,11 @@ fn scaffold_template_files(
         }),
     )?;
     let sdk = |value: &str| {
+        let level = api(value).expect("validated SDK");
         if opts.runtime_os == "OpenHarmony" {
-            open_sdk(value, api(value).expect("validated SDK"))
-        } else if value.bytes().all(|b| b.is_ascii_digit()) {
-            json!(api(value).expect("validated SDK"))
+            open_sdk(value, level)
         } else {
-            json!(value)
+            harmony_sdk(value, level).expect("validated SDK")
         }
     };
     let mut product = json!({
@@ -850,6 +901,69 @@ mod tests {
     }
 
     #[test]
+    fn harmony_sdk_versions_are_validated_and_normalized_before_generation() {
+        let parent = tempfile::tempdir().unwrap();
+        let config = |name: &str, compile_sdk: &str, compatible_sdk: &str| NewProjectConfig {
+            parent_dir: parent.path().into(),
+            project_name: name.into(),
+            bundle_name: format!("org.example.{}", name.to_ascii_lowercase()),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions {
+                compile_sdk: compile_sdk.into(),
+                compatible_sdk: compatible_sdk.into(),
+                ..Default::default()
+            },
+        };
+        let read = |root: &Path, path: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap()
+        };
+
+        let legacy = create_project(&config("Legacy", "6.1.1(24)", "6.1.1(24)")).unwrap();
+        let profile = read(&legacy.root, "build-profile.json5");
+        assert_eq!(
+            profile["app"]["products"][0]["compileSdkVersion"],
+            "6.1.1(24)"
+        );
+        assert_eq!(
+            profile["app"]["products"][0]["compatibleSdkVersion"],
+            "6.1.1(24)"
+        );
+
+        let unified = create_project(&config("Unified", "26.0.0", "6.1.1(24)")).unwrap();
+        let profile = read(&unified.root, "build-profile.json5");
+        assert_eq!(profile["app"]["products"][0]["compileSdkVersion"], "26.0.0");
+        assert_eq!(
+            profile["app"]["products"][0]["compatibleSdkVersion"],
+            "6.1.1(24)"
+        );
+
+        let hybrid = create_project(&config("Hybrid", "26.0.0(26)", "6.1.1(24)")).unwrap();
+        let profile = read(&hybrid.root, "build-profile.json5");
+        assert_eq!(profile["app"]["products"][0]["compileSdkVersion"], "26.0.0");
+
+        for (compile_sdk, compatible_sdk) in [
+            ("26.0.0(24)", "6.1.1(24)"),
+            ("6.1.1(26)", "6.1.1(24)"),
+            ("26.0.0(27)", "6.1.1(24)"),
+            ("26", "12"),
+            ("26.0.0", "26.0.0(24)"),
+        ] {
+            let rejected = config("Rejected", compile_sdk, compatible_sdk);
+            assert_eq!(validate(&rejected), Err(ProjectInputError::Sdk));
+            assert!(matches!(
+                create_project(&rejected),
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(!parent.path().join("Rejected").exists());
+        }
+
+        let mut open_harmony = config("Open", "26.0.0(26)", "6.1.1(24)");
+        open_harmony.options.runtime_os = "OpenHarmony".into();
+        open_harmony.options.model_version = "6.0.0".into();
+        assert_eq!(validate(&open_harmony), Ok(()));
+    }
+
+    #[test]
     fn pure_openharmony_installs_and_project_versions_remain_numeric() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("ets")).unwrap();
@@ -933,7 +1047,7 @@ mod tests {
                 template,
                 options: ProjectOptions {
                     module_name: "studio".into(),
-                    compile_sdk: "26".into(),
+                    compile_sdk: "26.0.0".into(),
                     compatible_sdk: "12".into(),
                     device_types: vec![ProjectDevice::Tablet, ProjectDevice::TwoInOne],
                     cpp_std: 20,
@@ -953,7 +1067,7 @@ mod tests {
                 Some(12)
             );
             assert_eq!(p.modules[0].device_types, ["tablet", "2in1"]);
-            assert_eq!(p.products[0].compile_sdk_version.as_deref(), Some("26"));
+            assert_eq!(p.products[0].compile_sdk_version.as_deref(), Some("26.0.0"));
             assert_eq!(p.products[0].compatible_sdk_version.as_deref(), Some("12"));
             assert_eq!(project_template_hint(&p.root), Some(template));
             assert_eq!(validate(&config), Err(ProjectInputError::Occupied));
