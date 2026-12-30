@@ -47,6 +47,107 @@ pub(crate) fn open_search(replace: bool, directory: Option<std::path::PathBuf>) 
     crate::panels::search::show_window();
 }
 
+fn safe_mode_banner() -> impl IntoElement {
+    when(store::safe_mode_active, || {
+        view()
+            .test_id("safe-mode-banner")
+            .w_full()
+            .min_w(px(0.))
+            .px_3()
+            .py_1p5()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .bg(|| theme().card)
+            .border_b_1()
+            .border_color(|| theme().border)
+            .child(lucide_icon(Lucide::Shield, 15., move || {
+                color(crate::theme::warning())
+            }))
+            .child(
+                text(tr("trust.safe_mode_banner"))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .whitespace_normal()
+                    .line_height(LineHeight::Normal)
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                crate::controls::secondary_button(
+                    tr("trust.trust_project"),
+                    store::trust_current_project,
+                )
+                .test_id("safe-mode-trust"),
+            )
+    })
+}
+
+fn initial_sync_banner() -> impl IntoElement {
+    when(
+        || !matches!(store::initial_sync_status(), store::InitialSyncStatus::Idle),
+        || {
+            view()
+                .test_id("initial-sync-banner")
+                .w_full()
+                .min_w(px(0.))
+                .px_3()
+                .py_1p5()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .bg(|| theme().card)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(dynamic(move || match store::initial_sync_status() {
+                    store::InitialSyncStatus::Running => view()
+                        .test_id("initial-sync-progress")
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(crate::controls::spinner_icon(14., || {
+                            color(crate::theme::link())
+                        }))
+                        .child(
+                            text(tr("trust.initial_sync_running"))
+                                .text_size(px(12.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .into_element(),
+                    store::InitialSyncStatus::Failed(detail) => view()
+                        .test_id("initial-sync-error")
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(lucide_icon(Lucide::Info, 14., move || {
+                            color(theme().destructive)
+                        }))
+                        .child(
+                            text(detail)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .whitespace_normal()
+                                .line_height(LineHeight::Normal)
+                                .text_size(px(12.))
+                                .text_color(|| theme().destructive),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                tr("trust.retry"),
+                                store::retry_initial_sync,
+                            )
+                            .test_id("initial-sync-retry"),
+                        )
+                        .into_element(),
+                    store::InitialSyncStatus::Idle => view().hidden().into_element(),
+                }))
+        },
+    )
+}
+
 /// 构建 DevEco Studio 工作区布局。
 fn transient_escape_ui() -> bool {
     store::quick_popups_open()
@@ -145,6 +246,8 @@ pub fn workspace_shell() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(menu_bar_row())
+        .child(safe_mode_banner())
+        .child(initial_sync_banner())
         .child(docking::work_area())
         .child(when(store::status_bar_visible, status_bar).otherwise(tasks::without_status_bar))
         .child(when(store::editing_symbol, symbol_field))

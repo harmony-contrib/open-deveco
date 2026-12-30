@@ -200,6 +200,9 @@ pub(super) fn create(d: Draft) {
         let message = match result {
             Ok(Ok(info)) => {
                 store::close_new_project_modal();
+                if let Err(error) = store::trust::trust_folders(std::slice::from_ref(&info.root)) {
+                    log::warn!("Could not record created project trust: {error}");
+                }
                 store::import_and_open_project(info.root);
                 return;
             }

@@ -2120,6 +2120,11 @@ pub(crate) fn merge_preferences(
         &base.developer_tools.auto_sync,
         &incoming.developer_tools.auto_sync,
     );
+    merge_set(
+        &mut draft.developer_tools.trusted_workspaces,
+        &base.developer_tools.trusted_workspaces,
+        &incoming.developer_tools.trusted_workspaces,
+    );
     merge_external_tools(
         &mut draft.developer_tools.external_tools,
         &base.developer_tools.external_tools,
@@ -2241,7 +2246,8 @@ fn effective_latest_preferences(
         memory,
         graphics_profiler,
         cmake_sync,
-        auto_sync
+        auto_sync,
+        trusted_workspaces
     );
     pick_group!(
         maintenance:
@@ -2307,36 +2313,35 @@ fn sync_windows(reload_sdk: bool) {
     })
 }
 
-pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
+pub(crate) fn try_quick_preference(
+    change: impl Fn(&mut IdePreferences),
+) -> open_deveco_core::CoreResult<()> {
     let previous = preferences();
     let mut next = previous.clone();
     change(&mut next);
     let persisted = state().with_untracked(|s| s.pref_persisted.clone());
-    let db = match app_services().project.load_preferences() {
-        Ok(prefs) => prefs,
-        Err(err) => {
-            super::welcome_error(err.to_string());
-            return;
-        }
-    };
+    let db = app_services().project.load_preferences()?;
     let latest = effective_latest_preferences(&db, &previous, &persisted);
     merge_preferences(&mut next, &previous, &latest);
     let notice_prefs = next.notifications.clone();
-    match app_services().project.save_preferences(&next) {
-        Ok(()) => {
-            state().update(|s| {
-                let base = s.preferences.clone();
-                let mut draft = s.pref_draft.clone();
-                change(&mut draft);
-                merge_preferences(&mut draft, &base, &next);
-                s.pref_persisted = db.clone();
-                s.preferences = next;
-                s.pref_draft = draft;
-            });
-            super::notices::sync_preferences(&notice_prefs);
-            sync_settings();
-        }
-        Err(e) => super::welcome_error(e.to_string()),
+    app_services().project.save_preferences(&next)?;
+    state().update(|s| {
+        let base = s.preferences.clone();
+        let mut draft = s.pref_draft.clone();
+        change(&mut draft);
+        merge_preferences(&mut draft, &base, &next);
+        s.pref_persisted = db.clone();
+        s.preferences = next;
+        s.pref_draft = draft;
+    });
+    super::notices::sync_preferences(&notice_prefs);
+    sync_settings();
+    Ok(())
+}
+
+pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
+    if let Err(error) = try_quick_preference(change) {
+        super::welcome_error(error.to_string());
     }
 }
 

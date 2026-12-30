@@ -205,6 +205,7 @@ struct ProjectWindow {
     files: Vec<(PathBuf, u32)>,
     folders: Vec<PathBuf>,
     detached_from: Option<DetachedFrom>,
+    open: Option<store::OpenOptions>,
 }
 #[derive(Clone)]
 struct Windows {
@@ -220,6 +221,7 @@ impl Default for Windows {
                 files: Vec::new(),
                 folders: vec![],
                 detached_from: None,
+                open: None,
             }],
         }
     }
@@ -263,13 +265,14 @@ fn new_window(folders: Vec<PathBuf>) {
 }
 
 fn add_window(folders: Vec<PathBuf>, files: Vec<(PathBuf, u32)>) {
-    add_window_with(folders, files, None);
+    add_window_with(folders, files, None, None);
 }
 
 fn add_window_with(
     folders: Vec<PathBuf>,
     files: Vec<(PathBuf, u32)>,
     detached_from: Option<DetachedFrom>,
+    open: Option<store::OpenOptions>,
 ) {
     global::<Windows>().update(|s| {
         let id = WorkspaceId(s.next);
@@ -279,6 +282,7 @@ fn add_window_with(
             folders,
             files,
             detached_from,
+            open,
         });
     });
 }
@@ -318,6 +322,10 @@ pub(crate) fn detach_tab_in_group(path: PathBuf, line: u32, group: usize) -> boo
             origin,
             line: line.max(1),
             group,
+        }),
+        Some(store::OpenOptions {
+            safe_mode: store::safe_mode_active(),
+            initial_sync: false,
         }),
     );
     true
@@ -457,11 +465,12 @@ pub(crate) fn desktop() -> impl IntoElement {
                     folders,
                     files,
                     detached_from,
+                    open,
                 } = global::<Windows>()
                     .with_untracked(|s| s.windows.iter().find(|w| w.id.0 == 0).cloned())
                     .expect("initial workspace window");
                 let title = signal(String::from("Open-DevEco"));
-                mount(id, folders, files, title, detached_from.is_some())
+                mount(id, folders, files, title, detached_from.is_some(), open)
             },
         ))
     } else {
@@ -488,6 +497,7 @@ pub(crate) fn desktop() -> impl IntoElement {
                 folders,
                 files,
                 detached_from,
+                open,
             } = item.get_untracked();
             let detached = detached_from.is_some();
             let name = if id.0 == 0 {
@@ -502,7 +512,7 @@ pub(crate) fn desktop() -> impl IntoElement {
                         global::<Windows>().update(|s| s.windows.retain(|w| w.id != id));
                     }
                 })
-                .content(move || mount(id, folders.clone(), files.clone(), title, detached))
+                .content(move || mount(id, folders.clone(), files.clone(), title, detached, open))
         },
     ))
 }
@@ -513,6 +523,7 @@ fn mount(
     files: Vec<(PathBuf, u32)>,
     title: Signal<String>,
     detached: bool,
+    open: Option<store::OpenOptions>,
 ) -> impl IntoElement {
     let owner = Owner::current();
     let services = if id.0 == 0 {
@@ -553,14 +564,44 @@ fn mount(
     });
     cleanup(move || {
         load_token.invalidate();
+        global::<TrustPrompts>().update(|m| {
+            m.0.remove(&id);
+        });
         global::<Mounted>().update(|m| {
             m.0.remove(&id);
         });
     });
     crate::initialize_ui();
     if !folders.is_empty() {
-        store::open_project_async(folders);
-        launch::documents(files);
+        match open {
+            Some(options) => {
+                store::open_project_async_with(folders, options);
+                launch::documents(files);
+            }
+            None if store::trust::folders_trusted(&folders) => {
+                store::open_project_async_with(folders, store::OpenOptions::default());
+                launch::documents(files);
+            }
+            None => {
+                let paths = folders
+                    .iter()
+                    .map(|path| store::trust::normalized(path))
+                    .collect();
+                global::<TrustPrompts>().update(|prompts| {
+                    prompts.0.insert(
+                        id,
+                        TrustPending {
+                            folders,
+                            files,
+                            paths,
+                            action: TrustAction::CurrentAsync,
+                            close_on_cancel: id.0 != 0,
+                            ..Default::default()
+                        },
+                    );
+                });
+            }
+        }
     }
     effect(move || title.set(store::window_title()));
     let close_win = window.clone();
@@ -738,7 +779,7 @@ fn request_here(folders: Vec<PathBuf>) {
         return;
     }
     if store::current_screen() == AppScreen::Welcome || scope().is_none() {
-        store::open_project_async(folders);
+        open_folders_in_current_window(folders, false);
         return;
     }
     local::<Pending>().set(Pending {
@@ -781,12 +822,286 @@ fn choose(choice: ProjectOpening) {
     cancel();
     owner.run(|| match choice {
         ProjectOpening::New => new_window(folders),
-        ProjectOpening::Current => {
-            store::session::save();
-            store::open_project_async(folders);
-        }
+        ProjectOpening::Current => open_folders_in_current_window(folders, true),
         ProjectOpening::Ask => {}
     })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TrustAction {
+    #[default]
+    CurrentAsync,
+    WelcomeSync,
+}
+
+#[derive(Clone, Default)]
+struct TrustPending {
+    folders: Vec<PathBuf>,
+    files: Vec<(PathBuf, u32)>,
+    paths: Vec<PathBuf>,
+    action: TrustAction,
+    save_session: bool,
+    close_on_cancel: bool,
+    error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct TrustPrompts(HashMap<WorkspaceId, TrustPending>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrustChoice {
+    Preview,
+    Trust,
+}
+
+fn host_id() -> WorkspaceId {
+    scope()
+        .map(|s| s.id)
+        .unwrap_or_else(|| global::<Focused>().get_untracked().0)
+}
+
+fn open_folders_in_current_window(folders: Vec<PathBuf>, save_session: bool) {
+    if store::trust::folders_trusted(&folders) {
+        if save_session {
+            store::session::save();
+        }
+        store::open_project_async_with(folders, store::OpenOptions::default());
+        return;
+    }
+    let paths = folders
+        .iter()
+        .map(|path| store::trust::normalized(path))
+        .collect();
+    let id = host_id();
+    global::<TrustPrompts>().update(|prompts| {
+        prompts.0.insert(
+            id,
+            TrustPending {
+                folders,
+                paths,
+                action: TrustAction::CurrentAsync,
+                save_session,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+/// Forwarded files targeting an open Welcome window use the synchronous
+/// loader after the trust decision, matching the previous delivery path.
+fn deliver_welcome(id: WorkspaceId, root: PathBuf, files: Vec<(PathBuf, u32)>) {
+    if store::trust::folders_trusted(std::slice::from_ref(&root)) {
+        store::open_here_with_options(vec![root], store::OpenOptions::default());
+        launch::documents(files);
+        return;
+    }
+    let paths = vec![store::trust::normalized(&root)];
+    global::<TrustPrompts>().update(|prompts| {
+        prompts.0.insert(
+            id,
+            TrustPending {
+                folders: vec![root],
+                files,
+                paths,
+                action: TrustAction::WelcomeSync,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+fn trust_asking(id: WorkspaceId) -> bool {
+    global::<TrustPrompts>().with(|prompts| prompts.0.contains_key(&id))
+}
+
+fn trust_pending_for(id: WorkspaceId) -> bool {
+    global::<TrustPrompts>().with_untracked(|prompts| prompts.0.contains_key(&id))
+}
+
+fn close_empty_window(id: WorkspaceId) {
+    if id.0 == 0 || global::<Windows>().with_untracked(|s| s.windows.len() <= 1) {
+        return;
+    }
+    let window = global::<Mounted>().with_untracked(|m| m.0.get(&id).map(|(_, w)| w.clone()));
+    global::<Windows>().update(|s| s.windows.retain(|w| w.id != id));
+    if let Some(window) = window {
+        window.close();
+    }
+}
+
+fn cancel_trust_for(id: WorkspaceId) {
+    let mut pending = None;
+    global::<TrustPrompts>().update(|prompts| {
+        pending = prompts.0.remove(&id);
+    });
+    if pending.is_some_and(|pending| pending.close_on_cancel) {
+        close_empty_window(id);
+    }
+}
+
+fn resolve_trust(id: WorkspaceId, choice: TrustChoice) {
+    let Some(pending) =
+        global::<TrustPrompts>().with_untracked(|prompts| prompts.0.get(&id).cloned())
+    else {
+        return;
+    };
+    if pending.folders.is_empty() {
+        return;
+    }
+    if choice == TrustChoice::Trust
+        && let Err(error) = store::trust::trust_folders(&pending.folders)
+    {
+        global::<TrustPrompts>().update(|prompts| {
+            if let Some(pending) = prompts.0.get_mut(&id) {
+                pending.error = Some(error.to_string());
+            }
+        });
+        return;
+    }
+    global::<TrustPrompts>().update(|prompts| {
+        prompts.0.remove(&id);
+    });
+    let owner = scope()
+        .map(|s| s.owner)
+        .or_else(|| global::<Mounted>().with_untracked(|m| m.0.get(&id).map(|(owner, _)| *owner)))
+        .unwrap_or_else(Owner::current);
+    let options = store::OpenOptions {
+        safe_mode: choice == TrustChoice::Preview,
+        initial_sync: choice == TrustChoice::Trust,
+    };
+    owner.run(|| match pending.action {
+        TrustAction::CurrentAsync => {
+            if pending.save_session {
+                store::session::save();
+            }
+            store::open_project_async_with(pending.folders, options);
+            launch::documents(pending.files);
+        }
+        TrustAction::WelcomeSync => {
+            store::open_here_with_options(pending.folders, options);
+            launch::documents(pending.files);
+        }
+    });
+}
+
+pub(crate) fn trust_prompt() -> impl IntoElement {
+    let host = host_id();
+    crate::windows::tool_window(
+        "trust-project",
+        nsh_core::desktop::WindowKind::Dialog,
+        (560., 340.),
+        crate::i18n::tr_string("trust.title"),
+        move || trust_asking(host),
+        move |v| {
+            if !v {
+                cancel_trust_for(host)
+            }
+        },
+        move || {
+            crate::modals::dismiss_on_escape(move || cancel_trust_for(host));
+            on_key("enter", move |_| resolve_trust(host, TrustChoice::Preview));
+            let preview_ref = element_ref();
+            nsh_core::element::after_render(move || preview_ref.focus());
+            let path_text = move || {
+                global::<TrustPrompts>().with(|prompts| {
+                    prompts
+                        .0
+                        .get(&host)
+                        .map(|pending| {
+                            pending
+                                .paths
+                                .iter()
+                                .map(|path| path.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
+                })
+            };
+            let error_text = move || {
+                global::<TrustPrompts>().with(|prompts| {
+                    prompts
+                        .0
+                        .get(&host)
+                        .and_then(|pending| pending.error.clone())
+                        .unwrap_or_default()
+                })
+            };
+            let body = view()
+                .w_full()
+                .flex_col()
+                .gap_2()
+                .px_5()
+                .py_3()
+                .child(
+                    text(tr("trust.message"))
+                        .w_full()
+                        .whitespace_normal()
+                        .line_height(nsh_core::LineHeight::Normal)
+                        .text_size(px(13.)),
+                )
+                .child(
+                    text(tr("trust.path_label"))
+                        .w_full()
+                        .text_size(px(11.5))
+                        .text_color(|| nsh_base::theme().muted_foreground),
+                )
+                .child(
+                    text(path_text)
+                        .test_id("trust-path")
+                        .w_full()
+                        .whitespace_normal()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.5))
+                        .line_height(nsh_core::LineHeight::Normal),
+                )
+                .child(
+                    text(tr("trust.preview_hint"))
+                        .w_full()
+                        .whitespace_normal()
+                        .line_height(nsh_core::LineHeight::Normal)
+                        .text_size(px(12.))
+                        .text_color(|| nsh_base::theme().muted_foreground),
+                )
+                .child(when(
+                    move || !error_text().is_empty(),
+                    move || {
+                        text(move || {
+                            format!("{}: {}", nsh_core::t!("status.save_failed"), error_text())
+                        })
+                        .test_id("trust-error")
+                        .w_full()
+                        .whitespace_normal()
+                        .text_size(px(12.))
+                        .text_color(|| nsh_base::theme().destructive)
+                    },
+                ));
+            dialog_surface(Lucide::Shield, "trust.title")
+                .test_id("trust-prompt")
+                .child(scroll().flex_1().min_h(px(0.)).w_full().child(body))
+                .child(
+                    dialog_footer()
+                        .flex_wrap()
+                        .child(
+                            secondary_button(tr("trust.cancel"), move || cancel_trust_for(host))
+                                .test_id("trust-cancel"),
+                        )
+                        .child(
+                            secondary_button(tr("trust.preview_safe_mode"), move || {
+                                resolve_trust(host, TrustChoice::Preview)
+                            })
+                            .element_ref(&preview_ref)
+                            .test_id("trust-preview"),
+                        )
+                        .child(
+                            primary_button(tr("trust.trust_project"), move || {
+                                resolve_trust(host, TrustChoice::Trust)
+                            })
+                            .test_id("trust-project"),
+                        ),
+                )
+        },
+    )
 }
 
 pub(crate) fn open_prompt() -> impl IntoElement {
@@ -973,6 +1288,7 @@ mod tests {
             services: crate::services::test_services(),
             detached: false,
         }));
+        crate::store::trust::trust_for_test(std::path::Path::new("next"));
         store::seed_plugin_editor();
         view()
             .size_full()
@@ -1040,6 +1356,9 @@ mod tests {
 
     #[component]
     fn MultipleFolders() -> impl IntoElement {
+        for root in ["primary", "extra", "extra/child"] {
+            crate::store::trust::trust_for_test(std::path::Path::new(root));
+        }
         new_window(vec!["primary".into()]);
         let done = signal(false);
         effect(move || {
@@ -1084,6 +1403,7 @@ mod tests {
 
     #[component]
     fn GlobalOpen() -> impl IntoElement {
+        crate::store::trust::trust_for_test(std::path::Path::new("focused"));
         new_window(Vec::new());
         let done = signal(false);
         effect(move || {
@@ -1203,6 +1523,267 @@ mod tests {
         app.wait_for("暂无项目")?;
         app.wait(Duration::from_millis(20))?;
         assert_eq!(app.window_ids()?.len(), 2);
+        Ok(())
+    }
+
+    const TRUST_PREVIEW_ROOT: &str = "/trust-953-preview";
+    const TRUST_RETRY_ROOT: &str = "/trust-953-retry";
+    const TRUST_CURRENT_A: &str = "/trust-953-current-a";
+    const TRUST_CURRENT_B: &str = "/trust-953-current-b";
+
+    #[derive(Clone)]
+    struct CountingBuild {
+        syncs: Arc<std::sync::atomic::AtomicUsize>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        block: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl open_deveco_core::BuildService for CountingBuild {
+        fn name(&self) -> &'static str {
+            "trust-counting-build"
+        }
+        fn sync_project(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "trust sync_project",
+            ))
+        }
+        fn run_sync_for(
+            &self,
+            _: &open_deveco_core::BuildRequest,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            use std::sync::atomic::Ordering;
+            self.syncs.fetch_add(1, Ordering::SeqCst);
+            while self.block.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                Err(open_deveco_core::CoreError::Internal(
+                    "trust test sync failure".into(),
+                ))
+            } else {
+                Ok(open_deveco_core::BuildReport {
+                    success: true,
+                    ..Default::default()
+                })
+            }
+        }
+        fn build(
+            &self,
+            _: &Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("trust build"))
+        }
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn install_counting_build(
+        syncs: Arc<std::sync::atomic::AtomicUsize>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        block: Arc<std::sync::atomic::AtomicBool>,
+    ) -> RestoreServices {
+        let previous = crate::services::default_services();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            build: Arc::new(CountingBuild { syncs, fail, block }),
+            ..crate::services::test_services()
+        });
+        RestoreServices(previous)
+    }
+
+    fn install_test_scope() {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        global::<Focused>().set(Focused(WorkspaceId(0)));
+        provide_context(Rc::new(Scope {
+            id: WorkspaceId(0),
+            owner: Owner::current(),
+            signals: RefCell::new(HashMap::new()),
+            services: crate::services::default_services(),
+            detached: false,
+        }));
+    }
+
+    fn trust_app<H: Component>() -> Headless
+    where
+        H::Props: Default,
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<H>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        Headless::start(config).unwrap()
+    }
+
+    #[component]
+    fn TrustPreviewHarness() -> impl IntoElement {
+        install_test_scope();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view().flex_row().gap_2().p_1().child(
+                    secondary_button("Open Preview", || {
+                        request(vec![PathBuf::from(TRUST_PREVIEW_ROOT)])
+                    })
+                    .test_id("trust-test-open"),
+                ),
+            )
+            .child(crate::root_content())
+    }
+
+    #[test]
+    fn preview_blocks_project_scripts_and_trust_runs_one_initial_sync() -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicBool::new(false));
+        let block = Arc::new(AtomicBool::new(false));
+        let _restore = install_counting_build(syncs.clone(), fail, block);
+        let mut app = trust_app::<TrustPreviewHarness>();
+        app.wait_for("id:trust-test-open")?;
+        app.press("id:trust-test-open")?;
+        app.wait_for("Trust and Open Project")?;
+        app.wait_for(TRUST_PREVIEW_ROOT)?;
+        app.press_key("enter")?;
+        app.wait_for("id:safe-mode-banner")?;
+        assert_eq!(syncs.load(Ordering::SeqCst), 0);
+        app.wait(Duration::from_millis(120))?;
+        assert_eq!(syncs.load(Ordering::SeqCst), 0);
+
+        app.press("id:safe-mode-trust")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while syncs.load(Ordering::SeqCst) < 1 && std::time::Instant::now() < deadline {
+            app.wait(Duration::from_millis(20))?;
+        }
+        assert_eq!(syncs.load(Ordering::SeqCst), 1);
+        app.wait_for_gone("id:safe-mode-banner", Duration::from_secs(2))?;
+        app.wait(Duration::from_millis(150))?;
+        assert_eq!(syncs.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[component]
+    fn TrustRetryHarness() -> impl IntoElement {
+        install_test_scope();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view().flex_row().gap_2().p_1().child(
+                    secondary_button("Open Retry", || {
+                        request(vec![PathBuf::from(TRUST_RETRY_ROOT)])
+                    })
+                    .test_id("trust-test-retry"),
+                ),
+            )
+            .child(crate::root_content())
+    }
+
+    #[test]
+    fn trusted_open_shows_initial_sync_progress_error_and_retry() -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicBool::new(true));
+        let block = Arc::new(AtomicBool::new(true));
+        let _restore = install_counting_build(syncs.clone(), fail.clone(), block.clone());
+        let mut app = trust_app::<TrustRetryHarness>();
+        app.wait_for("id:trust-test-retry")?;
+        app.press("id:trust-test-retry")?;
+        app.wait_for("Trust and Open Project")?;
+        app.wait_for(TRUST_RETRY_ROOT)?;
+        app.press("id:trust-project")?;
+        app.wait_for("id:initial-sync-progress")?;
+        assert_eq!(syncs.load(Ordering::SeqCst), 1);
+        block.store(false, Ordering::SeqCst);
+        app.wait_for("id:initial-sync-error")?;
+        app.wait_for("id:initial-sync-retry")?;
+        assert_eq!(syncs.load(Ordering::SeqCst), 1);
+
+        fail.store(false, Ordering::SeqCst);
+        app.press("id:initial-sync-retry")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while syncs.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            app.wait(Duration::from_millis(20))?;
+        }
+        assert_eq!(syncs.load(Ordering::SeqCst), 2);
+        app.wait_for_gone("id:initial-sync-banner", Duration::from_secs(2))?;
+        app.wait_for_gone("id:safe-mode-banner", Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    static CANCEL_HARNESS_READY: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    #[component]
+    fn TrustCancelHarness() -> impl IntoElement {
+        use std::sync::atomic::Ordering;
+        install_test_scope();
+        if !CANCEL_HARNESS_READY.swap(true, Ordering::SeqCst) {
+            crate::store::trust::trust_for_test(Path::new(TRUST_CURRENT_A));
+            global::<super::Welcome>().set(super::Welcome(open_deveco_core::WelcomeSettings {
+                opening: open_deveco_core::ProjectOpening::Current,
+                ..Default::default()
+            }));
+        }
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .p_1()
+                    .child(
+                        secondary_button("Open A", || {
+                            crate::store::open_here(vec![PathBuf::from(TRUST_CURRENT_A)])
+                        })
+                        .test_id("trust-open-a"),
+                    )
+                    .child(
+                        secondary_button("Open B", || {
+                            request(vec![PathBuf::from(TRUST_CURRENT_B)])
+                        })
+                        .test_id("trust-open-b"),
+                    )
+                    .child(
+                        secondary_button("Revoke", crate::store::revoke_current_project_trust)
+                            .test_id("trust-revoke"),
+                    )
+                    .child(text(move || {
+                        format!("root={}", store::current_project_root().display())
+                    })),
+            )
+            .child(crate::root_content())
+    }
+
+    #[test]
+    fn cancelling_trust_keeps_current_project_and_revoke_enters_safe_mode() -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        CANCEL_HARNESS_READY.store(false, Ordering::SeqCst);
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicBool::new(false));
+        let block = Arc::new(AtomicBool::new(false));
+        let _restore = install_counting_build(syncs, fail, block);
+        let mut app = trust_app::<TrustCancelHarness>();
+        app.wait_for("id:trust-open-a")?;
+        app.press("id:trust-open-a")?;
+        app.wait_for("root=/trust-953-current-a")?;
+        app.press("id:trust-revoke")?;
+        app.wait_for("id:safe-mode-banner")?;
+
+        app.press("id:trust-open-b")?;
+        app.wait_for("Trust and Open Project")?;
+        app.wait_for(TRUST_CURRENT_B)?;
+        app.press("id:trust-cancel")?;
+        app.wait_for_gone("id:trust-prompt", Duration::from_secs(2))?;
+        app.wait_for("root=/trust-953-current-a")?;
+        app.wait_for("id:safe-mode-banner")?;
         Ok(())
     }
 }

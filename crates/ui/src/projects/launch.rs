@@ -85,10 +85,12 @@ fn deliver(paths: Paths) {
             }
         });
         if !found {
-            visit(|_, w| {
-                if !found && store::current_screen() == AppScreen::Welcome {
-                    store::open_here(vec![root.clone()]);
-                    documents(files.clone());
+            visit(|id, w| {
+                if !found
+                    && !super::trust_pending_for(id)
+                    && store::current_screen() == AppScreen::Welcome
+                {
+                    super::deliver_welcome(id, root.clone(), files.clone());
                     w.focus();
                     found = true;
                 }
@@ -133,6 +135,7 @@ pub(super) fn install() {
                     folders,
                     files,
                     detached_from: None,
+                    open: None,
                 })
                 .collect();
         });
@@ -194,6 +197,7 @@ mod tests {
     struct FakeProject {
         roots: HashMap<PathBuf, Vec<String>>,
         sessions: HashMap<PathBuf, WorkspaceSession>,
+        preferences: Arc<Mutex<IdePreferences>>,
     }
 
     impl FakeProject {
@@ -319,7 +323,16 @@ mod tests {
         }
 
         fn load_preferences(&self) -> CoreResult<IdePreferences> {
-            Ok(IdePreferences::default())
+            Ok(self
+                .preferences
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone())
+        }
+
+        fn save_preferences(&self, prefs: &IdePreferences) -> CoreResult<()> {
+            *self.preferences.lock().unwrap_or_else(|e| e.into_inner()) = prefs.clone();
+            Ok(())
         }
 
         fn load_ui_locale(&self) -> CoreResult<Option<String>> {
@@ -584,6 +597,8 @@ mod tests {
             .clone()
             .expect("forwarding roots");
         if !FORWARD_SEEDED.swap(true, Ordering::SeqCst) {
+            crate::store::trust::trust_for_test(&root_a);
+            crate::store::trust::trust_for_test(&root_b);
             global::<Windows>().update(|s| {
                 s.next = 1;
                 s.windows = vec![ProjectWindow {
@@ -591,6 +606,7 @@ mod tests {
                     folders: vec![root_a.clone()],
                     files: Vec::new(),
                     detached_from: None,
+                    open: None,
                 }];
             });
             let _timer = set_interval(Duration::from_millis(16), move || {

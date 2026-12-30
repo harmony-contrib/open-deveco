@@ -368,3 +368,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### Git 变更列表和多仓库审阅
 
 `ProjectService::git_change_lists` 接收 [change_lists::Request](../crates/core/src/change_lists.rs)，返回活动列表、文件和块的归属与待确认操作。`git_sync_plan` 和 `git_sync_apply` 分离联合操作的预览与执行，使用 [git_sync](../crates/core/src/git_sync.rs) 记录仓库顺序、版本及部分完成状态。插件只能请求已声明并授权的单仓库操作。
+
+## 工程信任与安全模式
+
+`DeveloperToolPreferences.trusted_workspaces` 保存用户明确信任的规范化工程根目录。`is_workspace_trusted`、`trust_workspace` 与 `revoke_workspace_trust` 仅对精确目录生效，不向父目录或子目录继承；撤销信任后需要重新确认才能执行工程脚本与任务。

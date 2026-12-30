@@ -264,6 +264,10 @@ pub fn trigger_debug() {
 }
 
 pub(super) fn deploy(debug: bool) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     if crate::companion::needs_node() {
         return;
     }

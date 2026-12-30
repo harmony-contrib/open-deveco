@@ -160,6 +160,9 @@ pub(super) fn cmake_root_for(s: &IdeState, path: &Path) -> Option<PathBuf> {
 /// Reload the CMake project containing `path` after a build file edit.
 /// Missing projects are not invented from an arbitrary file path.
 pub(crate) fn reload_cmake(path: &Path) -> bool {
+    if super::trust::safe_mode_active() {
+        return false;
+    }
     let project = state().with_untracked(|s| {
         s.native_projects
             .iter()
@@ -175,6 +178,10 @@ pub(crate) fn reload_cmake(path: &Path) -> bool {
 }
 
 fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     let services = app_services();
     let tool = match project.language {
         LanguageId::Cangjie => services.cj.clone(),
@@ -397,6 +404,9 @@ fn configure_roots(
 /// opt-in workspace preference has not been granted yet. The user initiated
 /// the creation, so the generated CMake trees can be configured immediately.
 pub(crate) fn configure_after_create(root: &Path) {
+    if super::trust::safe_mode_active() {
+        return;
+    }
     let projects = state().with_untracked(|s| {
         if s.screen != AppScreen::Workspace || s.project.root != root {
             return Vec::new();
@@ -415,6 +425,9 @@ fn s_activity_idle() -> bool {
 }
 
 pub(super) fn queue_configure(changed: Option<&[PathBuf]>) {
+    if super::trust::safe_mode_active() {
+        return;
+    }
     let pending = state().with_untracked(|s| {
         let root = &s.project.root;
         if !root.is_absolute() || !s.preferences.developer_tools.cmake_sync.contains(root) {
@@ -434,6 +447,10 @@ pub(super) fn queue_configure(changed: Option<&[PathBuf]>) {
 }
 
 fn poll_configure() {
+    if super::trust::safe_mode_active() {
+        state().update(|s| s.cmake_queue.clear());
+        return;
+    }
     if !state().with_untracked(|s| !s.cmake_queue.is_empty() && s.activity().is_none()) {
         return;
     }

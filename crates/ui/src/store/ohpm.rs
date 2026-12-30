@@ -1501,6 +1501,9 @@ pub(crate) fn parse_ohpm_command(input: &str) -> Option<OhpmOperation> {
 }
 
 pub(crate) fn run_anything_ohpm(input: &str) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
     if ohpm_busy() || build_busy() {
         return Err(nsh_core::t!("run_anything.busy"));
     }
@@ -1750,6 +1753,13 @@ fn run_package(
     confirm: bool,
     pin: Option<(open_deveco_core::OhpmVersionConflict, String)>,
 ) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        state().update(|s| {
+            s.ohpm_notice = Some(nsh_core::t!("trust.safe_mode_blocked").into());
+        });
+        return;
+    }
     if ohpm_busy() || build_busy() {
         state().update(|s| {
             s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_task_busy").into());

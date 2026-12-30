@@ -433,7 +433,20 @@ fn open_folders(paths: Vec<PathBuf>) {
     crate::projects::request(paths)
 }
 
+#[allow(dead_code)]
 pub(crate) fn open_here(paths: Vec<PathBuf>) {
+    open_here_with_options(paths, OpenOptions::default());
+}
+
+/// Project open decision carried through the asynchronous and synchronous
+/// loaders. Trust decisions are made before entering either loader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OpenOptions {
+    pub safe_mode: bool,
+    pub initial_sync: bool,
+}
+
+pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) {
     let Some((folder, rest)) = paths.split_first() else {
         return;
     };
@@ -474,6 +487,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     };
 
     let db_err = services.project.save_recent_project(&project).err();
+    let initial_sync_marker = options
+        .initial_sync
+        .then(|| super::trust::normalized(&project.root));
     let toolchain = state().with(|s| s.toolchain.clone());
     release_workspace_documents(&services);
     services.plugins.set_workspace(Some(&project.root));
@@ -712,6 +728,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             );
         }
         s.screen = AppScreen::Workspace;
+        s.safe_mode = options.safe_mode;
+        s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
+        s.initial_sync_root = initial_sync_marker;
         s.welcome_notice = db_err
             .as_ref()
             .map(|e| format!("{}: {e}", nsh_core::t!("status.err_sqlite_warn")).into());
@@ -760,6 +779,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     super::lsp::update_plugin_inventory();
     super::sdk::refresh_sdk_installed();
     super::testing::open();
+    if options.initial_sync {
+        super::trust::trigger_initial_sync();
+    }
 }
 
 #[derive(Clone, Default)]
@@ -885,10 +907,6 @@ struct SessionPayload {
     profiles: open_deveco_core::RunConfigurations,
     profile_error: Option<CoreError>,
     watches: Vec<String>,
-    bookmarks: Vec<open_deveco_core::Bookmark>,
-    debug_breakpoints: DebugBreakpoints,
-    breakpoints_err: Option<CoreError>,
-    missing_breakpoint_files: Vec<PathBuf>,
     initial_log: InitialLog,
 }
 
@@ -971,9 +989,6 @@ enum LoadStage {
     Finished {
         resources: Vec<ResourceEntry>,
         ohpm_modules: Vec<OhpmModuleDeps>,
-        cleaned_breakpoints: bool,
-        debug_breakpoints: DebugBreakpoints,
-        missing_breakpoint_files: Vec<PathBuf>,
     },
 }
 
@@ -989,7 +1004,12 @@ fn send_load_stage(
 /// Switches to the workspace immediately, displays the loading modal, and loads
 /// project detection, tree scan, session restoration, resources, and OHPM
 /// metadata progressively on a background thread without blocking the UI.
+#[allow(dead_code)]
 pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
+    open_project_async_with(paths, OpenOptions::default());
+}
+
+pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions) {
     let Some((folder, rest)) = paths.split_first() else {
         return;
     };
@@ -1026,6 +1046,9 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         .unwrap_or("project")
         .to_owned();
     let root_display = folder.display().to_string();
+    let initial_sync_marker = options
+        .initial_sync
+        .then(|| super::trust::normalized(&folder));
     state().update(|s| {
         if switching_project {
             super::cpp::reset(s);
@@ -1071,6 +1094,9 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         s.show_clone_repo_modal = false;
         s.local_history_modal = None;
         s.screen = AppScreen::Workspace;
+        s.safe_mode = options.safe_mode;
+        s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
+        s.initial_sync_root = initial_sync_marker;
         s.status_message = StatusText::Custom(
             format!("{}{root_display}", nsh_core::t!("loading.opening_project")).into(),
         );
@@ -1248,24 +1274,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 log::warn!("load watches: {e}");
                 Vec::new()
             });
-        let bookmarks = worker_services
-            .project
-            .load_bookmarks(&project.root)
-            .unwrap_or_else(|e| {
-                log::warn!("load bookmarks: {e}");
-                Vec::new()
-            });
-        let (mut debug_breakpoints, breakpoints_err) =
-            match worker_services.project.load_breakpoints(&project.root) {
-                Ok(loaded) => (loaded, None),
-                Err(e) => {
-                    log::warn!("load breakpoints: {e}");
-                    (DebugBreakpoints::default(), Some(e))
-                }
-            };
-        let (missing_breakpoint_files, cleaned_breakpoints) =
-            super::debug::reconcile_loaded_breakpoints(&files, &mut debug_breakpoints);
-
         if !send_load_stage(
             &tx,
             &worker_token,
@@ -1283,10 +1291,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 profiles,
                 profile_error,
                 watches,
-                bookmarks,
-                debug_breakpoints: debug_breakpoints.clone(),
-                breakpoints_err,
-                missing_breakpoint_files: missing_breakpoint_files.clone(),
                 initial_log,
             })),
         ) {
@@ -1314,9 +1318,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             LoadStage::Finished {
                 resources,
                 ohpm_modules,
-                cleaned_breakpoints,
-                debug_breakpoints,
-                missing_breakpoint_files,
             },
         );
     });
@@ -1326,6 +1327,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
     crate::plugins::app_owner().run(|| {
         spawn(async move {
             let mut pending_db_err: Option<CoreError> = None;
+            let mut pending_cleanup: Option<(bool, DebugBreakpoints, Vec<PathBuf>)> = None;
             loop {
                 let mut batch = Vec::new();
                 let mut disconnected = false;
@@ -1362,7 +1364,12 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 }
                             };
                             super::loading::finish();
-                            state().update(|s| s.screen = AppScreen::Welcome);
+                            state().update(|s| {
+                                s.screen = AppScreen::Welcome;
+                                s.safe_mode = false;
+                                s.initial_sync_root = None;
+                                s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
+                            });
                             welcome_error(msg);
                             return;
                         }
@@ -1379,7 +1386,11 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             crate::plugins::workspace_changed();
                             crate::windows::signing::close();
                             crate::windows::breakpoints::close();
+                            let detected_root = super::trust::normalized(&project.root);
                             state().update(|s| {
+                                if options.initial_sync {
+                                    s.initial_sync_root = Some(detected_root);
+                                }
                                 s.project = project;
                                 s.folders = folders;
                                 s.sync_follow_up_cpp = None;
@@ -1427,12 +1438,33 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 profiles,
                                 profile_error,
                                 watches,
-                                bookmarks,
-                                debug_breakpoints,
-                                breakpoints_err,
-                                missing_breakpoint_files,
                                 initial_log,
                             } = *payload;
+                            let bookmarks = services
+                                .project
+                                .load_bookmarks(&project_root)
+                                .unwrap_or_else(|e| {
+                                    log::warn!("load bookmarks: {e}");
+                                    Vec::new()
+                                });
+                            let (mut debug_breakpoints, breakpoints_err) =
+                                match services.project.load_breakpoints(&project_root) {
+                                    Ok(loaded) => (loaded, None),
+                                    Err(e) => {
+                                        log::warn!("load breakpoints: {e}");
+                                        (DebugBreakpoints::default(), Some(e))
+                                    }
+                                };
+                            let (missing_breakpoint_files, cleaned_breakpoints) =
+                                super::debug::reconcile_loaded_breakpoints(
+                                    &files,
+                                    &mut debug_breakpoints,
+                                );
+                            pending_cleanup = Some((
+                                cleaned_breakpoints,
+                                debug_breakpoints.clone(),
+                                missing_breakpoint_files.clone(),
+                            ));
                             let current_project = state().with_untracked(|s| s.project.clone());
                             pending_db_err =
                                 services.project.save_recent_project(&current_project).err();
@@ -1578,9 +1610,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                         LoadStage::Finished {
                             resources,
                             ohpm_modules,
-                            cleaned_breakpoints,
-                            debug_breakpoints,
-                            missing_breakpoint_files,
                         } => {
                             if !token.is_current(generation) {
                                 return;
@@ -1641,7 +1670,9 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 }
                             });
                             super::loading::finish();
-                            if cleaned_breakpoints {
+                            if let Some((true, debug_breakpoints, missing_breakpoint_files)) =
+                                pending_cleanup.take()
+                            {
                                 let root = current_project_root_untracked();
                                 super::debug::persist_breakpoints_for(&root, &debug_breakpoints);
                                 super::debug::notify_pruned_breakpoints(
@@ -1652,6 +1683,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             super::scratch::refresh_async();
                             super::sdk::refresh_sdk_installed_async();
                             native::prepare_async(false);
+                            super::trust::trigger_initial_sync();
                             // Yield a frame so the newly populated workspace stays responsive
                             // before kicking off secondary background indexing and discovery.
                             nsh_core::element::timer(std::time::Duration::from_millis(50)).await;
@@ -2320,6 +2352,9 @@ pub fn back_to_welcome() {
         s.hidden_tools_snapshot = None;
         s.presentation_mode = None;
         s.zen_mode = None;
+        s.safe_mode = false;
+        s.initial_sync_root = None;
+        s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
     });
 }
 
@@ -2480,7 +2515,8 @@ pub fn poll_workspace_fs_changes() {
         // Ignore generated files and lockfiles written by sync itself.
         let sync = state().with_untracked(|s| {
             let root = &s.project.root;
-            s.preferences.developer_tools.auto_sync.contains(root)
+            !s.safe_mode
+                && s.preferences.developer_tools.auto_sync.contains(root)
                 && paths.iter().any(|p| {
                     let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                         return false;

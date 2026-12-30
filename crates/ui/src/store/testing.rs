@@ -158,7 +158,7 @@ pub(crate) fn running() -> bool {
 }
 
 pub(crate) fn refresh() {
-    if running() {
+    if running() || super::trust::safe_mode_active() {
         return;
     }
     let project = state().with_untracked(|s| s.project.clone());
@@ -543,6 +543,10 @@ fn ambiguous_target_message(suites: &[TestSuite], targets: &[TestId]) -> Option<
 }
 
 fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     if crate::companion::needs_node() {
         return;
     }

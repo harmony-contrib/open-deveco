@@ -439,6 +439,9 @@ pub(crate) fn run(task: HvigorTask) {
 }
 
 pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
     if build_busy() {
         return Err(nsh_core::t!("run_anything.busy"));
     }
@@ -481,6 +484,9 @@ pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
 }
 
 pub(crate) fn try_command(input: &str) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
     match parse_command(input) {
         Some(ParsedCommand::Daemon(cmd)) => {
             if build_busy() {

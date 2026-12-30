@@ -45,7 +45,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "developer.log",
             "hvigor.daemon",
         ],
-        AutoSync => &["developer.sync"],
+        AutoSync => &["developer.sync", "trust.section", "trust.hint"],
         _ => &[],
     }
 }
@@ -370,6 +370,50 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 },
             ))
             .child(note("developer.cmake_hint"))
+            .child(heading("trust.section"))
+            .child(note("trust.hint"))
+            .child(
+                when(store::project_trusted, || {
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(tr("trust.status_trusted"))
+                                .flex_1()
+                                .whitespace_normal()
+                                .text_size(px(12.)),
+                        )
+                        .child(
+                            secondary_button(
+                                tr("trust.revoke"),
+                                store::revoke_current_project_trust,
+                            )
+                            .test_id("trust-revoke"),
+                        )
+                })
+                .otherwise(|| {
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(tr("trust.status_safe"))
+                                .flex_1()
+                                .whitespace_normal()
+                                .text_size(px(12.)),
+                        )
+                        .child(
+                            secondary_button(
+                                tr("trust.trust_project"),
+                                store::trust_current_project,
+                            )
+                            .test_id("trust-settings"),
+                        )
+                }),
+            )
             .into_element(),
         ExternalTools => tools().into_element(),
         GraphicsProfiler => graphics_profiler().into_element(),

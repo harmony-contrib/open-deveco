@@ -512,6 +512,9 @@ pub(crate) fn choose(i: usize) {
 }
 
 fn run_config_guard(index: usize) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
     let target_ok = state().with(|s| {
         s.profiles
             .items
