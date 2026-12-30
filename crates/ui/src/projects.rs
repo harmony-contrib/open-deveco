@@ -1179,4 +1179,30 @@ mod tests {
         assert_eq!(app.window_ids()?, ["workspace-1"]);
         Ok(())
     }
+
+    #[component]
+    fn SyncErrorWindows() -> impl IntoElement {
+        new_window(Vec::new());
+        let done = signal(false);
+        effect(move || {
+            if global::<Mounted>().with(|m| m.0.len()) == 2 && !done.get_untracked() {
+                done.set(true);
+                untracked(|| {
+                    store::check_sync_error_isolation(|check| visit(|id, _| check(id.0)));
+                });
+            }
+        });
+        desktop()
+    }
+
+    #[test]
+    fn desktop_scopes_sync_failure_banner_to_its_project_window() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<SyncErrorWindows>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("暂无项目")?;
+        app.wait(Duration::from_millis(20))?;
+        assert_eq!(app.window_ids()?.len(), 2);
+        Ok(())
+    }
 }

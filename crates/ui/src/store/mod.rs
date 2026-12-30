@@ -1203,3 +1203,53 @@ pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64)))
         });
     });
 }
+
+#[cfg(test)]
+pub(crate) fn check_sync_error_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64))) {
+    use crate::editor::banner::BannerProvider;
+
+    visit(&mut |id| {
+        state().update(|s| {
+            s.project.root = PathBuf::from(format!("sync-project-{id}"));
+            s.sync_error = (id == 1).then(|| format!("project-{id} sync failed"));
+            s.files.clear();
+            s.open_tabs.clear();
+        });
+    });
+    // Open the other project window while the failing window keeps its banner.
+    visit(&mut |id| {
+        let error = state().with_untracked(|s| s.sync_error.clone());
+        let stack = banners::for_pane(GroupId::PRIMARY);
+        let sync = stack
+            .banners
+            .iter()
+            .find(|banner| banner.provider == BannerProvider::SyncFailed);
+        if id == 1 {
+            assert_eq!(error.as_deref(), Some("project-1 sync failed"));
+            let banner = sync.expect("failing project keeps its sync failure banner");
+            assert_eq!(
+                banner
+                    .actions
+                    .iter()
+                    .map(|action| action.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["sync-retry", "sync-logs"]
+            );
+        } else {
+            assert!(
+                error.is_none(),
+                "another window must not inherit sync_error"
+            );
+            assert!(
+                sync.is_none(),
+                "another window must not render the sync failure banner"
+            );
+        }
+    });
+    visit(&mut |_| {
+        state().update(|s| {
+            s.sync_error = None;
+            s.project.root.clear();
+        });
+    });
+}
