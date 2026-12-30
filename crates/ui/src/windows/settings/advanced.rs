@@ -55,6 +55,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         MemorySettings => &[
             "settings.memory_settings",
             "memory.ide",
+            "memory.ide_unavailable",
             "memory.hvigor",
             "memory.daemon",
             "memory.xms",
@@ -67,7 +68,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 }
 
 pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
-    if !prefs.developer_tools.memory.valid() {
+    if !prefs.developer_tools.memory.valid_editable() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
     Ok(())
@@ -729,15 +730,23 @@ fn memory_settings_page() -> View {
         .flex_col()
         .gap_3()
         .child(heading("settings.memory_settings"))
-        .child(memory_group(
-            "memory.ide",
-            "memory.ide_xms",
-            "memory.ide_xmx",
-            |p| p.developer_tools.memory.ide_xms_mb,
-            |p, v| p.developer_tools.memory.ide_xms_mb = v,
-            |p| p.developer_tools.memory.ide_xmx_mb,
-            |p, v| p.developer_tools.memory.ide_xmx_mb = v,
-        ))
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(|| theme().border)
+                .child(heading("memory.ide"))
+                .child(
+                    view()
+                        .test_id("memory.ide_unavailable")
+                        .w_full()
+                        .child(note("memory.ide_unavailable")),
+                ),
+        )
         .child(memory_group(
             "memory.hvigor",
             "memory.hvigor_xms",
@@ -757,7 +766,7 @@ fn memory_settings_page() -> View {
             |p, v| p.developer_tools.memory.daemon_xmx_mb = v,
         ))
         .child(when(
-            || !store::draft_pref(|p| p.developer_tools.memory.valid()),
+            || !store::draft_pref(|p| p.developer_tools.memory.valid_editable()),
             || {
                 text(tr("developer.invalid_memory"))
                     .text_size(px(12.))
@@ -777,5 +786,83 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
         Clangd => clangd_page().into_element(),
         MemorySettings => memory_settings_page().into_element(),
         _ => unreachable!("expected advanced settings page"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn MemorySettingsFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::edit_pref(|p| {
+            p.developer_tools.memory.ide_xms_mb = 512;
+            p.developer_tools.memory.ide_xmx_mb = 4096;
+            p.developer_tools.memory.hvigor_xms_mb = 128;
+            p.developer_tools.memory.hvigor_xmx_mb = 1536;
+            p.developer_tools.memory.daemon_xms_mb = 128;
+            p.developer_tools.memory.daemon_xmx_mb = 1536;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(memory_settings_page())
+            .child(text(|| {
+                let m = store::draft_pref(|p| p.developer_tools.memory.clone());
+                format!(
+                    "IDE {} {} · Hvigor {} {} · Daemon {} {}",
+                    m.ide_xms_mb,
+                    m.ide_xmx_mb,
+                    m.hvigor_xms_mb,
+                    m.hvigor_xmx_mb,
+                    m.daemon_xms_mb,
+                    m.daemon_xmx_mb
+                )
+            }))
+    }
+
+    #[test]
+    fn memory_settings_explains_unavailable_ide_heap_and_keeps_build_tool_limits_editable()
+    -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(900.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MemorySettingsFixture>())
+        })
+        .expect("memory settings");
+        app.wait_for("id:memory.hvigor_xms")?;
+        app.wait_for("id:memory.ide_unavailable")?;
+        app.wait_for(
+            "The native desktop host does not use IDE -Xms/-Xmx heap flags, so IDE heap limits are not configurable here. Saved values are kept for compatibility.",
+        )?;
+        assert!(app.screen().layout("id:memory.ide_xms")?.is_none());
+        assert!(app.screen().layout("id:memory.ide_xmx")?.is_none());
+        assert!(app.screen().layout("id:memory.daemon_xmx")?.is_some());
+        app.wait_for("IDE 512 4096 · Hvigor 128 1536 · Daemon 128 1536")?;
+
+        app.clear("id:memory.hvigor_xmx")?;
+        app.type_text("id:memory.hvigor_xmx", "3072")?;
+        app.wait_for("IDE 512 4096 · Hvigor 128 3072 · Daemon 128 1536")?;
+        Ok(())
+    }
+
+    #[test]
+    fn memory_validation_checks_build_tool_limits_only() {
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        prefs.developer_tools.memory.ide_xms_mb = 0;
+        prefs.developer_tools.memory.ide_xmx_mb = 0;
+        assert!(super::super::validate(&prefs).is_ok());
+
+        prefs.developer_tools.memory.hvigor_xms_mb = 2048;
+        prefs.developer_tools.memory.hvigor_xmx_mb = 1024;
+        assert!(super::super::validate(&prefs).is_err());
+
+        prefs.developer_tools.memory.hvigor_xms_mb = 128;
+        prefs.developer_tools.memory.hvigor_xmx_mb = 1536;
+        prefs.developer_tools.memory.daemon_xmx_mb = 8;
+        assert!(super::super::validate(&prefs).is_err());
     }
 }

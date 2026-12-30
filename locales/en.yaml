@@ -6682,11 +6682,12 @@ clangd:
 
 memory:
   ide: "IDE"
+  ide_unavailable: "The native desktop host does not use IDE -Xms/-Xmx heap flags, so IDE heap limits are not configurable here. Saved values are kept for compatibility."
   hvigor: "Hvigor"
   daemon: "Hvigor daemon"
   xms: "Initial heap (-Xms)"
   xmx: "Maximum heap (-Xmx)"
-  hint: "Heap limits are stored for the IDE, Hvigor and build daemon. Values are in MB."
+  hint: "Heap limits for Hvigor and the Hvigor daemon. Values are in MB."
 
 editorconfig:
   enabled: "Enable EditorConfig support"

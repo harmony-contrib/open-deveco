@@ -1110,6 +1110,14 @@ fn preserve_unavailable_memory_settings(
     }
 }
 
+/// The native desktop host does not apply IDE heap flags, so stored IDE heap
+/// values are compatibility data. Keep them aligned with the latest persisted
+/// profile while only build-tool heap limits are edited here.
+fn preserve_unavailable_ide_heap_settings(prefs: &mut IdePreferences, latest: &IdePreferences) {
+    prefs.developer_tools.memory.ide_xms_mb = latest.developer_tools.memory.ide_xms_mb;
+    prefs.developer_tools.memory.ide_xmx_mb = latest.developer_tools.memory.ide_xmx_mb;
+}
+
 pub fn settings_page_modified(page: SettingsPage) -> bool {
     use SettingsPage::*;
     if matches!(page, Editor | Inspections | Terminal) && quality_settings::changed(page) {
@@ -1715,6 +1723,7 @@ fn persist_toolchain(close: bool) {
     let memory_supported = crate::maintenance::memory_monitoring_supported();
     preserve_unavailable_memory_settings(&mut prefs, &previous, memory_supported);
     merge_preferences(&mut prefs, &previous, &latest_prefs);
+    preserve_unavailable_ide_heap_settings(&mut prefs, &latest_prefs);
     let save_prefs = prefs != latest_prefs;
     let update_agc = agc_changed();
     let changes = pending().get_untracked();
@@ -2592,6 +2601,22 @@ mod tests {
         preserve_unavailable_memory_settings(&mut supported, &saved, true);
         assert!(!supported.maintenance.show_memory);
         assert_eq!(supported.maintenance.memory_warning_mb, 0);
+    }
+
+    #[test]
+    fn unavailable_ide_heap_keeps_latest_values_while_build_tool_limits_change() {
+        let mut saved = IdePreferences::default();
+        saved.developer_tools.memory.ide_xms_mb = 512;
+        saved.developer_tools.memory.ide_xmx_mb = 4096;
+        let mut draft = saved.clone();
+        draft.developer_tools.memory.hvigor_xmx_mb = 3072;
+        let mut incoming = saved.clone();
+        incoming.developer_tools.memory.ide_xmx_mb = 8192;
+        merge_preferences(&mut draft, &saved, &incoming);
+        preserve_unavailable_ide_heap_settings(&mut draft, &incoming);
+        assert_eq!(draft.developer_tools.memory.ide_xms_mb, 512);
+        assert_eq!(draft.developer_tools.memory.ide_xmx_mb, 8192);
+        assert_eq!(draft.developer_tools.memory.hvigor_xmx_mb, 3072);
     }
 
     #[test]

@@ -6682,11 +6682,12 @@ clangd:
 
 memory:
   ide: "IDE"
+  ide_unavailable: "原生桌面宿主不使用 IDE 的 -Xms/-Xmx 堆積參數，因此無法在此設定 IDE 堆積記憶體上限。已儲存的數值僅為相容舊設定而保留。"
   hvigor: "Hvigor"
   daemon: "Hvigor 常駐程序"
   xms: "初始堆積 (-Xms)"
   xmx: "最大堆積 (-Xmx)"
-  hint: "IDE、Hvigor 與建置常駐程序的堆積上限，單位為 MB。"
+  hint: "Hvigor 與 Hvigor 常駐程序的堆積上限，單位為 MB。"
 
 editorconfig:
   enabled: "啟用 EditorConfig 支援"
