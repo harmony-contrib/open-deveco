@@ -554,8 +554,15 @@ pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
     if !activate(index) {
         return Err(super::status_message().to_string());
     }
-    super::trigger_run();
-    Ok(())
+    let active = state().with_untracked(|s| super::configurations::active(s).clone());
+    match active.kind {
+        open_deveco_core::RunConfigurationKind::OhosTest
+        | open_deveco_core::RunConfigurationKind::LocalTest => super::testing::run_all_for(&active),
+        _ => {
+            super::trigger_run();
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn can_debug_config(index: usize) -> bool {

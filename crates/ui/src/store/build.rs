@@ -740,7 +740,7 @@ pub fn trigger_run() {
         }
         open_deveco_core::RunConfigurationKind::OhosTest
         | open_deveco_core::RunConfigurationKind::LocalTest => {
-            super::testing::run_all();
+            let _ = super::testing::run_all_for(&active);
         }
         open_deveco_core::RunConfigurationKind::Attach => {
             crate::windows::attach::open();

@@ -5,8 +5,9 @@ use super::{Activity, BottomTab, StatusText, app_services, execution, state};
 use nsh_base::editor::EditorDecoration;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, RunConfiguration, TestCase,
-    TestEvent, TestId, TestKind, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
+    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, RunConfiguration,
+    RunConfigurationKind, TestCase, TestEvent, TestId, TestKind, TestResult, TestRunReport,
+    TestRunRequest, TestStatus, TestSuite,
 };
 use std::{
     cell::RefCell,
@@ -288,12 +289,26 @@ pub(crate) fn run_all() {
     start(None, vec![], Mode::Run)
 }
 
-/// Run all discovered tests with an explicit run configuration's product and
-/// display options, without changing the active configuration.
+/// Run tests for an explicit run configuration without changing the active
+/// configuration. Its kind selects the source set, its module limits the group,
+/// and its filter narrows the run to one unique suite or case.
 pub(crate) fn run_all_for(config: &RunConfiguration) -> Result<(), String> {
+    let kind = match config.kind {
+        RunConfigurationKind::LocalTest => TestKind::LocalTest,
+        RunConfigurationKind::OhosTest => TestKind::OhosInstrumentTest,
+        _ => return Err(nsh_core::t!("testing.unsupported_config").to_string()),
+    };
+    let module = config.module_name.clone();
+    let filter = config.test_filter.clone();
     let mut outcome = Err(nsh_core::t!("status.task_lost").to_string());
     crate::projects::on_project(|| {
-        outcome = start_in_project_with(config, None, vec![], Mode::Run);
+        outcome = start_in_project_with_filter(
+            config,
+            Some((module.clone(), kind)),
+            Vec::new(),
+            Some((kind, filter.as_str())),
+            Mode::Run,
+        );
     });
     outcome
 }
@@ -561,6 +576,98 @@ fn start_in_project_with(
     targets: Vec<TestId>,
     mode: Mode,
 ) -> Result<(), String> {
+    start_in_project_with_filter(config, group, targets, None, mode)
+}
+
+fn valid_filter_part(text: &str) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && !text.starts_with('-')
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._-:/()[]+'@".contains(c))
+}
+
+fn parse_test_filter(filter: &str) -> Result<Option<(String, Option<String>)>, ()> {
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.split_once('#') {
+        Some((suite, case)) => {
+            if !valid_filter_part(suite) || !valid_filter_part(case) {
+                return Err(());
+            }
+            Ok(Some((suite.to_owned(), Some(case.to_owned()))))
+        }
+        None => {
+            if !valid_filter_part(trimmed) {
+                return Err(());
+            }
+            Ok(Some((trimmed.to_owned(), None)))
+        }
+    }
+}
+
+fn resolve_configured_targets(
+    suites: &[TestSuite],
+    module: &str,
+    kind: TestKind,
+    filter: &str,
+) -> Result<Vec<TestId>, String> {
+    if module.trim().is_empty() {
+        return Err(nsh_core::t!("test_configuration.missing_module").to_string());
+    }
+    let Some((suite, case)) = parse_test_filter(filter)
+        .map_err(|_| nsh_core::t!("testing.filter_invalid", filter = filter.trim()).to_string())?
+    else {
+        return Ok(Vec::new());
+    };
+    let target = TestId {
+        module: module.to_owned(),
+        kind,
+        suite,
+        case,
+        ..Default::default()
+    };
+    let conflicts = TestSuite::filter_conflicts(suites, &target);
+    if !conflicts.is_empty() {
+        return Err(format_ambiguity_warning(&target, &conflicts));
+    }
+    if TestSuite::resolve_id(suites, &target).is_none() {
+        let label = target.filter_label();
+        return Err(nsh_core::t!(
+            "testing.filter_not_found",
+            filter = label.as_str(),
+            module = module
+        )
+        .to_string());
+    }
+    Ok(vec![target])
+}
+
+fn report_run_blocked(message: String) {
+    tree().update(|t| {
+        t.error = message.clone();
+        t.show_coverage = false;
+        t.history.close();
+    });
+    let label = nsh_core::t!("testing.failed");
+    state().update(|s| s.status_message = StatusText::Key("testing.failed"));
+    super::notices::job(
+        false,
+        false,
+        SharedString::from(format!("{label} · {message}")),
+    );
+}
+
+fn start_in_project_with_filter(
+    config: &RunConfiguration,
+    group: Option<(String, TestKind)>,
+    mut targets: Vec<TestId>,
+    configured_filter: Option<(TestKind, &str)>,
+    mode: Mode,
+) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();
         return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
@@ -584,20 +691,25 @@ fn start_in_project_with(
         tree().update(|t| t.error = nsh_core::t!("testing.save"));
         return Err(nsh_core::t!("testing.save").to_string());
     }
+    if let Some((kind, filter)) = configured_filter {
+        let resolved = tree().with_untracked(|t| {
+            let module = group
+                .as_ref()
+                .map(|(module, _)| module.as_str())
+                .unwrap_or_default();
+            resolve_configured_targets(&t.suites, module, kind, filter)
+        });
+        match resolved {
+            Ok(next) => targets = next,
+            Err(message) => {
+                report_run_blocked(message.clone());
+                return Err(message);
+            }
+        }
+    }
     if let Some(warning) = tree().with_untracked(|t| ambiguous_target_message(&t.suites, &targets))
     {
-        tree().update(|t| {
-            t.error = warning.clone();
-            t.show_coverage = false;
-            t.history.close();
-        });
-        let label = nsh_core::t!("testing.failed");
-        state().update(|s| s.status_message = StatusText::Key("testing.failed"));
-        super::notices::job(
-            false,
-            false,
-            SharedString::from(format!("{label} · {warning}")),
-        );
+        report_run_blocked(warning.clone());
         return Err(warning);
     }
     tree().update(|t| {
@@ -1143,7 +1255,9 @@ mod tests {
         store,
     };
     use nsh_testing::Headless;
-    use open_deveco_core::{AppServices, ProjectInfo, TestCase, TestService};
+    use open_deveco_core::{
+        AppServices, ModuleInfo, ModuleKind, ProjectInfo, RunConfigurations, TestCase, TestService,
+    };
     use std::{
         sync::{Arc, atomic::AtomicBool},
         time::Duration,
@@ -2633,5 +2747,386 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn run_config_suite(
+        module: &str,
+        kind: TestKind,
+        file: &str,
+        name: &str,
+        cases: &[(&str, u32)],
+    ) -> TestSuite {
+        TestSuite {
+            module: module.into(),
+            kind,
+            file: file.into(),
+            name: name.into(),
+            line: 1,
+            parents: Vec::new(),
+            skipped: false,
+            cases: cases
+                .iter()
+                .map(|(name, line)| TestCase {
+                    name: (*name).into(),
+                    line: *line,
+                    ..Default::default()
+                })
+                .collect(),
+        }
+    }
+
+    fn run_config_suites() -> Vec<TestSuite> {
+        vec![
+            run_config_suite(
+                "entry",
+                TestKind::LocalTest,
+                "entry/src/test/Cart.test.ets",
+                "CartSuite",
+                &[("addsItem", 2), ("removesItem", 4)],
+            ),
+            run_config_suite(
+                "entry",
+                TestKind::OhosInstrumentTest,
+                "entry/src/ohosTest/Device.test.ets",
+                "DeviceSuite",
+                &[("connects", 2)],
+            ),
+            run_config_suite(
+                "library",
+                TestKind::LocalTest,
+                "library/src/test/Lib.test.ets",
+                "LibSuite",
+                &[("helper", 2)],
+            ),
+            run_config_suite(
+                "library",
+                TestKind::OhosInstrumentTest,
+                "library/src/ohosTest/LibDevice.test.ets",
+                "LibDeviceSuite",
+                &[("deviceHelper", 2)],
+            ),
+            run_config_suite(
+                "entry",
+                TestKind::LocalTest,
+                "entry/src/test/A.test.ets",
+                "DupSuite",
+                &[("shared", 2)],
+            ),
+            run_config_suite(
+                "entry",
+                TestKind::LocalTest,
+                "entry/src/test/B.test.ets",
+                "DupSuite",
+                &[("shared", 2)],
+            ),
+        ]
+    }
+
+    struct ConfiguredRunRunner {
+        suites: Arc<Vec<TestSuite>>,
+        requests: Arc<std::sync::Mutex<Vec<TestRunRequest>>>,
+    }
+
+    impl TestService for ConfiguredRunRunner {
+        fn name(&self) -> &'static str {
+            "configured-run-fixture"
+        }
+
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok((*self.suites).clone())
+        }
+
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            self.requests.lock().unwrap().push(req.clone());
+            Ok(TestRunReport::default())
+        }
+    }
+
+    fn run_configuration(
+        kind: RunConfigurationKind,
+        module: &str,
+        filter: &str,
+    ) -> RunConfiguration {
+        RunConfiguration {
+            kind,
+            module_name: module.into(),
+            test_filter: filter.into(),
+            ..Default::default()
+        }
+    }
+
+    #[component]
+    fn ConfiguredRunHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let root = std::env::temp_dir().join("open-deveco-configured-run");
+        let configs = vec![
+            run_configuration(
+                RunConfigurationKind::LocalTest,
+                "entry",
+                "CartSuite#addsItem",
+            ),
+            run_configuration(
+                RunConfigurationKind::OhosTest,
+                "library",
+                "LibDeviceSuite#deviceHelper",
+            ),
+            run_configuration(RunConfigurationKind::LocalTest, "entry", ""),
+            run_configuration(
+                RunConfigurationKind::LocalTest,
+                "entry",
+                "CartSuite#missingItem",
+            ),
+            run_configuration(RunConfigurationKind::LocalTest, "entry", "DupSuite#shared"),
+            run_configuration(RunConfigurationKind::LocalTest, "entry", "#addsItem"),
+        ];
+        state().update(|s| {
+            s.project.root = root.clone();
+            s.project.name = "ConfiguredRun".into();
+            s.project.modules = vec![
+                ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+                ModuleInfo {
+                    name: "library".into(),
+                    kind: ModuleKind::Har,
+                    root: root.join("library"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+            ];
+            s.profiles = RunConfigurations {
+                items: configs,
+                active: 0,
+            };
+            s.selected_device_id = Some("device".into());
+            for file in &mut s.files {
+                file.dirty = false;
+            }
+        });
+        tree().update(|t| {
+            t.scanning = false;
+            t.suites = run_config_suites();
+            t.error.clear();
+        });
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-local")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 0);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Local")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-device")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 1);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Device")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-group")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 2);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Group")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-unmatched")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 3);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Unmatched")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-ambiguous")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 4);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Ambiguous")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-invalid")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 5);
+                        crate::store::trigger_run();
+                    })
+                    .child(text("Run Invalid")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("configured-run-panel-all")
+                    .on_press(|| {
+                        state().update(|s| s.profiles.active = 0);
+                        crate::store::testing::run_all();
+                    })
+                    .child(text("Run Panel All")),
+            )
+            .child(text(|| {
+                format!("Error: {}", tree().with(|t| t.error.clone()))
+            }))
+            .child(text(|| format!("Status: {}", store::status_message())))
+            .child(text(|| format!("Running: {}", running())))
+    }
+
+    #[test]
+    fn run_configurations_pass_group_kind_and_filter_without_widening() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let suites = Arc::new(run_config_suites());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        set_app_services(AppServices {
+            tests: Arc::new(ConfiguredRunRunner {
+                suites: suites.clone(),
+                requests: requests.clone(),
+            }),
+            ..original
+        });
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ConfiguredRunHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(620.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("id:configured-run-local")?;
+
+        // Local Test config limited to entry and one case only requests that target.
+        ui.press("id:configured-run-local")?;
+        ui.wait_until("local configured run", Duration::from_secs(3), |screen| {
+            requests.lock().unwrap().len() == 1 && screen.shows("Running: false")
+        })?;
+        {
+            let reqs = requests.lock().unwrap();
+            assert_eq!(
+                reqs[0].group,
+                Some(("entry".to_owned(), TestKind::LocalTest))
+            );
+            assert_eq!(
+                reqs[0].targets,
+                vec![TestId {
+                    module: "entry".into(),
+                    kind: TestKind::LocalTest,
+                    suite: "CartSuite".into(),
+                    case: Some("addsItem".into()),
+                    ..Default::default()
+                }]
+            );
+            assert_eq!(reqs[0].product, "default");
+            assert!(!reqs[0].coverage);
+        }
+
+        // OHOS Test config only requests the instrument group in its module.
+        ui.press("id:configured-run-device")?;
+        ui.wait_until("device configured run", Duration::from_secs(3), |screen| {
+            requests.lock().unwrap().len() == 2 && screen.shows("Running: false")
+        })?;
+        {
+            let reqs = requests.lock().unwrap();
+            assert_eq!(
+                reqs[1].group,
+                Some(("library".to_owned(), TestKind::OhosInstrumentTest))
+            );
+            assert_eq!(
+                reqs[1].targets,
+                vec![TestId {
+                    module: "library".into(),
+                    kind: TestKind::OhosInstrumentTest,
+                    suite: "LibDeviceSuite".into(),
+                    case: Some("deviceHelper".into()),
+                    ..Default::default()
+                }]
+            );
+        }
+
+        // Empty filter runs the selected group without widening to the whole project.
+        ui.press("id:configured-run-group")?;
+        ui.wait_until("group configured run", Duration::from_secs(3), |screen| {
+            requests.lock().unwrap().len() == 3 && screen.shows("Running: false")
+        })?;
+        {
+            let reqs = requests.lock().unwrap();
+            assert_eq!(
+                reqs[2].group,
+                Some(("entry".to_owned(), TestKind::LocalTest))
+            );
+            assert!(reqs[2].targets.is_empty());
+        }
+
+        // Unmatched, ambiguous and invalid filters report errors and never start the service.
+        ui.press("id:configured-run-unmatched")?;
+        ui.wait_for("text:/No matching tests for filter/")?;
+        assert_eq!(requests.lock().unwrap().len(), 3);
+
+        ui.press("id:configured-run-ambiguous")?;
+        ui.wait_for("text:/Filtered run cannot isolate/")?;
+        assert_eq!(requests.lock().unwrap().len(), 3);
+
+        ui.press("id:configured-run-invalid")?;
+        ui.wait_for("text:/Invalid test filter/")?;
+        assert_eq!(requests.lock().unwrap().len(), 3);
+
+        // The test panel's Run All still requests the whole discovered suite set.
+        ui.press("id:configured-run-panel-all")?;
+        ui.wait_until("panel run all", Duration::from_secs(3), |screen| {
+            requests.lock().unwrap().len() == 4 && screen.shows("Running: false")
+        })?;
+        {
+            let reqs = requests.lock().unwrap();
+            assert!(reqs[3].group.is_none());
+            assert!(reqs[3].targets.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn run_configuration_filter_parses_suite_and_case_and_rejects_malformed_values() {
+        assert_eq!(parse_test_filter("   "), Ok(None));
+        assert_eq!(
+            parse_test_filter(" CartSuite "),
+            Ok(Some(("CartSuite".into(), None)))
+        );
+        assert_eq!(
+            parse_test_filter("CartSuite#addsItem"),
+            Ok(Some(("CartSuite".into(), Some("addsItem".into()))))
+        );
+        for invalid in [
+            "#addsItem",
+            "CartSuite#",
+            "CartSuite##addsItem",
+            "-CartSuite",
+            "CartSuite#-addsItem",
+            "CartSuite #addsItem",
+            "CartSuite#adds>Item",
+        ] {
+            assert_eq!(parse_test_filter(invalid), Err(()), "filter={invalid:?}");
+        }
     }
 }
