@@ -5,7 +5,7 @@ use nsh_core::prelude::{Spawned, set_timeout};
 pub(super) use open_deveco_core::TaskContext as Ticket;
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Query {
     Analysis,
     CompanionAnalysis,
@@ -75,6 +75,41 @@ pub(super) enum Query {
 }
 
 impl Query {
+    /// Automatic background analysis that Power Save Mode defers. Explicit
+    /// searches, inspections, builds, saves and formatting keep their own paths.
+    pub(super) fn is_background_analysis(self) -> bool {
+        matches!(
+            self,
+            Self::Analysis
+                | Self::CompanionAnalysis
+                | Self::Annotations
+                | Self::Structure
+                | Self::BreadcrumbPrimary
+                | Self::BreadcrumbSplit
+                | Self::VisionPrimary
+                | Self::VisionSplit
+                | Self::LensesPrimary
+                | Self::LensesSplit
+                | Self::LightbulbPrimary
+                | Self::LightbulbSplit
+                | Self::GutterPrimary
+                | Self::GutterSplit
+                | Self::InlayPrimary
+                | Self::InlaySplit
+                | Self::SemanticPrimary
+                | Self::SemanticSplit
+                | Self::GitRoots
+                | Self::GitStatus
+                | Self::GitPrimary
+                | Self::GitSplit
+                | Self::Index
+        )
+    }
+
+    fn deferred_by_power_save(self) -> bool {
+        self.is_background_analysis() && super::power_save::enabled()
+    }
+
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
             Self::Structure
@@ -124,17 +159,32 @@ impl Lane {
             timer.cancel();
         }
     }
-    fn ready(&mut self) -> Option<Box<dyn FnOnce()>> {
+    fn suspend(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.cancel();
+        }
+    }
+    fn ready(&mut self) -> Option<(Box<dyn FnOnce()>, Ticket)> {
         if self.running || self.timer.is_some() {
             return None;
         }
         let job = self.pending.take()?;
         self.running = true;
-        Some(job)
+        Some((job, self.ticket.clone()))
     }
 }
 
 type Queues = RefCell<BTreeMap<Query, Lane>>;
+
+/// Access the per-window queue map without requiring a focus registration;
+/// model tests and the first headless query may only have the global scope.
+fn queues() -> Option<nsh_core::prelude::Signal<Queues>> {
+    if crate::projects::scope().is_some() {
+        Some(crate::projects::local::<Queues>())
+    } else {
+        nsh_core::prelude::try_global::<Queues>()
+    }
+}
 
 impl Query {
     fn lane<R>(self, change: impl FnOnce(&mut Lane) -> R) -> R {
@@ -145,10 +195,28 @@ impl Query {
         self.lane(Lane::reset);
         super::tasks::forget(self);
     }
+
+    /// True when a coalesced request is waiting to run for this lane.
+    pub(super) fn has_pending(self) -> bool {
+        queues().is_some_and(|queues| {
+            queues.with_untracked(|queues| {
+                queues
+                    .borrow()
+                    .get(&self)
+                    .is_some_and(|lane| lane.pending.is_some())
+            })
+        })
+    }
+
     fn start(self) {
-        if let Some(job) = self.lane(Lane::ready) {
-            job();
+        if self.deferred_by_power_save() {
+            return;
         }
+        let Some((job, ticket)) = self.lane(Lane::ready) else {
+            return;
+        };
+        super::tasks::track(self, &ticket);
+        job();
     }
 
     pub(super) fn schedule<T: Send + 'static>(
@@ -159,11 +227,11 @@ impl Query {
         finish: impl FnOnce(Result<T, String>) + 'static,
     ) {
         let ticket = Ticket::default();
-        super::tasks::track(self, &ticket);
+        let deferred = self.deferred_by_power_save();
         self.lane(|lane| {
             lane.reset();
             lane.ticket = ticket.clone();
-            if let Some(delay) = self.debounce() {
+            if !deferred && let Some(delay) = self.debounce() {
                 lane.timer = Some(crate::plugins::app_owner().run(move || {
                     set_timeout(delay, move || {
                         self.lane(|lane| lane.timer = None);
@@ -191,6 +259,8 @@ impl Query {
                 );
             }));
         });
+        // A replaced or deferred request must not keep the previous worker row.
+        super::tasks::forget(self);
         self.start();
     }
 }
@@ -214,6 +284,36 @@ pub(super) fn cancel_all() {
             lane.reset();
         }
     });
+}
+
+/// Stop pending debounce timers for automatic analysis while keeping the
+/// latest coalesced request for Power Save Mode exit.
+pub(super) fn suspend_background() {
+    let Some(queues) = queues() else {
+        return;
+    };
+    queues.with_untracked(|queues| {
+        for (query, lane) in queues.borrow_mut().iter_mut() {
+            if query.is_background_analysis() {
+                lane.suspend();
+            }
+        }
+    });
+}
+
+/// Run at most one coalesced request per automatic analysis lane after Power
+/// Save Mode exits, so stale edits never replay as a backlog.
+pub(super) fn resume_background() {
+    let Some(queues) = queues() else {
+        return;
+    };
+    let queries: Vec<Query> =
+        queues.with_untracked(|queues| queues.borrow().keys().copied().collect());
+    for query in queries {
+        if query.is_background_analysis() {
+            query.start();
+        }
+    }
 }
 
 pub(crate) fn request_annotations<T: Send + 'static>(
@@ -255,6 +355,55 @@ mod tests {
         store::close_tab(1);
         assert!(second.cancelled());
         text("Saves retired")
+    }
+
+    #[test]
+    fn power_save_defers_only_automatic_background_analysis_queries() {
+        for query in [
+            Query::Analysis,
+            Query::CompanionAnalysis,
+            Query::Annotations,
+            Query::Structure,
+            Query::BreadcrumbPrimary,
+            Query::BreadcrumbSplit,
+            Query::VisionPrimary,
+            Query::VisionSplit,
+            Query::LensesPrimary,
+            Query::LensesSplit,
+            Query::LightbulbPrimary,
+            Query::LightbulbSplit,
+            Query::GutterPrimary,
+            Query::GutterSplit,
+            Query::InlayPrimary,
+            Query::InlaySplit,
+            Query::SemanticPrimary,
+            Query::SemanticSplit,
+            Query::GitRoots,
+            Query::GitStatus,
+            Query::GitPrimary,
+            Query::GitSplit,
+            Query::Index,
+        ] {
+            assert!(query.is_background_analysis(), "{query:?}");
+        }
+        for query in [
+            Query::Inspection,
+            Query::CodeLinter,
+            Query::Lint,
+            Query::FixDocument,
+            Query::SearchText,
+            Query::SearchFiles,
+            Query::Format,
+            Query::Save(0),
+            Query::Completion,
+            Query::Hover,
+            Query::Definition,
+            Query::References,
+            Query::Workspace,
+            Query::Api,
+        ] {
+            assert!(!query.is_background_analysis(), "{query:?}");
+        }
     }
 
     #[test]

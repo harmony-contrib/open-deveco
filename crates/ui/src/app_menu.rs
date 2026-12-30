@@ -136,6 +136,21 @@ fn compact_mode_item() -> Item {
     )
 }
 
+fn power_save_item() -> Item {
+    let action = crate::workbench::action("menu.power_save");
+    with_shortcut(
+        command(
+            tr_string("menu.power_save")(),
+            (action.enabled)(),
+            action.run,
+        )
+        .checked(store::power_save_mode())
+        .detail(tr_string("power_save.detail")())
+        .keyed("menu.power_save"),
+        "menu.power_save",
+    )
+}
+
 // AppKit may still dispatch a disabled menu item through accessibility.
 // Omit the callback as well as dimming the native item.
 pub(crate) fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
@@ -353,6 +368,7 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
+    items.extend([Item::separator(), power_save_item()]);
     if !native && matches!(nsh_core::element::os(), Os::Windows | Os::Linux) {
         items.extend([Item::separator(), Item::role(Role::Quit)]);
     }
@@ -1827,6 +1843,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     store::zen_mode_active(),
                     store::compact_mode(),
                     store::presentation_assistant_enabled(),
+                    store::power_save_mode(),
                 ),
                 store::can_undo_plugin_workspace_edit(),
                 store::can_redo_plugin_workspace_edit(),

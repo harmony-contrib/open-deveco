@@ -3372,6 +3372,14 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(spacing)
+                .child(when(
+                    || {
+                        crate::editor::status::widget_visible(
+                            crate::editor::status::StatusWidget::PowerSave,
+                        ) && store::power_save_mode()
+                    },
+                    crate::editor::status::power_save_indicator,
+                ))
                 .child(crate::maintenance::status())
                 .child(
                     crate::controls::popup_menu()
@@ -7913,5 +7921,49 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    #[component]
+    fn PowerSaveStatusHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::set_power_save_mode(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::secondary_button("Enable Power Save", || {
+                    store::set_power_save_mode(true);
+                })
+                .test_id("power.enable"),
+            )
+            .child(view().w_full().child(status_bar()))
+    }
+
+    #[test]
+    fn power_save_status_indicator_explains_scope_and_toggles_off() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PowerSaveStatusHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("power save status");
+        app.wait_for("id:status-customize")?;
+        assert!(!app.screen().matches("id:status-power-save")?);
+
+        app.press("id:power.enable")?;
+        app.wait_for("id:status-power-save")?;
+
+        app.press("id:status-power-save")?;
+        app.wait_for("id:status-power-save-toggle")?;
+        app.wait_for("text:/automatic document analysis/")?;
+        app.press("id:status-power-save-toggle")?;
+        app.wait_for_gone("id:status-power-save-toggle", Duration::from_secs(1))?;
+        app.wait_for_gone("id:status-power-save", Duration::from_secs(1))?;
+
+        app.press("id:status-customize")?;
+        app.wait_for("text:/Power Save Mode/")?;
+        Ok(())
     }
 }

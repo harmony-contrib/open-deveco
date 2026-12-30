@@ -81,6 +81,7 @@ pub(crate) mod navigation;
 pub(crate) mod notices;
 mod ohpm;
 mod plugin;
+pub(crate) mod power_save;
 mod project;
 pub(crate) mod quality_settings;
 mod requests;
@@ -117,6 +118,9 @@ pub use ohpm::*;
 pub(crate) use plugin::{plugin_file, split_file_index};
 #[cfg(test)]
 pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
+#[cfg(test)]
+pub(crate) use power_save::set_power_save_mode;
+pub(crate) use power_save::{power_save_mode, toggle_power_save_mode};
 pub use project::*;
 mod resources;
 pub(crate) use requests::{cancel_annotations, request_annotations};
@@ -921,6 +925,7 @@ impl Default for IdeState {
 
         let (ohpm_use_custom_host, ohpm_custom_host) = ohpm::load_persisted_custom_host(&services);
         let ohpm_custom_host_draft = ohpm_custom_host.clone();
+        power_save::seed_from_preferences(preferences.power_save_mode);
 
         let profiles = configurations::defaults(&project);
         Self {
@@ -1189,6 +1194,10 @@ impl StateSignal {
     /// every other signal written by `f` hold their new values again.
     pub(super) fn update(&self, f: impl FnOnce(&mut IdeState)) {
         nsh_core::prelude::batch(|| self.0.update(f));
+        if nsh_core::prelude::try_global::<()>().is_some() {
+            let enabled = self.0.with_untracked(|s| s.preferences.power_save_mode);
+            power_save::sync_from_preferences(enabled);
+        }
     }
 }
 

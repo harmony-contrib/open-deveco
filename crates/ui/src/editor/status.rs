@@ -20,6 +20,7 @@ pub(crate) enum StatusWidget {
     Vcs,
     Problems,
     Lsp,
+    PowerSave,
     Notifications,
     Language,
     Position,
@@ -29,10 +30,11 @@ pub(crate) enum StatusWidget {
 }
 
 impl StatusWidget {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Vcs,
         Self::Problems,
         Self::Lsp,
+        Self::PowerSave,
         Self::Notifications,
         Self::Language,
         Self::Position,
@@ -46,6 +48,7 @@ impl StatusWidget {
             Self::Vcs => "status_bar.vcs",
             Self::Problems => "tabs.problems",
             Self::Lsp => "status_bar.lsp",
+            Self::PowerSave => "status_bar.power_save",
             Self::Notifications => "tabs.notifications",
             Self::Language => "inline.language",
             Self::Position => "navigation.goto",
@@ -177,6 +180,53 @@ pub(crate) fn lsp_status_control(width: Signal<Points>) -> impl IntoElement {
                 store::restart_language_servers,
             )
             .test_id("status-lsp-restart"),
+        )
+}
+
+pub(crate) fn power_save_indicator() -> impl IntoElement {
+    popup_menu()
+        .placement(Placement::Top)
+        .trigger(
+            view()
+                .test_id("status-power-save")
+                .accessible(true)
+                .focusable(true)
+                .cursor_pointer()
+                .h(move || px(crate::theme::display::status_indicator_height()))
+                .px_1()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("power_save.detail")))
+                .child(lucide_icon(Lucide::Leaf, 12., || color(theme().ring)))
+                .child(
+                    text(tr("status_bar.power_save"))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(heading("power_save.title"))
+        .child(
+            text(tr("power_save.detail"))
+                .px_2()
+                .py_1()
+                .max_w(px(320.))
+                .whitespace_normal()
+                .line_height(nsh_core::LineHeight::Normal)
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(menu_divider())
+        .child(
+            icon_menu_check_action(
+                store::power_save_mode,
+                tr("menu.power_save"),
+                store::toggle_power_save_mode,
+            )
+            .test_id("status-power-save-toggle"),
         )
 }
 

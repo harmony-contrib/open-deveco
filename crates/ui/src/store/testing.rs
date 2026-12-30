@@ -149,9 +149,36 @@ pub(super) fn reset() {
     crate::projects::local::<Console>().set(Console::default());
 }
 
+#[derive(Clone, Default)]
+struct AutoRefreshDeferred(bool);
+
+fn defer_auto_refresh() -> bool {
+    if !super::power_save::enabled() {
+        return false;
+    }
+    let slot = crate::projects::local::<AutoRefreshDeferred>();
+    if !slot.with_untracked(|deferred| deferred.0) {
+        slot.set(AutoRefreshDeferred(true));
+    }
+    true
+}
+
+/// Discover tests after Power Save Mode exits when automatic discovery was
+/// deferred. Reads the latest project without replaying earlier requests.
+pub(super) fn resume_after_power_save() {
+    let slot = crate::projects::local::<AutoRefreshDeferred>();
+    let pending = slot.with_untracked(|deferred| deferred.0);
+    if pending {
+        slot.set(AutoRefreshDeferred(false));
+        refresh();
+    }
+}
+
 pub(super) fn open() {
     reset();
-    refresh();
+    if !defer_auto_refresh() {
+        refresh();
+    }
 }
 
 pub(crate) fn running() -> bool {
@@ -159,6 +186,10 @@ pub(crate) fn running() -> bool {
 }
 
 pub(crate) fn refresh() {
+    let deferred = crate::projects::local::<AutoRefreshDeferred>();
+    if deferred.with_untracked(|deferred| deferred.0) {
+        deferred.set(AutoRefreshDeferred(false));
+    }
     if running() || super::trust::safe_mode_active() {
         return;
     }
@@ -206,7 +237,9 @@ pub(super) fn workspace_changed() {
         t.coverage.clear();
         t.show_coverage = false;
     });
-    refresh();
+    if !defer_auto_refresh() {
+        refresh();
+    }
 }
 
 pub(super) fn saved() {
@@ -225,7 +258,8 @@ pub(super) fn saved() {
             s.coverage.clear();
             s.show_coverage = false;
         });
-        if code && (path.contains("/test/") || path.contains("/ohosTest/")) {
+        if code && (path.contains("/test/") || path.contains("/ohosTest/")) && !defer_auto_refresh()
+        {
             refresh();
         }
     }

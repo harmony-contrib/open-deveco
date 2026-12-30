@@ -651,7 +651,7 @@ fn schedule_group(group: GroupId, force: bool) {
     };
     if group.is_primary() {
         store::request_annotations(move |service| doc.collect(service, syntax.as_ref()), finish);
-    } else {
+    } else if !store::power_save::enabled() {
         background_task(move |service| doc.collect(service, syntax.as_ref()), finish);
     }
 }

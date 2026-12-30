@@ -152,6 +152,7 @@ menu:
   zen_mode: "进入禅模式"
   exit_zen_mode: "退出禅模式"
   compact_mode: "紧凑模式"
+  power_save: "省电模式"
   presentation_assistant: "演示操作提示"
   edit: "编辑"
   find_in_files: "在项目中查找…"
@@ -6343,7 +6344,11 @@ status_bar:
   lsp_restart: "重启语言服务"
   lsp_restarted: "语言服务已重启"
   customize: "自定义状态栏"
+  power_save: "省电模式"
   caches_invalidated: "缓存已清理并刷新"
+power_save:
+  title: "省电模式"
+  detail: "延后自动文档分析、编辑器装饰、工作区索引、测试发现和 Git 状态刷新。手动构建、查找、检查与文件冲突检测仍然可用。"
 settings_io:
   import: "导入设置…"
   export: "导出设置…"

@@ -5851,4 +5851,86 @@ mod tests {
         )?;
         Ok(())
     }
+
+    #[component]
+    fn PowerSaveMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let file_item = move |is_native: bool, expected_key: &str| {
+            let items = if is_native { native() } else { custom() };
+            let file = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.file"))
+                .expect("File menu");
+            let item = file
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("menu.power_save"))
+                .expect("Power Save Mode menu item");
+            assert_eq!(item.label, expected_key);
+            item
+        };
+
+        let action = crate::workbench::action("menu.power_save");
+        assert!((action.enabled)());
+        assert_eq!(action.group, "menu.file");
+        assert_eq!(
+            crate::workbench::action_label("menu.power_save"),
+            "Power Save Mode"
+        );
+        assert!(!store::power_save_mode());
+
+        let initial = file_item(false, "Power Save Mode");
+        assert_eq!(initial.checked, Some(false));
+        assert_eq!(initial.shortcut, None);
+        assert!(!initial.disabled);
+        assert!(
+            initial
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("automatic document analysis"))
+        );
+        (initial.run.as_ref().expect("enable power save"))();
+        assert!(store::power_save_mode());
+        assert!(store::preferences().power_save_mode);
+
+        let checked = file_item(false, "Power Save Mode");
+        assert_eq!(checked.checked, Some(true));
+        let native_checked = file_item(true, "Power Save Mode");
+        assert_eq!(native_checked.checked, Some(true));
+
+        // The customize list exposes the status bar option independently of
+        // emulator power controls.
+        assert!(
+            crate::editor::status::StatusWidget::ALL
+                .contains(&crate::editor::status::StatusWidget::PowerSave)
+        );
+        assert_eq!(
+            crate::editor::status::StatusWidget::PowerSave.key(),
+            "status_bar.power_save"
+        );
+
+        (checked.run.as_ref().expect("disable power save"))();
+        assert!(!store::power_save_mode());
+        assert!(!store::preferences().power_save_mode);
+        view().child(text("PowerSaveMenu"))
+    }
+
+    #[test]
+    fn file_menu_power_save_toggle_is_checkable_searchable_and_persisted() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PowerSaveMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("power save menu");
+        app.wait_for("PowerSaveMenu")?;
+        Ok(())
+    }
 }
