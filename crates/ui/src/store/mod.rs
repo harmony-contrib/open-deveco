@@ -503,6 +503,9 @@ pub(super) struct IdeState {
     open_tabs: Vec<usize>,
     groups: groups::Groups,
     active_file_index: Option<usize>,
+    /// Set when the user opens or selects a file after the tree scan publishes
+    /// the file table, so session restoration does not replace that choice.
+    workspace_files_interacted: bool,
     split_ratio: Option<f32>,
     split_mode: Option<SplitDirection>,
     split_file_index: Option<usize>,
@@ -889,6 +892,7 @@ impl Default for IdeState {
             open_tabs: Vec::new(),
             groups: Default::default(),
             active_file_index: None,
+            workspace_files_interacted: false,
             split_ratio: None,
             split_mode: None,
             split_file_index: None,
