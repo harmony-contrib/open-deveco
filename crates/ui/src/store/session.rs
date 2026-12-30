@@ -79,14 +79,25 @@ pub(crate) fn save() {
     }
 }
 
+pub(super) struct RestoredTabs {
+    pub tabs: Vec<usize>,
+    pub active: Option<usize>,
+    /// Text documents read from disk whose LSP buffers must be opened.
+    pub documents: Vec<usize>,
+}
+
 pub(super) fn open_tabs(
     services: &AppServices,
     root: &Path,
     files: &mut [FileEntry],
     session: Option<&WorkspaceSession>,
-) -> (Vec<usize>, Option<usize>) {
+) -> RestoredTabs {
     let Some(saved) = session.filter(|s| !s.tabs.is_empty()) else {
-        return (Vec::new(), None);
+        return RestoredTabs {
+            tabs: Vec::new(),
+            active: None,
+            documents: Vec::new(),
+        };
     };
     // Index only the paths reported by ProjectService, never read a stale path from SQLite directly.
     let index: HashMap<_, _> = files
@@ -95,6 +106,7 @@ pub(super) fn open_tabs(
         .map(|(i, file)| (file.full_path.clone(), i))
         .collect();
     let mut opened = Vec::new();
+    let mut documents = Vec::new();
     let mut open = |idx: usize, pinned: bool| {
         let entry = &mut files[idx];
         if super::analysis::is_package(&entry.full_path) {
@@ -116,13 +128,8 @@ pub(super) fn open_tabs(
         let is_media = MediaKind::from_path(&entry.full_path).is_some();
         match services.project.read_project_file(&entry.full_path) {
             Ok(text) => {
-                if !is_media
-                    && let Err(e) =
-                        services
-                            .lsp
-                            .open_document(&entry.full_path, entry.language, &text)
-                {
-                    log::warn!("LSP open {}: {e}", entry.full_path.display());
+                if !is_media {
+                    documents.push(idx);
                 }
                 entry.content = Some(text.into());
                 entry.pinned = pinned;
@@ -142,7 +149,11 @@ pub(super) fn open_tabs(
         .and_then(|p| index.get(&root.join(p)).copied())
         .filter(|idx| opened.contains(idx))
         .or_else(|| opened.first().copied());
-    (opened, active)
+    RestoredTabs {
+        tabs: opened,
+        active,
+        documents,
+    }
 }
 
 /// Restore only the dock layout and active tool tabs from a saved session.
@@ -303,8 +314,8 @@ mod tests {
             s.files[0].pinned = false;
             s.split_mode = None;
             s.split_file_index = None;
-            (s.open_tabs, s.active_file_index) =
-                open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            let restored = open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            (s.open_tabs, s.active_file_index) = (restored.tabs, restored.active);
             restore_layout(s, Some(&saved));
             assert_eq!(s.open_tabs, [0, 1]);
             assert_eq!(s.active_file_index, Some(0));
@@ -381,8 +392,8 @@ mod tests {
                 file.content = None;
                 file.pinned = false;
             }
-            (s.open_tabs, s.active_file_index) =
-                open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            let restored = open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            (s.open_tabs, s.active_file_index) = (restored.tabs, restored.active);
             assert_eq!(s.open_tabs, vec![0, 1]);
             assert_eq!(s.active_file_index, Some(1));
             assert!(s.files[0].pinned);

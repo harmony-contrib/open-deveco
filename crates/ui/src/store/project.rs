@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nsh_core::file_dialog::OpenDialog;
 use open_deveco_core::*;
@@ -6,6 +8,8 @@ use open_deveco_core::*;
 use crate::services::app_services;
 
 use super::*;
+#[cfg(test)]
+mod load_tests;
 mod templates;
 pub(crate) use templates::{
     arkts_templates, begin_plugin_template, begin_template, create_arkts, file_templates,
@@ -403,6 +407,8 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         p.active = false;
         p.requests.clear();
     });
+    invalidate_project_load();
+    super::loading::finish();
     let services = app_services();
     let project = match services.project.detect_project(folder) {
         Ok(info) => info,
@@ -453,8 +459,11 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             log::warn!("Failed to load workspace session: {e}");
             None
         });
-    let (mut open_tabs, mut active_file_index) =
+    let restored =
         super::session::open_tabs(&services, &project.root, &mut files, session.as_ref());
+    let mut open_tabs = restored.tabs;
+    let mut active_file_index = restored.active;
+    let mut lsp_documents = restored.documents;
     let mut initial_log = format!(
         "[project] {}",
         nsh_core::t!(
@@ -471,9 +480,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     {
         match services.project.read_project_file(&entry.full_path) {
             Ok(text) => {
-                let _ = services
-                    .lsp
-                    .open_document(&entry.full_path, entry.language, &text);
+                lsp_documents.push(idx);
                 entry.content = Some(text.into());
                 open_tabs.push(idx);
                 active_file_index = Some(idx);
@@ -487,6 +494,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             }
         }
     }
+    open_lsp_documents(&services, &files, &lsp_documents);
 
     let recent_projects = match services.project.list_recent_projects() {
         Ok(records) => records.into_iter().map(record_to_recent).collect(),
@@ -717,8 +725,50 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     super::testing::open();
 }
 
-#[derive(Default)]
-struct ProjectLoadGen(u64);
+#[derive(Clone, Default)]
+pub(crate) struct ProjectLoadToken(Arc<AtomicU64>);
+
+impl ProjectLoadToken {
+    fn begin(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.0.load(Ordering::Acquire) == generation
+    }
+}
+
+/// Shared load token for the current project window; background workers keep
+/// a clone and stop as soon as a newer switch, close, or welcome page
+/// invalidates their generation.
+pub(crate) fn project_load_token() -> ProjectLoadToken {
+    crate::projects::local::<ProjectLoadToken>().with_untracked(Clone::clone)
+}
+
+fn invalidate_project_load() {
+    project_load_token().invalidate();
+}
+
+fn open_lsp_documents(services: &AppServices, files: &[FileEntry], documents: &[usize]) {
+    for &idx in documents {
+        let Some(entry) = files.get(idx) else {
+            continue;
+        };
+        let Some(text) = entry.content.as_deref() else {
+            continue;
+        };
+        if let Err(error) = services
+            .lsp
+            .open_document(&entry.full_path, entry.language, text)
+        {
+            log::warn!("LSP open {}: {error}", entry.full_path.display());
+        }
+    }
+}
 
 /// Explicit document opens survive one project load and replay once the
 /// restored session has populated the file table and tabs.
@@ -772,11 +822,12 @@ enum InitialLog {
 }
 
 struct SessionPayload {
+    project_root: PathBuf,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
     active_file_index: Option<usize>,
+    lsp_documents: Vec<usize>,
     session: Option<open_deveco_core::WorkspaceSession>,
-    recent_projects: Vec<RecentProject>,
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: open_deveco_core::RunConfigurations,
     profile_error: Option<CoreError>,
@@ -867,12 +918,19 @@ enum LoadStage {
     Finished {
         resources: Vec<ResourceEntry>,
         ohpm_modules: Vec<OhpmModuleDeps>,
-        watch_err: Option<CoreError>,
-        db_err: Option<CoreError>,
         cleaned_breakpoints: bool,
         debug_breakpoints: DebugBreakpoints,
         missing_breakpoint_files: Vec<PathBuf>,
     },
+}
+
+fn send_load_stage(
+    tx: &std::sync::mpsc::Sender<LoadStage>,
+    token: &ProjectLoadToken,
+    generation: u64,
+    stage: LoadStage,
+) -> bool {
+    token.is_current(generation) && tx.send(stage).is_ok()
 }
 
 /// Switches to the workspace immediately, displays the loading modal, and loads
@@ -884,9 +942,8 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
     };
     let folder = folder.clone();
     let rest = rest.to_vec();
-    let gen_sig = crate::projects::local::<ProjectLoadGen>();
-    let generation = gen_sig.with_untracked(|g| g.0.wrapping_add(1));
-    gen_sig.set(ProjectLoadGen(generation));
+    let token = project_load_token();
+    let generation = token.begin();
     pending_documents().set(PendingDocuments {
         generation,
         active: true,
@@ -971,24 +1028,48 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
 
     let (tx, rx) = std::sync::mpsc::channel::<LoadStage>();
     let worker_services = services.clone();
+    let worker_token = token.clone();
     std::thread::spawn(move || {
+        if !worker_token.is_current(generation) {
+            return;
+        }
         let project = match worker_services.project.detect_project(&folder) {
             Ok(info) => info,
             Err(err) => {
-                let _ = tx.send(LoadStage::Failed(LoadFailure::OpenProject(err.to_string())));
+                send_load_stage(
+                    &tx,
+                    &worker_token,
+                    generation,
+                    LoadStage::Failed(LoadFailure::OpenProject(err.to_string())),
+                );
                 return;
             }
         };
+        if !worker_token.is_current(generation) {
+            return;
+        }
         let mut folders = vec![project.root.clone()];
         let unloaded = tree_view::unloaded_roots_for(&project, &saved_prefs);
         if let Err(err) = extend_roots_with(worker_services.project.as_ref(), &mut folders, rest) {
-            let _ = tx.send(LoadStage::Failed(LoadFailure::ScanProject(err.to_string())));
+            send_load_stage(
+                &tx,
+                &worker_token,
+                generation,
+                LoadStage::Failed(LoadFailure::ScanProject(err.to_string())),
+            );
             return;
         }
-        let _ = tx.send(LoadStage::Detected {
-            project: project.clone(),
-            folders: folders.clone(),
-        });
+        if !send_load_stage(
+            &tx,
+            &worker_token,
+            generation,
+            LoadStage::Detected {
+                project: project.clone(),
+                folders: folders.clone(),
+            },
+        ) {
+            return;
+        }
 
         let (tree_nodes, mut files, collapsed_dirs) = match scan_folders_with(
             worker_services.project.as_ref(),
@@ -999,21 +1080,32 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         ) {
             Ok(tree) => tree,
             Err(err) => {
-                let _ = tx.send(LoadStage::Failed(LoadFailure::ScanProject(err.to_string())));
+                send_load_stage(
+                    &tx,
+                    &worker_token,
+                    generation,
+                    LoadStage::Failed(LoadFailure::ScanProject(err.to_string())),
+                );
                 return;
             }
         };
         let tree_count = tree_nodes.len();
-        let _ = tx.send(LoadStage::Scanned {
-            tree_nodes,
-            files: files.clone(),
-            collapsed_dirs,
-        });
+        if !send_load_stage(
+            &tx,
+            &worker_token,
+            generation,
+            LoadStage::Scanned {
+                tree_nodes,
+                files: files.clone(),
+                collapsed_dirs,
+            },
+        ) {
+            return;
+        }
+        if !worker_token.is_current(generation) {
+            return;
+        }
 
-        let db_err = worker_services.project.save_recent_project(&project).err();
-        worker_services
-            .lsp
-            .configure_workspace(&project.root, &toolchain);
         let session = worker_services
             .project
             .load_workspace_session(&project.root)
@@ -1021,12 +1113,18 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 log::warn!("Failed to load workspace session: {e}");
                 None
             });
-        let (mut open_tabs, mut active_file_index) = super::session::open_tabs(
+        if !worker_token.is_current(generation) {
+            return;
+        }
+        let restored = super::session::open_tabs(
             &worker_services,
             &project.root,
             &mut files,
             session.as_ref(),
         );
+        let mut open_tabs = restored.tabs;
+        let mut active_file_index = restored.active;
+        let mut lsp_documents = restored.documents;
         let mut read_error = None;
         if open_tabs.is_empty()
             && !session.as_ref().is_some_and(|s| s.tabs.is_empty())
@@ -1035,10 +1133,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         {
             match worker_services.project.read_project_file(&entry.full_path) {
                 Ok(text) => {
-                    let _ =
-                        worker_services
-                            .lsp
-                            .open_document(&entry.full_path, entry.language, &text);
+                    lsp_documents.push(idx);
                     entry.content = Some(text.into());
                     open_tabs.push(idx);
                     active_file_index = Some(idx);
@@ -1048,10 +1143,9 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 }
             }
         }
-        let recent_projects = match worker_services.project.list_recent_projects() {
-            Ok(records) => records.into_iter().map(record_to_recent).collect(),
-            Err(_) => Vec::new(),
-        };
+        if !worker_token.is_current(generation) {
+            return;
+        }
         let mut sign_error = None;
         let signing = worker_services
             .build
@@ -1092,9 +1186,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             Ok(None) => (defaults(), None),
             Err(e) => (defaults(), Some(e)),
         };
-        worker_services
-            .lsp
-            .set_workspace_product(&project.root, &profiles.items[profiles.active].product_name);
         let watches = worker_services
             .project
             .load_watches(&project.root)
@@ -1120,50 +1211,66 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         let (missing_breakpoint_files, cleaned_breakpoints) =
             super::debug::reconcile_loaded_breakpoints(&files, &mut debug_breakpoints);
 
-        let _ = tx.send(LoadStage::SessionReady(Box::new(SessionPayload {
-            files,
-            open_tabs,
-            active_file_index,
-            session,
-            recent_projects,
-            signing_products: signing
-                .map(|settings| settings.products)
-                .unwrap_or_default(),
-            profiles,
-            profile_error,
-            watches,
-            bookmarks,
-            debug_breakpoints: debug_breakpoints.clone(),
-            breakpoints_err,
-            missing_breakpoint_files: missing_breakpoint_files.clone(),
-            initial_log,
-        })));
+        if !send_load_stage(
+            &tx,
+            &worker_token,
+            generation,
+            LoadStage::SessionReady(Box::new(SessionPayload {
+                project_root: project.root.clone(),
+                files,
+                open_tabs,
+                active_file_index,
+                lsp_documents,
+                session,
+                signing_products: signing
+                    .map(|settings| settings.products)
+                    .unwrap_or_default(),
+                profiles,
+                profile_error,
+                watches,
+                bookmarks,
+                debug_breakpoints: debug_breakpoints.clone(),
+                breakpoints_err,
+                missing_breakpoint_files: missing_breakpoint_files.clone(),
+                initial_log,
+            })),
+        ) {
+            return;
+        }
+        if !worker_token.is_current(generation) {
+            return;
+        }
 
         let resources = worker_services
             .project
             .index_resources(&project.root)
             .unwrap_or_default();
-        worker_services.lsp.update_resource_index(resources.clone());
-        let watch_err = worker_services.project.watch_folders(&folders).err();
+        if !worker_token.is_current(generation) {
+            return;
+        }
         let ohpm_modules = worker_services
             .project
             .list_ohpm_modules(&project.root)
             .unwrap_or_default();
-        let _ = tx.send(LoadStage::Finished {
-            resources,
-            ohpm_modules,
-            watch_err,
-            db_err,
-            cleaned_breakpoints,
-            debug_breakpoints,
-            missing_breakpoint_files,
-        });
+        send_load_stage(
+            &tx,
+            &worker_token,
+            generation,
+            LoadStage::Finished {
+                resources,
+                ohpm_modules,
+                cleaned_breakpoints,
+                debug_breakpoints,
+                missing_breakpoint_files,
+            },
+        );
     });
 
     // Attach the polling loop to the long-lived app/window owner so closing
     // the originating folder picker, wizard, or welcome view never cancels it.
     crate::plugins::app_owner().run(|| {
         spawn(async move {
+            let mut pending_db_err: Option<CoreError> = None;
             loop {
                 let mut batch = Vec::new();
                 let mut disconnected = false;
@@ -1177,11 +1284,14 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                         }
                     }
                 }
-                if gen_sig.with_untracked(|g| g.0 != generation) {
+                if !token.is_current(generation) {
                     return;
                 }
                 let mut done = false;
                 for stage in batch {
+                    if !token.is_current(generation) {
+                        return;
+                    }
                     match stage {
                         LoadStage::Failed(failure) => {
                             pending_documents().update(|p| {
@@ -1248,12 +1358,16 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             );
                         }
                         LoadStage::SessionReady(payload) => {
+                            if !token.is_current(generation) {
+                                return;
+                            }
                             let SessionPayload {
+                                project_root,
                                 files,
                                 open_tabs,
                                 active_file_index,
+                                lsp_documents,
                                 session,
-                                recent_projects,
                                 signing_products,
                                 profiles,
                                 profile_error,
@@ -1264,6 +1378,22 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 missing_breakpoint_files,
                                 initial_log,
                             } = *payload;
+                            let current_project = state().with_untracked(|s| s.project.clone());
+                            pending_db_err =
+                                services.project.save_recent_project(&current_project).err();
+                            services.lsp.configure_workspace(&project_root, &toolchain);
+                            open_lsp_documents(&services, &files, &lsp_documents);
+                            services.lsp.set_workspace_product(
+                                &project_root,
+                                &profiles.items[profiles.active].product_name,
+                            );
+                            let recent_projects: Vec<RecentProject> = match services
+                                .project
+                                .list_recent_projects()
+                            {
+                                Ok(records) => records.into_iter().map(record_to_recent).collect(),
+                                Err(_) => Vec::new(),
+                            };
                             if !recent_projects.is_empty() {
                                 let recent_copy = recent_projects.clone();
                                 crate::projects::other_windows(|| {
@@ -1392,12 +1522,17 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                         LoadStage::Finished {
                             resources,
                             ohpm_modules,
-                            watch_err,
-                            db_err,
                             cleaned_breakpoints,
                             debug_breakpoints,
                             missing_breakpoint_files,
                         } => {
+                            if !token.is_current(generation) {
+                                return;
+                            }
+                            services.lsp.update_resource_index(resources.clone());
+                            let folders = state().with_untracked(|s| s.folders.clone());
+                            let watch_err = services.project.watch_folders(&folders).err();
+                            let db_err = pending_db_err.take();
                             let root_display =
                                 current_project_root_untracked().display().to_string();
                             state().update(|s| {
@@ -1464,7 +1599,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             // Yield a frame so the newly populated workspace stays responsive
                             // before kicking off secondary background indexing and discovery.
                             nsh_core::element::timer(std::time::Duration::from_millis(50)).await;
-                            if gen_sig.with_untracked(|g| g.0 != generation) {
+                            if !token.is_current(generation) {
                                 return;
                             }
                             tree_view::refresh_libraries();
@@ -2107,6 +2242,8 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    invalidate_project_load();
+    super::loading::finish();
     super::exit_zen_mode_for_navigation();
     crate::windows::breakpoints::close();
     super::inspection::reset();
