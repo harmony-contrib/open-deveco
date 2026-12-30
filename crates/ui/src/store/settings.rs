@@ -1707,6 +1707,7 @@ fn persist_toolchain(close: bool) {
         }
     };
     quality_settings::stage_terminal();
+    quality_settings::stage_inspections();
     let mut prefs = draft_pref(Clone::clone);
     let previous = preferences();
     let persisted_prefs = state().with_untracked(|s| s.pref_persisted.clone());

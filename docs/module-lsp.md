@@ -128,7 +128,7 @@
 - 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。其他规则组使用 `plugin:@组名/预设名`，如 `plugin:@correctness/recommended`、`plugin:@previewer/recommended` 与 `plugin:@compatibility/recommended`。`private` 预设属于厂商私有检查，开源分析器跳过该项。工程中完全没有配置文件时，默认使用推荐组和下表新增的 ArkUI、Web、权限、合规、预览器、兼容性及 NAPI 检查。
 - `rules` 按规则名或别名覆盖预设。`off`、`warn`、`error` 也可写为 `0`、`1`、`2`，数组只读取首项。`eqeqeq` 对应 `arkts-no-loose-eq`。显式指定 `arkts-no-any-unknown` 会同时覆盖 `any` 和 `unknown`，更具体的单项设置优先。使用别名覆盖后，报告显示配置中的名称。未知规则名会跳过，不支持的预设、无效级别、非法 glob 或格式化参数会返回配置错误。
 - `formatter` 是 Open-DevEco 的可选配置。设置后由本地 OHOS OXC 处理 ArkUI 尾随闭包、注释和修饰符链。`quoteStyle` 支持 `single`、`double`，`trailingComma` 支持 `all`、`es5`、`none`。省略该节时沿用原有格式化服务选择。
-- `LspService::load_lint_rules` 与 `LspService::save_lint_rules` 向设置中心的「编辑器 › 代码检查」提供按分组整理的规则元数据（含默认状态与严重级别），并将与默认值不同的覆写项回写到 `code-linter.json5` 的 `rules` 字段。
+- `LspService::load_lint_rules` 与 `LspService::save_lint_rules` 向设置中心的「编辑器 › 代码检查」提供按分组整理的规则元数据（含默认状态与严重级别），并将与默认值不同的覆写项回写到 `code-linter.json5` 的 `rules` 字段。设置中心按方案保存的「默认禁用新增检查」策略只作用于规则列表和方案快照；应用后新增规则的禁用状态以 `off` 写入 `code-linter.json5`，编辑器与工程检查共用同一份结果。
 - `LspService::lint_rule_docs` 与 `LspService::lint_rule_doc` 返回离线规则参考（标题、描述、修复建议、默认严重级别、规则集、配置示例、别名、文档地址及错误/正确代码示例），供 Code Linter 说明面板按规则码或别名展示。目录覆盖内置规则表的全部规则；未提供文档服务的主机返回空列表，由界面显示不可用状态。
 
 #### 内置规则

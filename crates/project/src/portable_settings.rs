@@ -143,7 +143,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = IdePreferences {
             editor_font: "Mono".into(),
-            inspection_profiles: [("/private/project".into(), Default::default())].into(),
+            inspection_profiles: [(
+                "/private/project".into(),
+                open_deveco_core::model::InspectionProfiles {
+                    active: open_deveco_core::model::InspectionProfile::Named("Locked".into()),
+                    project_disable_new: true,
+                    ..Default::default()
+                },
+            )]
+            .into(),
             git: "/private/git".into(),
             http_proxy: "http://secret@example.com".into(),
             terminal_env: [("TOKEN".into(), "secret".into())].into(),
@@ -165,6 +173,9 @@ mod tests {
                     "secret",
                     "agc_cli",
                     "inspection_profiles",
+                    "project_disable_new",
+                    "named_disable_new",
+                    "disable_new",
                     "terminal",
                     "workspace",
                     "appearance",

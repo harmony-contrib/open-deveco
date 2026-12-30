@@ -34,41 +34,104 @@ fn edit(next: InspectionProfiles) {
     });
 }
 
-fn overrides(rules: &[LintRuleInfo]) -> InspectionOverrides {
+fn capture(rules: &[LintRuleInfo], disable_new: bool) -> InspectionOverrides {
     rules
         .iter()
-        .filter(|r| r.enabled != r.default_enabled || r.severity != r.default_severity)
+        .filter(|r| {
+            disable_new || r.enabled != r.default_enabled || r.severity != r.default_severity
+        })
         .map(|r| (r.code.clone(), (r.enabled, r.severity)))
         .collect()
 }
 
-fn slot<'a>(
-    profiles: &'a mut InspectionProfiles,
-    id: &InspectionProfile,
-) -> Option<&'a mut InspectionOverrides> {
-    match id {
-        InspectionProfile::Project => Some(&mut profiles.project),
-        InspectionProfile::Default => Some(&mut profiles.default_rules),
-        InspectionProfile::Named(name) => profiles.named.get_mut(name),
+fn park(profiles: &mut InspectionProfiles, rules: Rules) {
+    let id = profiles.active.clone();
+    let disable_new = profiles.disable_new_rules(&id);
+    let snapshot = rules.with_untracked(|draft| capture(&draft.value, disable_new));
+    if let Some(slot) = profiles.overrides_mut(&id) {
+        *slot = snapshot;
     }
 }
 
-fn apply(rules: Rules, snapshot: InspectionOverrides) {
+/// Keep a locked profile snapshot aligned with the edited rules so it
+/// remembers which rules already existed. Unlocked profiles read the active
+/// workspace file directly and only snapshot when switching away.
+pub(crate) fn sync_active(rules: Rules) {
+    let mut profiles = current();
+    let id = profiles.active.clone();
+    if !profiles.disable_new_rules(&id) {
+        return;
+    }
+    let next = rules.with_untracked(|draft| capture(&draft.value, true));
+    match profiles.overrides_mut(&id) {
+        Some(slot) if *slot == next => return,
+        Some(slot) => *slot = next,
+        None => {
+            let InspectionProfile::Named(name) = &id else {
+                return;
+            };
+            profiles.named.insert(name.clone(), next);
+        }
+    }
+    edit(profiles);
+}
+
+/// Disable rules unknown to a locked profile unless the workspace already
+/// configures them explicitly away from the engine default.
+pub(crate) fn honor_active_policy(rules: &mut [LintRuleInfo]) {
+    let profiles = current();
+    let id = &profiles.active;
+    if !profiles.disable_new_rules(id) {
+        return;
+    }
+    let Some(snapshot) = profiles.overrides(id) else {
+        return;
+    };
+    for rule in rules {
+        if snapshot.contains_key(&rule.code) {
+            continue;
+        }
+        if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
+            rule.enabled = false;
+            rule.severity = rule.default_severity;
+        }
+    }
+}
+
+fn apply(rules: Rules, snapshot: InspectionOverrides, disable_new: bool) {
     rules.update(|draft| {
         for rule in &mut draft.value {
-            (rule.enabled, rule.severity) = snapshot
-                .get(&rule.code)
-                .copied()
-                .unwrap_or((rule.default_enabled, rule.default_severity));
+            if let Some(&(enabled, severity)) = snapshot.get(&rule.code) {
+                rule.enabled = enabled;
+                rule.severity = severity;
+            } else if disable_new {
+                rule.enabled = false;
+                rule.severity = rule.default_severity;
+            } else {
+                rule.enabled = rule.default_enabled;
+                rule.severity = rule.default_severity;
+            }
         }
     });
 }
 
-fn park(profiles: &mut InspectionProfiles, rules: Rules) {
+pub(crate) fn set_disable_new(rules: Rules, disable: bool) {
+    let mut profiles = current();
     let id = profiles.active.clone();
-    if let Some(snapshot) = slot(profiles, &id) {
-        *snapshot = rules.with_untracked(|draft| overrides(&draft.value));
+    if profiles.disable_new_rules(&id) == disable {
+        return;
     }
+    profiles.set_disable_new_rules(&id, disable);
+    let next = rules.with_untracked(|draft| capture(&draft.value, disable));
+    match profiles.overrides_mut(&id) {
+        Some(slot) => *slot = next,
+        None => {
+            if let InspectionProfile::Named(name) = &id {
+                profiles.named.insert(name.clone(), next);
+            }
+        }
+    }
+    edit(profiles);
 }
 
 pub(crate) fn select(rules: Rules, id: InspectionProfile) {
@@ -76,12 +139,13 @@ pub(crate) fn select(rules: Rules, id: InspectionProfile) {
     if profiles.active == id {
         return;
     }
-    let Some(snapshot) = slot(&mut profiles, &id).map(std::mem::take) else {
+    let disable_new = profiles.disable_new_rules(&id);
+    let Some(snapshot) = profiles.overrides_mut(&id).map(std::mem::take) else {
         return;
     };
     park(&mut profiles, rules);
     profiles.active = id;
-    apply(rules, snapshot);
+    apply(rules, snapshot, disable_new);
     edit(profiles);
 }
 
@@ -111,26 +175,39 @@ pub(crate) fn create(rules: Rules, raw: &str, rename: bool) {
     let mut profiles = current();
     let name = raw.trim().to_owned();
     if rename {
-        let InspectionProfile::Named(old) = &profiles.active else {
-            return;
+        let old = match &profiles.active {
+            InspectionProfile::Named(old) => old.clone(),
+            _ => return,
         };
-        profiles.named.remove(old);
-    } else {
-        park(&mut profiles, rules);
+        let snapshot = profiles.named.remove(&old).unwrap_or_default();
+        let disable_new = profiles.named_disable_new.remove(&old).unwrap_or(false);
+        profiles.named.insert(name.clone(), snapshot);
+        profiles.set_disable_new_rules(&InspectionProfile::Named(name.clone()), disable_new);
+        profiles.active = InspectionProfile::Named(name);
+        edit(profiles);
+        return;
     }
-    profiles.named.insert(name.clone(), Default::default());
+    park(&mut profiles, rules);
+    let source = profiles.active.clone();
+    let snapshot = profiles.overrides(&source).cloned().unwrap_or_default();
+    let disable_new = profiles.disable_new_rules(&source);
+    profiles.named.insert(name.clone(), snapshot);
+    profiles.set_disable_new_rules(&InspectionProfile::Named(name.clone()), disable_new);
     profiles.active = InspectionProfile::Named(name);
     edit(profiles);
 }
 
 pub(crate) fn delete(rules: Rules) {
     let mut profiles = current();
-    let InspectionProfile::Named(name) = &profiles.active else {
+    let InspectionProfile::Named(name) = profiles.active.clone() else {
         return;
     };
-    profiles.named.remove(name);
+    profiles.named.remove(&name);
+    profiles.named_disable_new.remove(&name);
     profiles.active = InspectionProfile::Project;
-    apply(rules, std::mem::take(&mut profiles.project));
+    let disable_new = profiles.disable_new_rules(&InspectionProfile::Project);
+    let snapshot = std::mem::take(&mut profiles.project);
+    apply(rules, snapshot, disable_new);
     edit(profiles);
 }
 
@@ -159,6 +236,7 @@ pub(crate) fn merge_profiles(
 pub(crate) fn persist_preferences(persist: impl FnOnce() -> CoreResult<()>) -> CoreResult<()> {
     let rules = local::<Draft<Vec<LintRuleInfo>>>();
     let previous = rules.get_untracked();
+    super::stage_inspections();
     super::commit().map_err(CoreError::InvalidInput)?;
     if let Err(error) = persist() {
         if previous.changed() {
@@ -307,6 +385,175 @@ mod tests {
         ui.wait_for("Exercise transaction")?;
         ui.press("Exercise transaction")?;
         ui.wait_for("Profile transaction verified")
+    }
+
+    fn rule(draft: Rules, code: &str) -> LintRuleInfo {
+        draft.with_untracked(|d| {
+            d.value
+                .iter()
+                .find(|r| r.code == code)
+                .cloned()
+                .expect("rule should be present")
+        })
+    }
+
+    fn fixture_rule(code: &str, enabled: bool) -> LintRuleInfo {
+        LintRuleInfo {
+            code: code.into(),
+            group: "ArkTS".into(),
+            enabled,
+            severity: Warning,
+            default_enabled: true,
+            default_severity: Warning,
+        }
+    }
+
+    #[component]
+    fn NewRulePolicyFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::select_settings_page(SettingsPage::Inspections);
+        let done = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Exercise new rule policy",
+                move || {
+                    let root = store::current_project_root();
+                    let draft = super::super::inspections();
+                    assert_eq!(draft.get_untracked().value.len(), 2);
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(!current().disable_new_rules(&InspectionProfile::Project));
+
+                    set_disable_new(draft, true);
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    // Existing rules keep their explicit enabled state.
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+
+                    create(draft, "Locked", false);
+                    let locked = InspectionProfile::Named("Locked".into());
+                    assert_eq!(current().active, locked);
+                    assert!(current().disable_new_rules(&locked));
+                    create(draft, "Strict", true);
+                    let strict = InspectionProfile::Named("Strict".into());
+                    assert_eq!(current().active, strict);
+                    assert!(current().disable_new_rules(&strict));
+                    assert!(!current().named.contains_key("Locked"));
+                    delete(draft);
+                    assert_eq!(current().active, InspectionProfile::Project);
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    assert!(current().named_disable_new.is_empty());
+
+                    store::apply_toolchain_draft();
+                    assert!(!store::settings_page_modified(SettingsPage::Inspections));
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+
+                    // A rule added by a later upgrade starts disabled.
+                    let mut updated = draft.get_untracked().value;
+                    updated.push(fixture_rule("arkts-new-rule", true));
+                    app_services().lsp.save_lint_rules(&root, &updated).unwrap();
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert_eq!(draft.get_untracked().value.len(), 3);
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(!rule(draft, "arkts-new-rule").enabled);
+
+                    // Enabling the new rule persists while older rules stay intact.
+                    draft.update(|d| {
+                        for rule in &mut d.value {
+                            if rule.code == "arkts-new-rule" {
+                                rule.enabled = true;
+                            }
+                        }
+                    });
+                    store::apply_toolchain_draft();
+                    assert!(!store::settings_page_modified(SettingsPage::Inspections));
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(rule(draft, "arkts-new-rule").enabled);
+
+                    // Later additions honor the same policy and stay per-profile.
+                    let mut updated = draft.get_untracked().value;
+                    updated.push(fixture_rule("arkts-later", true));
+                    app_services().lsp.save_lint_rules(&root, &updated).unwrap();
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert!(!rule(draft, "arkts-later").enabled);
+                    select(draft, InspectionProfile::Default);
+                    assert!(rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(rule(draft, "arkts-new-rule").enabled);
+                    assert!(rule(draft, "arkts-later").enabled);
+                    select(draft, InspectionProfile::Project);
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(rule(draft, "arkts-new-rule").enabled);
+                    assert!(!rule(draft, "arkts-later").enabled);
+
+                    // Cancelling profile and policy edits leaves saved state in place.
+                    select(draft, InspectionProfile::Default);
+                    set_disable_new(draft, true);
+                    assert!(current().disable_new_rules(&InspectionProfile::Default));
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert_eq!(current().active, InspectionProfile::Project);
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    assert!(!current().disable_new_rules(&InspectionProfile::Default));
+                    assert!(!rule(draft, "arkts-later").enabled);
+
+                    store::apply_toolchain_draft();
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert!(rule(draft, "arkts-no-var").enabled);
+                    assert!(!rule(draft, "arkts-no-any-unknown").enabled);
+                    assert!(rule(draft, "arkts-new-rule").enabled);
+                    assert!(!rule(draft, "arkts-later").enabled);
+                    done.set(true);
+                },
+            ))
+            .child(when(
+                move || done.get(),
+                || text("New rule policy verified"),
+            ))
+    }
+
+    #[test]
+    fn new_rule_policy_is_per_profile_and_persists_through_apply_reload_cancel()
+    -> Result<(), String> {
+        let old = app_services();
+        let _restore = Restore(old.clone());
+        let rules = vec![
+            fixture_rule("arkts-no-var", true),
+            fixture_rule("arkts-no-any-unknown", false),
+        ];
+        set_app_services(AppServices {
+            lsp: Arc::new(Policy(Mutex::new(rules))),
+            ..old
+        });
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<NewRulePolicyFixture>(),
+        ))
+        .expect("new rule policy");
+        ui.wait_for("Exercise new rule policy")?;
+        ui.press("Exercise new rule policy")?;
+        ui.wait_for("New rule policy verified")
     }
 
     #[test]

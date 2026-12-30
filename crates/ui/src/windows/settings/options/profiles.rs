@@ -82,6 +82,32 @@ pub(super) fn bar(rules: Rules) -> View {
         ))
 }
 
+pub(super) fn policy(rules: Rules) -> View {
+    let profiles = computed(model::current);
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .pt_3()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(
+            crate::controls::option_checkbox(
+                "settings.inspections_disable_new",
+                move || profiles.with(|p| p.disable_new_rules(&p.active)),
+                move |checked| model::set_disable_new(rules, checked),
+            )
+            .test_id("inspections.disable-new"),
+        )
+        .child(
+            text(tr("settings.inspections_disable_new_hint"))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        )
+}
+
 fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
     let action = open.get_untracked().unwrap_or(Action::Copy);
     let close = move || open.set(None);

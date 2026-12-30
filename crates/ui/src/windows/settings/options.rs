@@ -66,6 +66,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         }
         Inspections => &[
             "settings.inspections",
+            "settings.inspections_disable_new",
+            "settings.inspections_disable_new_hint",
             "editor_options.profile",
             "editor_options.manage_profiles",
             "editor_options.copy_profile",
@@ -1467,6 +1469,7 @@ fn inspections() -> View {
             }
             container.into_element()
         }))
+        .child(profiles::policy(rules))
 }
 
 fn inspection_rule(
@@ -1756,6 +1759,45 @@ mod tests {
         ui.press("View inspections")?;
         ui.wait_for("Project Default")?;
         ui.wait_for("Warning")
+    }
+
+    #[test]
+    fn inspections_policy_checkbox_is_per_profile_and_discards_with_cancel() -> Result<(), String> {
+        let checked = |ui: &Headless| -> Result<bool, String> {
+            Ok(ui
+                .screen()
+                .accessibility_state("id:inspections.disable-new")?
+                .checked
+                == Some(nsh_core::Checked::True))
+        };
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections.disable-new")?;
+        assert!(!checked(&ui)?);
+        ui.press("id:inspections.disable-new")?;
+        assert!(checked(&ui)?);
+        ui.wait_for("Unsaved")?;
+        ui.press("Project Default")?;
+        ui.press("Default")?;
+        ui.wait_for("Default")?;
+        assert!(!checked(&ui)?);
+        ui.press("id:inspections.disable-new")?;
+        assert!(checked(&ui)?);
+        ui.press("Default")?;
+        ui.press("Project Default")?;
+        ui.wait_for("Project Default")?;
+        assert!(checked(&ui)?);
+        ui.press("Discard edits")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")?;
+        ui.wait_for("id:inspections.disable-new")?;
+        assert!(!checked(&ui)?);
+        ui.press("Project Default")?;
+        ui.press("Default")?;
+        ui.wait_for("Default")?;
+        assert!(!checked(&ui)?);
+        Ok(())
     }
 
     #[test]

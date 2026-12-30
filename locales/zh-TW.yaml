@@ -1438,6 +1438,8 @@ settings:
   code_style_preview: "即時預覽"
   inspections: "程式碼檢查"
   inspections_desc: "依分類啟用或停用 code-linter.json5 規則並調整嚴重層級。"
+  inspections_disable_new: "預設停用新增檢查"
+  inspections_disable_new_hint: "此方案中後續版本新增的檢查預設為停用。既有規則維持目前設定，新增檢查仍可個別啟用。"
   inspections_filter: "依規則編碼或分類篩選..."
   inspections_unavailable: "目前工作區暫無規則中繼資料。"
   modified_only: "僅顯示已修改項目"

@@ -67,14 +67,23 @@ impl<T: PartialEq> Draft<T> {
 fn load<T: Default + Clone + 'static>(
     read: impl FnOnce(&std::path::Path) -> CoreResult<T>,
 ) -> Signal<Draft<T>> {
+    load_pair(move |root| {
+        let value = read(root)?;
+        Ok((value.clone(), value))
+    })
+}
+
+fn load_pair<T: Default + Clone + 'static>(
+    read: impl FnOnce(&std::path::Path) -> CoreResult<(T, T)>,
+) -> Signal<Draft<T>> {
     let draft = local::<Draft<T>>();
     if draft.with_untracked(|d| d.root.is_none()) && super::current_screen() == AppScreen::Workspace
     {
         let root = super::current_project_root();
         let mut initial = Draft::default();
         match read(&root) {
-            Ok(value) => {
-                initial.saved = value.clone();
+            Ok((saved, value)) => {
+                initial.saved = saved;
                 initial.value = value;
             }
             Err(error) => initial.error = Some(super::format_err_detail(&error)),
@@ -90,7 +99,22 @@ pub(crate) fn editor() -> Signal<Draft<Editor>> {
 }
 
 pub(crate) fn inspections() -> Signal<Draft<Vec<LintRuleInfo>>> {
-    load(|root| app_services().lsp.load_lint_rules(root))
+    load_pair(|root| {
+        let saved = app_services().lsp.load_lint_rules(root)?;
+        let mut value = saved.clone();
+        profiles::honor_active_policy(&mut value);
+        Ok((saved, value))
+    })
+}
+
+/// Fold edited rules into the active profile snapshot before preferences are
+/// persisted. Skip unloaded or failed drafts to avoid replacing a saved profile.
+pub(crate) fn stage_inspections() {
+    let root = super::current_project_root();
+    let rules = local::<Draft<Vec<LintRuleInfo>>>();
+    if rules.with_untracked(|draft| draft.root.as_ref() == Some(&root) && draft.error.is_none()) {
+        profiles::sync_active(rules);
+    }
 }
 
 #[derive(Default, Clone)]

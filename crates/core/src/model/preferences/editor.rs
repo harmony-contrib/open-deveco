@@ -351,7 +351,8 @@ mod tests {
 
 /// The active profile is the workspace's normal code-linter.json5 policy.
 /// Only inactive profiles need snapshots. Keeping overrides keyed by rule ID
-/// lets new rules retain the engine default after an upgrade.
+/// lets new rules retain the engine default after an upgrade unless the
+/// profile asks for newly introduced rules to start disabled.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InspectionProfile {
     #[default]
@@ -369,4 +370,86 @@ pub struct InspectionProfiles {
     pub project: InspectionOverrides,
     pub default_rules: InspectionOverrides,
     pub named: BTreeMap<String, InspectionOverrides>,
+    /// Rules added after the project profile was configured start disabled.
+    pub project_disable_new: bool,
+    /// Rules added after the default profile was configured start disabled.
+    pub default_disable_new: bool,
+    /// Named profiles that disable newly introduced rules by default.
+    pub named_disable_new: BTreeMap<String, bool>,
+}
+
+impl InspectionProfiles {
+    /// Snapshot stored for `id`. Only `Project` and `Default` always exist.
+    pub fn overrides(&self, id: &InspectionProfile) -> Option<&InspectionOverrides> {
+        match id {
+            InspectionProfile::Project => Some(&self.project),
+            InspectionProfile::Default => Some(&self.default_rules),
+            InspectionProfile::Named(name) => self.named.get(name),
+        }
+    }
+
+    pub fn overrides_mut(&mut self, id: &InspectionProfile) -> Option<&mut InspectionOverrides> {
+        match id {
+            InspectionProfile::Project => Some(&mut self.project),
+            InspectionProfile::Default => Some(&mut self.default_rules),
+            InspectionProfile::Named(name) => self.named.get_mut(name),
+        }
+    }
+
+    /// Whether rules introduced after the profile was configured start disabled.
+    pub fn disable_new_rules(&self, id: &InspectionProfile) -> bool {
+        match id {
+            InspectionProfile::Project => self.project_disable_new,
+            InspectionProfile::Default => self.default_disable_new,
+            InspectionProfile::Named(name) => {
+                self.named_disable_new.get(name).copied().unwrap_or(false)
+            }
+        }
+    }
+
+    pub fn set_disable_new_rules(&mut self, id: &InspectionProfile, disable: bool) {
+        match id {
+            InspectionProfile::Project => self.project_disable_new = disable,
+            InspectionProfile::Default => self.default_disable_new = disable,
+            InspectionProfile::Named(name) => {
+                if disable {
+                    self.named_disable_new.insert(name.clone(), true);
+                } else {
+                    self.named_disable_new.remove(name);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod inspection_profile_tests {
+    use super::*;
+
+    #[test]
+    fn existing_saved_profiles_keep_their_policy_at_defaults() {
+        let json = r#"{
+            "active": {"Named": "Mobile"},
+            "project": {"arkts-no-var": [false, "Warning"]},
+            "default_rules": {},
+            "named": {"Mobile": {"arkts-no-var": [true, "Error"]}}
+        }"#;
+        let mut profiles: InspectionProfiles = serde_json::from_str(json).unwrap();
+        assert_eq!(profiles.active, InspectionProfile::Named("Mobile".into()));
+        assert_eq!(
+            profiles.named["Mobile"]["arkts-no-var"],
+            (true, crate::DiagnosticSeverity::Error)
+        );
+        assert!(!profiles.disable_new_rules(&InspectionProfile::Project));
+        assert!(!profiles.disable_new_rules(&InspectionProfile::Default));
+        assert!(!profiles.disable_new_rules(&InspectionProfile::Named("Mobile".into())));
+        profiles.set_disable_new_rules(&InspectionProfile::Named("Mobile".into()), true);
+        let encoded = serde_json::to_string(&profiles).unwrap();
+        let restored: InspectionProfiles = serde_json::from_str(&encoded).unwrap();
+        assert!(restored.disable_new_rules(&InspectionProfile::Named("Mobile".into())));
+        assert!(!restored.disable_new_rules(&InspectionProfile::Project));
+        profiles.set_disable_new_rules(&InspectionProfile::Named("Mobile".into()), false);
+        assert!(profiles.named_disable_new.is_empty());
+        assert!(profiles.named.contains_key("Mobile"));
+    }
 }

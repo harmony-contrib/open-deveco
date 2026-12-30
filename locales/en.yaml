@@ -1438,6 +1438,8 @@ settings:
   code_style_preview: "Live Preview"
   inspections: "Inspections"
   inspections_desc: "Enable or disable code-linter.json5 rules by category and adjust severity levels."
+  inspections_disable_new: "Disable new inspections by default"
+  inspections_disable_new_hint: "New rules added in later versions start disabled in this profile. Existing rules keep their current settings, and you can enable each new rule individually."
   inspections_filter: "Filter rules by code or group..."
   inspections_unavailable: "Inspection rule metadata is unavailable for this workspace."
   modified_only: "Show Modified Only"
