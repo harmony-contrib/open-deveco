@@ -2369,8 +2369,63 @@ pub trait CompanionService: Send + Sync {
     fn has_local_terminal(&self) -> bool;
 }
 
+/// Minimum supported `@ohos-rs/arkdown` CLI version (0.1.10 adds dynamic
+/// `hvigorfile.ts` / `hvigorconfig.ts` evaluation).
+pub const MIN_ARKDOWN_VERSION: &str = "0.1.10";
+
+/// Returns `true` when `current` parses as a valid `major.minor.patch` version
+/// (with optional `v` / `arkdown v` prefix and optional prerelease suffix) that
+/// is strictly older than `minimum`.
+pub fn is_arkdown_version_outdated(current: &str, minimum: &str) -> bool {
+    type ParsedVersion<'a> = ((u64, u64, u64), Option<&'a str>);
+    fn parse(raw: &str) -> Option<ParsedVersion<'_>> {
+        let trimmed = raw
+            .trim()
+            .strip_prefix("arkdown")
+            .map_or(raw.trim(), str::trim);
+        let stripped = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let token = stripped.split_whitespace().next()?;
+        let without_build = token.split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (without_build, None),
+        };
+        let mut parts = core.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(((major, minor, patch), pre))
+    }
+
+    let (Some((cur_core, cur_pre)), Some((min_core, min_pre))) = (parse(current), parse(minimum))
+    else {
+        return false;
+    };
+    match cur_core.cmp(&min_core) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => match (cur_pre, min_pre) {
+            (Some(_), None) => true,
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        },
+    }
+}
+
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    /// Inspect the installed `arkdown` CLI version without installing or
+    /// mutating anything. Returns `Ok(None)` when `arkdown` is not installed
+    /// or its version cannot be read.
+    fn arkdown_version(&self, _toolchain: &ToolchainSettings) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
     /// Install `@ohos-rs/arkdown` globally via npm, streaming output lines to
     /// `on_log`. Returns the resolved executable path when discoverable.
     fn install_arkdown(

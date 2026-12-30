@@ -48,24 +48,83 @@ impl BuildRunner {
         resolve_tool(tools.arkdown_path.as_deref(), "arkdown", names, dirs)
     }
 
+    pub(super) fn detect_arkdown_version(
+        &self,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<Option<String>> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
+        append_user_node_dirs(&mut path_dirs);
+        let Ok(arkdown) = Self::resolve_arkdown(toolchain, &path_dirs) else {
+            return Ok(None);
+        };
+        let mut cmd = Command::new(&arkdown);
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in &env_pairs {
+            cmd.env(k, v);
+        }
+        if !path_dirs.is_empty() {
+            let mut merged = path_dirs;
+            if let Some(existing) = std::env::var_os("PATH") {
+                merged.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(merged) {
+                cmd.env("PATH", joined);
+            }
+        }
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                log::warn!(
+                    "Failed to probe arkdown version at {}: {err}",
+                    arkdown.display()
+                );
+                return Ok(None);
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    log::warn!("Timed out probing arkdown version at {}", arkdown.display());
+                    return Ok(None);
+                }
+                Err(err) => {
+                    log::warn!("Failed waiting for arkdown --version: {err}");
+                    return Ok(None);
+                }
+            }
+        };
+        if !status.success() {
+            log::warn!("arkdown --version exited with status {status}");
+            return Ok(None);
+        }
+        let mut stdout = String::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            let _ = pipe.read_to_string(&mut stdout);
+        }
+        Ok(parse_arkdown_version(&stdout))
+    }
+
     pub(super) fn install_arkdown_cli(
         &self,
         toolchain: &ToolchainSettings,
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            for dir in [
-                home.join(".local/share/fnm/aliases/default/bin"),
-                home.join(".volta/bin"),
-                home.join(".npm-global/bin"),
-                home.join(".local/bin"),
-            ] {
-                if dir.is_dir() && !path_dirs.contains(&dir) {
-                    path_dirs.push(dir);
-                }
-            }
-        }
+        append_user_node_dirs(&mut path_dirs);
         let npm_names: &[&str] = if cfg!(windows) {
             &["npm.cmd", "npm.exe", "npm"]
         } else {
@@ -82,7 +141,7 @@ impl BuildRunner {
             path_dirs.push(parent.to_path_buf());
         }
         #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut args = vec!["install", "-g", "@ohos-rs/arkdown"];
+        let mut args = vec!["install", "-g", "@ohos-rs/arkdown@latest"];
         #[cfg(unix)]
         let prefix_dir = {
             // If npm lives under a read-only system/root prefix (such as
@@ -258,6 +317,40 @@ impl BuildRunner {
     }
 }
 
+fn append_user_node_dirs(path_dirs: &mut Vec<PathBuf>) {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for dir in [
+            home.join(".local/share/fnm/aliases/default/bin"),
+            home.join(".volta/bin"),
+            home.join(".npm-global/bin"),
+            home.join(".local/bin"),
+        ] {
+            if dir.is_dir() && !path_dirs.contains(&dir) {
+                path_dirs.push(dir);
+            }
+        }
+    }
+}
+
+fn parse_arkdown_version(output: &str) -> Option<String> {
+    let first = output.lines().find(|line| !line.trim().is_empty())?.trim();
+    let trimmed = first.strip_prefix("arkdown").map_or(first, str::trim);
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let token = stripped.split_whitespace().next()?;
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let _ = parts.next()?.parse::<u64>().ok()?;
+    let _ = parts.next()?.parse::<u64>().ok()?;
+    let _ = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(token.to_owned())
+}
+
 fn resolve_tool(
     explicit: Option<&str>,
     tool: &str,
@@ -312,6 +405,41 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(BuildRunner::resolve_arkdown(&tools, &[]).unwrap(), alias);
+        }
+    }
+
+    #[test]
+    fn detects_installed_arkdown_version_and_handles_missing_or_invalid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = BuildRunner::new();
+        let missing = ToolchainSettings {
+            arkdown_path: Some(tmp.path().join("missing-arkdown").display().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(runner.detect_arkdown_version(&missing).unwrap(), None);
+
+        let tool = tmp.path().join("arkdown");
+        for (script_body, expected) in [
+            ("#!/bin/sh\necho 0.1.9\n", Some("0.1.9")),
+            ("#!/bin/sh\necho 'arkdown v0.1.10'\n", Some("0.1.10")),
+            ("#!/bin/sh\necho '0.1.10-rc.1'\n", Some("0.1.10-rc.1")),
+            ("#!/bin/sh\necho 'not-a-version'\n", None),
+            ("#!/bin/sh\nexit 1\n", None),
+        ] {
+            std::fs::write(&tool, script_body).unwrap();
+            let mut perms = std::fs::metadata(&tool).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&tool, perms).unwrap();
+            let tools = ToolchainSettings {
+                arkdown_path: Some(tool.display().to_string()),
+                ..Default::default()
+            };
+            assert_eq!(
+                runner.detect_arkdown_version(&tools).unwrap().as_deref(),
+                expected
+            );
         }
     }
 }

@@ -225,8 +225,9 @@ pub use model::{
 pub use services::{
     AppServices, ArkTargetMonitor, BuildService, CompanionService, DapService, DebugServer,
     DeviceService, EmulatorService, LanguageToolchainService, LogService, LspService,
-    PreviewService, ProfilerService, ProjectService, RemoteSigner, SdkService, SigningProvider,
-    TerminalLaunch, TerminalService, TerminalTarget, TestService,
+    MIN_ARKDOWN_VERSION, PreviewService, ProfilerService, ProjectService, RemoteSigner, SdkService,
+    SigningProvider, TerminalLaunch, TerminalService, TerminalTarget, TestService,
+    is_arkdown_version_outdated,
 };
 
 #[cfg(all(test, feature = "ide"))]
@@ -237,5 +238,16 @@ mod tests {
     fn core_error_display_is_clear() {
         let err = CoreError::NotImplemented("previewer");
         assert_eq!(err.to_string(), "feature not implemented: previewer");
+    }
+
+    #[test]
+    fn compares_arkdown_versions_against_minimum() {
+        assert!(is_arkdown_version_outdated("0.1.9", "0.1.10"));
+        assert!(is_arkdown_version_outdated("arkdown v0.1.9", "0.1.10"));
+        assert!(is_arkdown_version_outdated("0.1.10-rc.1", "0.1.10"));
+        assert!(!is_arkdown_version_outdated("0.1.10", "0.1.10"));
+        assert!(!is_arkdown_version_outdated("0.1.11", "0.1.10"));
+        assert!(!is_arkdown_version_outdated("0.2.0", "0.1.10"));
+        assert!(!is_arkdown_version_outdated("invalid", "0.1.10"));
     }
 }
