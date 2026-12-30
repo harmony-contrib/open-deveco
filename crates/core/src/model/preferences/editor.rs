@@ -453,3 +453,90 @@ mod inspection_profile_tests {
         assert!(profiles.named.contains_key("Mobile"));
     }
 }
+
+/// Editor-only rendering style for one inspection rule. Missing entries (and
+/// `Default`) follow the rule's diagnostic severity; visual overrides never
+/// change diagnostics, problem counts, exports or build results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EditorHighlightStyle {
+    #[default]
+    Default,
+    Error,
+    Warning,
+    Information,
+    Hint,
+    None,
+}
+
+impl EditorHighlightStyle {
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Error,
+        Self::Warning,
+        Self::Information,
+        Self::Hint,
+        Self::None,
+    ];
+
+    /// The severity whose editor rendering to use, or `None` for no highlight.
+    pub fn effective_severity(
+        self,
+        severity: crate::DiagnosticSeverity,
+    ) -> Option<crate::DiagnosticSeverity> {
+        use crate::DiagnosticSeverity::*;
+        match self {
+            Self::Default => Some(severity),
+            Self::Error => Some(Error),
+            Self::Warning => Some(Warning),
+            Self::Information => Some(Information),
+            Self::Hint => Some(Hint),
+            Self::None => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod editor_highlight_tests {
+    use super::*;
+    use crate::DiagnosticSeverity as Severity;
+
+    #[test]
+    fn editor_highlight_styles_override_rendering_without_changing_severity() {
+        assert_eq!(
+            EditorHighlightStyle::default().effective_severity(Severity::Warning),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            EditorHighlightStyle::Hint.effective_severity(Severity::Warning),
+            Some(Severity::Hint)
+        );
+        assert_eq!(
+            EditorHighlightStyle::Error.effective_severity(Severity::Warning),
+            Some(Severity::Error)
+        );
+        assert_eq!(
+            EditorHighlightStyle::None.effective_severity(Severity::Error),
+            None
+        );
+        assert_eq!(EditorHighlightStyle::ALL.len(), 6);
+        let prefs = crate::IdePreferences {
+            inspection_highlighting: [(String::from("arkts-no-var"), EditorHighlightStyle::Hint)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(json.matches("arkts-no-var").count(), 1);
+        assert_eq!(json.matches("Hint").count(), 1);
+        assert_eq!(
+            prefs,
+            serde_json::from_str::<crate::IdePreferences>(&json).unwrap()
+        );
+        assert!(
+            serde_json::from_str::<crate::IdePreferences>("{}")
+                .unwrap()
+                .inspection_highlighting
+                .is_empty()
+        );
+    }
+}

@@ -480,7 +480,7 @@ fn source_editor(group: GroupId) -> View {
         .child(breadcrumbs.slot(Position::Bottom))
 }
 fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<EditorDiagnostic> {
-    diags
+    super::inspection::visual_diagnostics(&diags)
         .into_iter()
         .map(|d| {
             let line0 = d.line.saturating_sub(1);
@@ -1233,7 +1233,7 @@ fn code_editor_pane(
     });
     let ruler_markers = computed(move || {
         let text = display.get();
-        let diagnostics = diagnostics.get();
+        let diagnostics = super::inspection::visual_diagnostics(&diagnostics.get());
         let search = search_matches.get();
         let bookmarks = store::navigation::bookmarks(group);
         let info = store::git::editor_info(group);
@@ -1530,7 +1530,7 @@ fn code_editor_pane(
                             decorations
                                 .extend(super::overview::search_decorations(&search_matches.get()));
                             decorations.extend(super::overview::diagnostic_decorations(
-                                &diagnostics.get(),
+                                &super::inspection::visual_diagnostics(&diagnostics.get()),
                             ));
                             decorations.extend(hint_labels(group));
                             decorations.extend(inline_debug_labels(group));

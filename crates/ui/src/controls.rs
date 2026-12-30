@@ -1261,6 +1261,25 @@ pub(crate) fn config_menu_with_test_id(
     config_menu_with_state(icon, label, max_width, test_id, || false, items)
 }
 
+/// A [`config_menu`] whose visible label differs from its accessible name.
+pub(crate) fn config_menu_labelled(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    accessible_label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
+    config_menu_impl(
+        icon,
+        label,
+        accessible_label,
+        max_width,
+        None,
+        || false,
+        items,
+    )
+}
+
 /// A [`config_menu`] with an explicit test id and reactive disabled state.
 pub(crate) fn config_menu_with_state(
     icon: Lucide,
@@ -1270,9 +1289,21 @@ pub(crate) fn config_menu_with_state(
     disabled: impl Fn() -> bool + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
+    config_menu_impl(icon, label, label, max_width, test_id, disabled, items)
+}
+
+fn config_menu_impl(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    accessible_label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    test_id: Option<&'static str>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
     let mut trigger = view()
         .accessible(true)
-        .label(label)
+        .label(accessible_label)
         .disabled(disabled)
         .disabled_style(|s| s.opacity(0.45))
         .focusable(true)
@@ -1281,7 +1312,7 @@ pub(crate) fn config_menu_with_state(
         .py_1()
         .max_w(max_width)
         .overflow_hidden()
-        .tooltip(hint_tooltip(label))
+        .tooltip(hint_tooltip(accessible_label))
         .px_2()
         .flex_row()
         .items_center()

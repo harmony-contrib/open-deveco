@@ -2083,6 +2083,11 @@ pub(crate) fn merge_preferences(
     );
     quality_settings::merge_profiles(draft, base, incoming);
     merge_map(
+        &mut draft.inspection_highlighting,
+        &base.inspection_highlighting,
+        &incoming.inspection_highlighting,
+    );
+    merge_map(
         &mut draft.save_actions,
         &base.save_actions,
         &incoming.save_actions,
@@ -2171,6 +2176,7 @@ fn effective_latest_preferences(
         local_scopes,
         find_history,
         inspection_profiles,
+        inspection_highlighting,
         breadcrumbs,
         breadcrumb_members,
         save_actions,

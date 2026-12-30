@@ -165,6 +165,10 @@ pub struct IdePreferences {
     pub find_history: BTreeMap<PathBuf, Vec<String>>,
     #[serde(default)]
     pub inspection_profiles: BTreeMap<PathBuf, InspectionProfiles>,
+    /// Per-rule editor rendering overrides. Missing entries follow the
+    /// diagnostic severity and never affect lint results or builds.
+    #[serde(default)]
+    pub inspection_highlighting: BTreeMap<String, EditorHighlightStyle>,
     pub customization: super::CustomizationPreferences,
     pub developer_tools: super::DeveloperToolPreferences,
     pub interface: InterfacePreferences,
@@ -245,6 +249,7 @@ impl Default for IdePreferences {
             local_scopes: BTreeMap::new(),
             find_history: BTreeMap::new(),
             inspection_profiles: BTreeMap::new(),
+            inspection_highlighting: BTreeMap::new(),
             customization: Default::default(),
             developer_tools: Default::default(),
             interface: InterfacePreferences::default(),
@@ -294,6 +299,14 @@ fn default_true() -> bool {
 }
 
 impl IdePreferences {
+    /// Visual style used to draw a rule's diagnostics in the editor.
+    pub fn editor_highlight(&self, code: &str) -> EditorHighlightStyle {
+        self.inspection_highlighting
+            .get(code)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn actions_for(&self, root: &std::path::Path) -> super::SaveActions {
         self.save_actions
             .get(root)
