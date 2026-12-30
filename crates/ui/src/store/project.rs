@@ -29,8 +29,29 @@ pub(crate) fn search_files() -> Vec<(String, PathBuf)> {
     })
 }
 
+pub(crate) fn search_file_prefix(limit: usize) -> Vec<(String, PathBuf)> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .take(limit)
+            .map(|f| (f.path.to_string(), f.full_path.clone()))
+            .collect()
+    })
+}
+
 pub(crate) fn search_file_index(path: &Path) -> Option<usize> {
     state().with_untracked(|s| s.files.iter().position(|f| f.full_path == path))
+}
+
+pub(crate) fn request_search_files<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+    finish: impl FnOnce(Result<T, String>) + 'static,
+) {
+    super::requests::Query::SearchFiles.schedule(move |_, _| run(), finish);
+}
+
+pub(crate) fn cancel_search_files() {
+    super::requests::Query::SearchFiles.cancel();
 }
 
 pub(crate) fn request_search_text(
@@ -2526,6 +2547,34 @@ pub(crate) fn seed_history_listing(names: &[&str]) {
 #[cfg(test)]
 pub(crate) fn seed_outline_symbols(symbols: Vec<OutlineSymbol>) {
     state().update(|s| s.outline = symbols);
+}
+
+#[cfg(test)]
+pub(crate) fn seed_search_files(entries: Vec<(String, PathBuf)>) {
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.files = entries
+            .into_iter()
+            .map(|(path, full_path)| {
+                let display_name = full_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                FileEntry {
+                    full_path,
+                    path: path.into(),
+                    display_name: display_name.into(),
+                    language: open_deveco_core::LanguageId::ArkTs,
+                    content: Some(Default::default()),
+                    dirty: false,
+                    pinned: false,
+                }
+            })
+            .collect();
+        s.open_tabs = (0..s.files.len().min(2)).collect();
+        s.active_file_index = (!s.files.is_empty()).then_some(0);
+    });
 }
 
 pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {

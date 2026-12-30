@@ -29,10 +29,11 @@ use open_deveco_core::plugin::ui::{
 use open_deveco_core::plugin::{Catalog, Extension, Request};
 use open_deveco_core::{CompletionKind, WorkspaceSearchMatch};
 use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{BinaryHeap, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -239,11 +240,10 @@ impl Row {
 
 // Prefer exact matches, then prefixes, substrings and finally compact
 // subsequences. A name match should beat the same text deep in a path.
-pub(crate) fn score(query: &str, text: &str) -> Option<usize> {
+fn score_lower(query: &str, lower: &str) -> Option<usize> {
     if query.is_empty() {
         return Some(0);
     }
-    let lower = text.to_lowercase();
     if lower == query {
         return Some(0);
     }
@@ -259,6 +259,111 @@ pub(crate) fn score(query: &str, text: &str) -> Option<usize> {
         end = chars.find(|(_, c)| *c == needle)?.0;
     }
     Some(60 + end)
+}
+
+pub(crate) fn score(query: &str, text: &str) -> Option<usize> {
+    score_lower(query, &text.to_lowercase())
+}
+
+// Reusable per-file search fields. Opening Search Everywhere builds this
+// index once so each query scores without re-splitting or lowercasing every
+// path again.
+struct FileSearchIndex {
+    entries: Vec<FileSearchEntry>,
+}
+
+struct FileSearchEntry {
+    path: String,
+    full_path: PathBuf,
+    lower_name: String,
+    lower_path: String,
+}
+
+impl FileSearchIndex {
+    fn from_paths(paths: impl IntoIterator<Item = (String, PathBuf)>) -> Self {
+        Self {
+            entries: paths
+                .into_iter()
+                .map(|(path, full_path)| {
+                    let (_, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path.as_str()));
+                    FileSearchEntry {
+                        lower_name: name.to_lowercase(),
+                        lower_path: path.to_lowercase(),
+                        path,
+                        full_path,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl FileSearchEntry {
+    fn row(&self) -> Row {
+        file_row(&self.path, self.full_path.clone())
+    }
+}
+
+fn file_row(path: &str, full_path: PathBuf) -> Row {
+    let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    Row {
+        label: name.to_owned(),
+        detail: dir.replace('\\', "/"),
+        shortcut: String::new(),
+        target: Target::File(full_path),
+        enabled: true,
+    }
+}
+
+fn file_rank(query: &str, entry: &FileSearchEntry) -> Option<usize> {
+    score_lower(query, &entry.lower_name)
+        .or_else(|| score_lower(query, &entry.lower_path).map(|value| value + 40))
+}
+
+fn file_prefix_hits(paths: Vec<(String, PathBuf)>) -> Vec<(usize, Row)> {
+    paths
+        .into_iter()
+        .map(|(path, full_path)| (0, file_row(&path, full_path)))
+        .collect()
+}
+
+// Select the first `limit + 1` ranked files so the caller can tell whether
+// another page exists. Allocating rows happens only for retained candidates;
+// `(rank, position)` ordering keeps equal scores in original path order.
+fn search_files_bounded(index: &FileSearchIndex, query: &str, limit: usize) -> Vec<(usize, Row)> {
+    let capacity = limit.saturating_add(1).min(index.entries.len());
+    if query.is_empty() {
+        return index
+            .entries
+            .iter()
+            .take(capacity)
+            .map(|entry| (0, entry.row()))
+            .collect();
+    }
+    let mut best = BinaryHeap::with_capacity(capacity);
+    for (position, entry) in index.entries.iter().enumerate() {
+        let Some(rank) = file_rank(query, entry) else {
+            continue;
+        };
+        if best.len() < capacity {
+            best.push((rank, position));
+        } else if best.peek().is_some_and(|worst| (rank, position) < *worst) {
+            best.pop();
+            best.push((rank, position));
+        }
+    }
+    let mut selected = best.into_vec();
+    selected.sort_unstable();
+    selected
+        .into_iter()
+        .map(|(rank, position)| (rank, index.entries[position].row()))
+        .collect()
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct FileSearchMatches {
+    term: String,
+    hits: Vec<(usize, Row)>,
 }
 
 fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, bool) {
@@ -396,6 +501,16 @@ fn action_shortcut(action_id: &str) -> String {
         .unwrap_or_default()
 }
 
+struct NonFileInput<'a> {
+    scope: Scope,
+    include_disabled: bool,
+    shortcuts: &'a HashMap<String, String>,
+    actions: &'a [workbench::Action],
+    action_enabled: fn(&workbench::Action) -> bool,
+    settings: &'a [SettingsSearchEntry],
+}
+
+#[cfg(test)]
 struct SearchInput<'a> {
     scope: Scope,
     raw: &'a str,
@@ -408,6 +523,7 @@ struct SearchInput<'a> {
     settings: &'a [SettingsSearchEntry],
 }
 
+#[cfg(test)]
 fn results(
     scope: Scope,
     raw: &str,
@@ -434,31 +550,43 @@ fn results(
     })
 }
 
+fn finalize_hits(
+    mut hits: Vec<(usize, Row)>,
+    mut other: Vec<(usize, Row)>,
+    limit: usize,
+) -> (Vec<Row>, bool) {
+    hits.append(&mut other);
+    hits.sort_by_key(|(rank, row)| (!row.enabled, *rank));
+    let more = hits.len() > limit;
+    (
+        hits.into_iter().take(limit).map(|(_, row)| row).collect(),
+        more,
+    )
+}
+
+#[cfg(test)]
 fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
     let query = input.raw.trim().to_lowercase();
+    let file_hits = if input.scope.includes(Scope::Files) {
+        let index = FileSearchIndex::from_paths(input.files.iter().cloned());
+        search_files_bounded(&index, &query, input.limit)
+    } else {
+        Vec::new()
+    };
+    let non_file = NonFileInput {
+        scope: input.scope,
+        include_disabled: input.include_disabled,
+        shortcuts: input.shortcuts,
+        actions: input.actions,
+        action_enabled: input.action_enabled,
+        settings: input.settings,
+    };
+    let other = non_file_hits(&non_file, &query);
+    finalize_hits(file_hits, other, input.limit)
+}
+
+fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
     let mut hits = Vec::new();
-    if input.scope.includes(Scope::Files) {
-        for (path, file) in input.files {
-            let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
-            let Some(rank) = score(&query, name).or_else(|| score(&query, path).map(|v| v + 40))
-            else {
-                continue;
-            };
-            hits.push((
-                rank,
-                Row {
-                    label: name.to_owned(),
-                    detail: dir.replace('\\', "/"),
-                    shortcut: String::new(),
-                    target: Target::File(file.clone()),
-                    enabled: true,
-                },
-            ));
-            if query.is_empty() && hits.len() > input.limit {
-                break;
-            }
-        }
-    }
     if input.scope.includes(Scope::Symbols) || input.scope == Scope::Classes {
         let root = store::current_project_root();
         for symbol in store::workspace_symbol_results() {
@@ -470,7 +598,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
             {
                 continue;
             }
-            let Some(rank) = score(&query, &symbol.name) else {
+            let Some(rank) = score(query, &symbol.name) else {
                 continue;
             };
             hits.push((
@@ -506,7 +634,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
                 .command
                 .localized_title(store::ui_language().tag())
                 .to_owned();
-            let Some(rank) = score(&query, &label).or_else(|| score(&query, &plugin.command.id))
+            let Some(rank) = score(query, &label).or_else(|| score(query, &plugin.command.id))
             else {
                 continue;
             };
@@ -537,7 +665,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
     let mut settings_hits = Vec::new();
     if input.scope.includes(Scope::Settings) {
         for entry in input.settings {
-            let page_rank = score_settings_entry(&query, entry);
+            let page_rank = score_settings_entry(query, entry);
             let mapped = match &entry.target {
                 SettingsSearchTarget::Page(page) => command_for_settings_page(*page)
                     .and_then(|id| input.actions.iter().position(|action| action.id == id)),
@@ -546,7 +674,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
             if let Some(action_index) = mapped {
                 handled_actions.insert(action_index);
                 let action = &input.actions[action_index];
-                let cmd_match = action_rank(&query, action);
+                let cmd_match = action_rank(query, action);
                 let cmd_rank = cmd_match.as_ref().map(|(r, _, _)| *r);
                 let Some(rank) = [page_rank, cmd_rank].into_iter().flatten().min() else {
                     continue;
@@ -596,7 +724,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
         } else if !input.scope.includes(Scope::Actions) {
             continue;
         }
-        let Some((rank, label, group)) = action_rank(&query, action) else {
+        let Some((rank, label, group)) = action_rank(query, action) else {
             continue;
         };
         let enabled = (input.action_enabled)(action);
@@ -615,15 +743,7 @@ fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
         ));
     }
     hits.extend(settings_hits);
-    hits.sort_by_key(|(rank, row)| (!row.enabled, *rank));
-    let more = hits.len() > input.limit;
-    (
-        hits.into_iter()
-            .take(input.limit)
-            .map(|(_, row)| row)
-            .collect(),
-        more,
-    )
+    hits
 }
 
 pub(super) const ROW_HEIGHT: f32 = 29.;
@@ -751,9 +871,81 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         limit.set(PAGE);
         scroll_to(0.);
     };
-    // Opening Find Action alone need not collect every workspace path.
-    let files = std::cell::OnceCell::new();
     let active_tab = computed(move || query.with(|q| scope.get().resolve(q).0));
+    // Opening Find Action alone need not collect every workspace path. Build
+    // the reusable file index once the Files scope is reachable, then score it
+    // off the UI update path.
+    let file_index = Rc::new(RefCell::new(None::<Arc<FileSearchIndex>>));
+    let file_index_ready = signal(false);
+    let file_index_pending = Rc::new(Cell::new(false));
+    {
+        let slot = file_index.clone();
+        let pending = file_index_pending.clone();
+        effect(move || {
+            let tab = active_tab.get();
+            if !tab.includes(Scope::Files) || file_index_ready.get() || pending.get() {
+                return;
+            }
+            pending.set(true);
+            let snapshot = store::search_files();
+            let slot = slot.clone();
+            let pending = pending.clone();
+            background_task(
+                move |_| Ok(Arc::new(FileSearchIndex::from_paths(snapshot))),
+                move |result| {
+                    pending.set(false);
+                    match result {
+                        Ok(index) => {
+                            *slot.borrow_mut() = Some(index);
+                            file_index_ready.set(true);
+                        }
+                        Err(error) => log::warn!("Search Everywhere file index failed: {error}"),
+                    }
+                },
+            );
+        });
+    }
+    let file_matches = signal(FileSearchMatches::default());
+    let file_pending = signal(false);
+    {
+        let file_index = file_index.clone();
+        effect(move || {
+            let tab = active_tab.get();
+            let raw = query.get();
+            let count = limit.get();
+            let ready = file_index_ready.get();
+            if !tab.includes(Scope::Files) || raw.trim().is_empty() {
+                store::cancel_search_files();
+                file_pending.set(false);
+                if file_matches.with_untracked(|m| !m.term.is_empty() || !m.hits.is_empty()) {
+                    file_matches.set(FileSearchMatches::default());
+                }
+                return;
+            }
+            file_pending.set(true);
+            if !ready {
+                return;
+            }
+            let Some(index) = file_index.borrow().clone() else {
+                return;
+            };
+            let term = raw.trim().to_lowercase();
+            let request_term = term.clone();
+            store::request_search_files(
+                move || Ok(search_files_bounded(&index, &request_term, count)),
+                move |result| {
+                    file_pending.set(false);
+                    match result {
+                        Ok(hits) => file_matches.set(FileSearchMatches { term, hits }),
+                        Err(error) => {
+                            log::warn!("Search Everywhere file search failed: {error}")
+                        }
+                    }
+                },
+            );
+            cleanup(store::cancel_search_files);
+        });
+    }
     let matches = signal((Vec::<Row>::new(), false));
     let message = signal(String::new());
     effect(move || {
@@ -890,27 +1082,56 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
             let more = rows.len() > count;
             return (rows.into_iter().take(count).collect(), more);
         }
-        query.with(|q| {
-            let (tab, term) = scope.get().resolve(q);
-            let paths = if tab.includes(Scope::Files) {
-                files.get_or_init(store::search_files).as_slice()
+        let raw = query.get();
+        let (_, term) = scope.get().resolve(&raw);
+        let query = term.trim().to_lowercase();
+        let count = limit.get();
+        let include = tab != Scope::Actions || include_disabled.get();
+        let file_hits = if tab.includes(Scope::Files) {
+            if query.is_empty() {
+                file_prefix_hits(store::search_file_prefix(count.saturating_add(1)))
             } else {
-                &[]
-            };
-            let include = tab != Scope::Actions || include_disabled.get();
-            let (mut rows, mut more) =
-                shortcuts.with(|keys| results(tab, term, paths, limit.get(), include, keys));
-            if everywhere && tab == Scope::All {
-                let plugin_rows = plugin_matches.get();
-                if !plugin_rows.is_empty() {
-                    let count = limit.get();
-                    rows.extend(plugin_rows);
-                    more = rows.len() > count;
-                    rows.truncate(count);
-                }
+                file_matches.with(|matches| {
+                    if matches.term == query {
+                        matches.hits.clone()
+                    } else {
+                        Vec::new()
+                    }
+                })
             }
-            (rows, more)
-        })
+        } else {
+            Vec::new()
+        };
+        let (mut rows, mut more) = if tab == Scope::Files {
+            finalize_hits(file_hits, Vec::new(), count)
+        } else {
+            let settings = if tab.includes(Scope::Settings) {
+                crate::windows::settings::search_entries()
+            } else {
+                Vec::new()
+            };
+            shortcuts.with(|keys| {
+                let input = NonFileInput {
+                    scope: tab,
+                    include_disabled: include,
+                    shortcuts: keys,
+                    actions: workbench::ACTIONS,
+                    action_enabled: |action| (action.enabled)(),
+                    settings: &settings,
+                };
+                let other = non_file_hits(&input, &query);
+                finalize_hits(file_hits, other, count)
+            })
+        };
+        if everywhere && tab == Scope::All {
+            let plugin_rows = plugin_matches.get();
+            if !plugin_rows.is_empty() {
+                rows.extend(plugin_rows);
+                more = rows.len() > count;
+                rows.truncate(count);
+            }
+        }
+        (rows, more)
     });
     let current_row = computed(move || model.with(|(rows, _)| rows.get(selected.get()).cloned()));
     for (key, back) in [("up", true), ("down", false)] {
@@ -1165,6 +1386,9 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                         text(
                             if active_tab.get() == Scope::Text && !message.get().is_empty() {
                                 message.get()
+                            } else if file_pending.get() && active_tab.get().includes(Scope::Files)
+                            {
+                                nsh_core::t!("workbench.searching")
                             } else {
                                 nsh_core::t!("maintenance.empty")
                             },
@@ -1511,6 +1735,139 @@ mod tests {
         assert!(score("omd", "DemoApp").is_none());
     }
 
+    fn sample_search_files() -> Vec<(String, PathBuf)> {
+        [
+            "src/Cart.ets",
+            "src/Cart.ets.bak",
+            "feature/cart/list.ets",
+            "src/other.ets",
+            "src/MyCartHome.ets",
+            "z/CartHome.ets",
+            "a/b/c/a-r-t.ets",
+            "a/cart/cart.ets",
+            "a/ACartNote.ets",
+            "path/only/c-a-r-t.ets",
+            "NoMatch.txt",
+            "cart/other.ets",
+            "src/Zebra.ets",
+            "src/CARTS.ets",
+            "win\\dir\\CartFile.ets",
+            "CART",
+            "Cart.ets",
+            "cart",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), PathBuf::from("/project").join(path)))
+        .collect()
+    }
+
+    fn reference_file_results(
+        files: &[(String, PathBuf)],
+        raw: &str,
+        limit: usize,
+    ) -> (Vec<Row>, bool) {
+        let query = raw.trim().to_lowercase();
+        let mut hits = Vec::new();
+        for (path, file) in files {
+            let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+            let Some(rank) = score(&query, name).or_else(|| score(&query, path).map(|v| v + 40))
+            else {
+                continue;
+            };
+            hits.push((
+                rank,
+                Row {
+                    label: name.to_owned(),
+                    detail: dir.replace('\\', "/"),
+                    shortcut: String::new(),
+                    target: Target::File(file.clone()),
+                    enabled: true,
+                },
+            ));
+            if query.is_empty() && hits.len() > limit {
+                break;
+            }
+        }
+        hits.sort_by_key(|(rank, row)| (!row.enabled, *rank));
+        let more = hits.len() > limit;
+        (
+            hits.into_iter().take(limit).map(|(_, row)| row).collect(),
+            more,
+        )
+    }
+
+    #[test]
+    fn bounded_file_search_matches_naive_results_across_queries_and_limits() {
+        let files = sample_search_files();
+        let shortcuts = HashMap::new();
+        for raw in [
+            "", "cart", "CART", " cart ", "zzzz", "ct", "a", "ets", "Cart", "/", "c a r t",
+        ] {
+            for limit in [0, 1, 2, 5, 17, 60] {
+                let expected = reference_file_results(&files, raw, limit);
+                let actual = results(Scope::Files, raw, &files, limit, true, &shortcuts);
+                assert!(
+                    actual == expected,
+                    "query {raw:?} limit {limit}: mismatched file results"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn file_search_prefers_names_and_keeps_equal_scores_stable() {
+        let files: Vec<(String, PathBuf)> = [
+            "b/Report.ets",
+            "a/Report.ets",
+            "d/ReportExtra.ets",
+            "c/AReport.ets",
+            "cart/other.ets",
+            "x/MyCart.ets",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), PathBuf::from("/project").join(path)))
+        .collect();
+        let index = FileSearchIndex::from_paths(files.clone());
+        let rows: Vec<_> = search_files_bounded(&index, "report", 20)
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.status()).collect::<Vec<_>>(),
+            [
+                "b/Report.ets",
+                "a/Report.ets",
+                "d/ReportExtra.ets",
+                "c/AReport.ets",
+            ]
+        );
+        let rows: Vec<_> = search_files_bounded(&index, "cart", 20)
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
+        let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(&labels[..2], ["MyCart.ets", "other.ets"]);
+    }
+
+    #[test]
+    fn large_file_search_stays_bounded_for_hits_and_misses() {
+        for count in [50_000usize, 100_000] {
+            let files: Vec<(String, PathBuf)> = (0..count)
+                .map(|i| {
+                    let path = format!("entry/src/main/ets/feature{i:04}/pages/CartItem{i:06}.ets");
+                    (path.clone(), PathBuf::from("/project").join(path))
+                })
+                .collect();
+            let index = FileSearchIndex::from_paths(files);
+            let hits = search_files_bounded(&index, "cart", 60);
+            assert_eq!(hits.len(), 61);
+            assert!(hits.iter().all(|(rank, _)| *rank == 1));
+            assert_eq!(hits[0].1.label, "CartItem000000.ets");
+            assert_eq!(hits[60].1.label, "CartItem000060.ets");
+            assert!(search_files_bounded(&index, "zzzz", 60).is_empty());
+        }
+    }
+
     #[component]
     fn VerifySettingsLocales() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -1846,6 +2203,7 @@ mod headless {
         ui.wait_for("Type text to find")?;
         ui.press("id:workbench.files")?;
         ui.type_text("id:workbench.query", "inctrs")?;
+        ui.wait_for("id:workbench.open_right")?;
         ui.press("id:workbench.open_right")?;
         ui.wait_for("split Some(1)")?;
         ui.wait_for("selected Some(1)")?;
@@ -2115,5 +2473,85 @@ mod headless {
             env.color_scheme = nsh_core::platform::ColorScheme::Dark;
         })?;
         ui.wait_for("id:workbench.result-0 >> id:zed-icon:icons/dark-rust.svg")
+    }
+
+    fn large_search_files() -> Vec<(String, PathBuf)> {
+        let root = PathBuf::from("/project");
+        let mut files = Vec::with_capacity(50_001);
+        let shorter = "entry/src/main/ets/pages/CarOnly.ets".to_owned();
+        files.push((shorter.clone(), root.join(shorter)));
+        for i in 0..50_000 {
+            let path = format!("entry/src/main/ets/feature{i:04}/pages/CartItem{i:06}.ets");
+            files.push((path.clone(), root.join(path)));
+        }
+        files
+    }
+
+    #[component]
+    fn LargeFileSearchHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_search_files(large_search_files());
+        crate::plugins::bind_shortcuts();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| format!("split {:?}", store::split_file_index())))
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn fast_typing_backspace_pagination_scroll_and_split_on_large_file_sets() -> Result<(), String>
+    {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LargeFileSearchHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("split None")?;
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.files")?;
+
+        // Type faster than the background search can settle; only the latest
+        // query ("cart") must remain visible.
+        ui.press_keys(&["z", "z", "backspace", "backspace", "c", "a", "r", "t"])?;
+        ui.wait_for("id:workbench.result-0 >> CartItem000000.ets")?;
+        ui.wait_for("id:workbench.result-59")?;
+
+        // Backspacing to "car" surfaces the shorter filename match.
+        ui.press_key("backspace")?;
+        ui.wait_for("id:workbench.result-0 >> CarOnly.ets")?;
+
+        ui.type_text("id:workbench.query", "t")?;
+        ui.wait_for("id:workbench.result-0 >> CartItem000000.ets")?;
+        ui.wait_for("id:workbench.result-59")?;
+        ui.press("id:workbench.more")?;
+        ui.wait_for("id:workbench.result-60")?;
+        ui.wait_for("id:workbench.result-119")?;
+
+        ui.scroll("id:workbench.results", px(30. * ROW_HEIGHT))?;
+        let top = ui
+            .screen()
+            .layout("id:workbench.result-0")?
+            .expect("top result row");
+        assert!(top.clipped);
+        let visible = ui
+            .screen()
+            .layout("id:workbench.result-30")?
+            .expect("scrolled result row");
+        assert!(!visible.clipped);
+
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "zzzz")?;
+        ui.wait_for("Nothing to show")?;
+
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "cart")?;
+        ui.wait_for("id:workbench.open_right")?;
+        ui.press("id:workbench.open_right")?;
+        ui.wait_for("split Some(1)")
     }
 }
