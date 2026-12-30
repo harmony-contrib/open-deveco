@@ -1103,8 +1103,31 @@ pub(crate) fn dialog_open() -> bool {
         || source::reference::form().with(|form| form.visible)
 }
 
-pub(super) fn state() -> Signal<IdeState> {
-    crate::projects::local::<IdeState>()
+/// Handle to the window's `IdeState` signal. Updates publish together with
+/// any related reactive signals written while the state is borrowed, so
+/// observers never read an `IdeState` that `Signal::update` temporarily took
+/// out of the graph.
+#[derive(Clone, Copy)]
+pub(super) struct StateSignal(Signal<IdeState>);
+
+impl std::ops::Deref for StateSignal {
+    type Target = Signal<IdeState>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl StateSignal {
+    /// Runs `f` on `IdeState` and notifies observers only after the state and
+    /// every other signal written by `f` hold their new values again.
+    pub(super) fn update(&self, f: impl FnOnce(&mut IdeState)) {
+        nsh_core::prelude::batch(|| self.0.update(f));
+    }
+}
+
+pub(super) fn state() -> StateSignal {
+    StateSignal(crate::projects::local::<IdeState>())
 }
 
 #[cfg(test)]

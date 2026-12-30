@@ -191,6 +191,17 @@ pub(super) fn clear_disk_sync() {
     }
 }
 
+/// Replace the complete disk baseline set in one write so session restore and
+/// project switches publish a coherent baseline snapshot.
+pub(super) fn replace_disk_baselines(baselines: Vec<(PathBuf, SharedString)>) {
+    if let Some(d) = disk_sync() {
+        d.set(DiskSyncState {
+            baselines: baselines.into_iter().collect(),
+            ..Default::default()
+        });
+    }
+}
+
 pub(super) fn record_disk_baseline(path: PathBuf, text: SharedString) {
     if let Some(d) = disk_sync() {
         d.update(|d| {

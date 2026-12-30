@@ -50,6 +50,23 @@ pub(crate) fn cancel_search_text() {
     super::requests::Query::SearchText.cancel();
 }
 
+fn session_disk_baselines(s: &IdeState) -> Vec<(PathBuf, SharedString)> {
+    s.open_tabs
+        .iter()
+        .filter_map(|&idx| {
+            let entry = s.files.get(idx)?;
+            if entry.dirty
+                || !super::format::is_text(&entry.full_path)
+                || analysis::is_package(&entry.full_path)
+            {
+                return None;
+            }
+            let text = entry.content.as_ref()?;
+            Some((entry.full_path.clone(), text.clone()))
+        })
+        .collect()
+}
+
 fn display_project_name(project: &ProjectInfo) -> String {
     if let Some(folder) = project.root.file_name().and_then(|n| n.to_str())
         && !folder.is_empty()
@@ -590,17 +607,8 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
-        super::editor::clear_disk_sync();
-        for &idx in &s.open_tabs {
-            if let Some(entry) = s.files.get(idx)
-                && !entry.dirty
-                && super::format::is_text(&entry.full_path)
-                && !analysis::is_package(&entry.full_path)
-                && let Some(text) = &entry.content
-            {
-                super::editor::record_disk_baseline(entry.full_path.clone(), text.clone());
-            }
-        }
+        let baselines = session_disk_baselines(s);
+        super::editor::replace_disk_baselines(baselines);
         s.groups = Default::default();
         s.active_file_index = active_file_index;
         reveal_active_ancestors(s);
@@ -831,6 +839,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         s.member_outlines.clear();
         s.files.clear();
         s.open_tabs.clear();
+        super::editor::clear_disk_sync();
         s.groups = Default::default();
         s.active_file_index = None;
         s.split_mode = None;
@@ -1159,20 +1168,8 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 s.native_projects = native::index(&files);
                                 s.files = files;
                                 s.open_tabs = open_tabs;
-                                super::editor::clear_disk_sync();
-                                for &idx in &s.open_tabs {
-                                    if let Some(entry) = s.files.get(idx)
-                                        && !entry.dirty
-                                        && super::format::is_text(&entry.full_path)
-                                        && !analysis::is_package(&entry.full_path)
-                                        && let Some(text) = &entry.content
-                                    {
-                                        super::editor::record_disk_baseline(
-                                            entry.full_path.clone(),
-                                            text.clone(),
-                                        );
-                                    }
-                                }
+                                let baselines = session_disk_baselines(s);
+                                super::editor::replace_disk_baselines(baselines);
                                 s.groups = Default::default();
                                 s.active_file_index = active_file_index;
                                 reveal_active_ancestors(s);

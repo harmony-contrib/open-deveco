@@ -258,6 +258,7 @@ fn shell() -> impl IntoElement {
 mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use super::*;
@@ -484,5 +485,403 @@ mod tests {
         app.wait_for("从 Git 仓库克隆")?;
         app.press("取消")?;
         Ok(())
+    }
+
+    /// Real-filesystem project service used by the async restore tests so the
+    /// background loader can read files, restore sessions and report watches.
+    #[derive(Default)]
+    struct AsyncRestoreProject {
+        sessions: std::sync::Mutex<
+            std::collections::HashMap<PathBuf, open_deveco_core::WorkspaceSession>,
+        >,
+        changes: std::sync::Mutex<Option<Vec<PathBuf>>>,
+    }
+
+    impl AsyncRestoreProject {
+        fn key(root: &std::path::Path) -> PathBuf {
+            open_deveco_core::path::normalize_workspace_path(root)
+        }
+
+        fn set_session(&self, root: &std::path::Path, session: open_deveco_core::WorkspaceSession) {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(Self::key(root), session);
+        }
+
+        fn set_changes(&self, paths: Vec<PathBuf>) {
+            *self.changes.lock().unwrap_or_else(|e| e.into_inner()) = Some(paths);
+        }
+    }
+
+    impl open_deveco_core::ProjectService for AsyncRestoreProject {
+        fn name(&self) -> &'static str {
+            "async-restore-test-project"
+        }
+
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("restore-test")
+                    .to_owned(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            fn visit(
+                root: &std::path::Path,
+                dir: &std::path::Path,
+                out: &mut Vec<open_deveco_core::ProjectTreeItem>,
+            ) -> std::io::Result<()> {
+                let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    let Ok(rel) = path.strip_prefix(root) else {
+                        continue;
+                    };
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    let parent = rel.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+                    let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    out.push(open_deveco_core::ProjectTreeItem {
+                        relative_path: rel.clone(),
+                        name: entry.file_name().to_string_lossy().into_owned(),
+                        parent_relative_path: parent,
+                        depth: rel.matches('/').count(),
+                        is_dir,
+                        language: None,
+                        directory_role: None,
+                        module_kind: None,
+                        modified_ms: None,
+                    });
+                    if is_dir {
+                        visit(root, &path, out)?;
+                    }
+                }
+                Ok(())
+            }
+            let mut items = Vec::new();
+            visit(root, root, &mut items)
+                .map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))?;
+            Ok(items)
+        }
+
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))
+        }
+
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))
+        }
+
+        fn rename_project_file(
+            &self,
+            old_path: &std::path::Path,
+            new_path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            std::fs::rename(old_path, new_path)
+                .map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))
+        }
+
+        fn create_project_entry(
+            &self,
+            root: &std::path::Path,
+            relative_path: &std::path::Path,
+            is_dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            let path = root.join(relative_path);
+            let result = if is_dir {
+                std::fs::create_dir_all(path)
+            } else {
+                std::fs::write(path, "")
+            };
+            result.map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))
+        }
+
+        fn delete_project_entry(
+            &self,
+            root: &std::path::Path,
+            relative_path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            let path = root.join(relative_path);
+            let result = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            result.map_err(|error| open_deveco_core::CoreError::Internal(error.to_string()))
+        }
+
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(Some("en".to_owned()))
+        }
+
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+
+        fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+            self.changes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        }
+
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn load_workspace_session(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::WorkspaceSession>> {
+            Ok(self
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&Self::key(root))
+                .cloned())
+        }
+
+        fn save_workspace_session(
+            &self,
+            root: &std::path::Path,
+            session: &open_deveco_core::WorkspaceSession,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.set_session(root, session.clone());
+            Ok(())
+        }
+
+        fn save_preferences(
+            &self,
+            _: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    struct RestoreAppServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreAppServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn install_async_restore_project(project: Arc<AsyncRestoreProject>) -> RestoreAppServices {
+        let original = crate::services::app_services();
+        let mut services = crate::services::test_services();
+        services.project = project;
+        crate::services::set_app_services(services);
+        RestoreAppServices(original)
+    }
+
+    fn restore_app(initial: PathBuf) -> Result<Headless, String> {
+        set_desktop_requests(vec![(initial, 0)], || None);
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(Points(1280.0), Points(820.0));
+        Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn async_restore_with_native_menu_finishes_without_panicking_and_detects_conflicts()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).map_err(|error| error.to_string())?;
+        let file = src.join("Main.ets");
+        std::fs::write(&file, "main_marker\n").map_err(|error| error.to_string())?;
+
+        let project = Arc::new(AsyncRestoreProject::default());
+        let _services = install_async_restore_project(project.clone());
+        let mut app = restore_app(root.clone())?;
+
+        app.wait_for("id:project-node:src/Main.ets")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:workspace-editor")?;
+        let loading_timeout = std::time::Duration::from_secs(3);
+        app.wait_for_gone("id:project-tree-loading", loading_timeout)?;
+        app.wait_for_gone("id:editor-area-loading", loading_timeout)?;
+        app.wait_for_gone("id:loading-status-indicator", loading_timeout)?;
+        app.wait_for("text:/main_marker/")?;
+
+        // The editor remains operative after restoration.
+        app.type_text("label:Code Editor", "x")?;
+        app.wait_for("id:tab-unsaved")?;
+
+        // An external edit reaches the watcher refresh and raises the conflict banner.
+        std::fs::write(&file, "external_marker\n").map_err(|error| error.to_string())?;
+        project.set_changes(vec![file]);
+        app.wait_for("id:editor-banners >> id:editor-banner.disk-conflict")
+    }
+
+    #[test]
+    fn async_restore_reopens_multiple_tabs_and_switches_projects_with_native_menu()
+    -> Result<(), String> {
+        let dir_a = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let root_a = open_deveco_core::path::normalize_workspace_path(dir_a.path());
+        std::fs::create_dir_all(root_a.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(root_a.join("src/a.rs"), "alpha_marker\n")
+            .map_err(|error| error.to_string())?;
+        std::fs::write(root_a.join("src/b.rs"), "beta_marker\n")
+            .map_err(|error| error.to_string())?;
+
+        let dir_b = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let root_b = open_deveco_core::path::normalize_workspace_path(dir_b.path());
+        std::fs::create_dir_all(root_b.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(root_b.join("src/c.rs"), "gamma_marker\n")
+            .map_err(|error| error.to_string())?;
+
+        let project = Arc::new(AsyncRestoreProject::default());
+        project.set_session(
+            &root_a,
+            open_deveco_core::WorkspaceSession {
+                tabs: vec![
+                    open_deveco_core::WorkspaceTab {
+                        path: "src/a.rs".into(),
+                        pinned: false,
+                    },
+                    open_deveco_core::WorkspaceTab {
+                        path: "src/b.rs".into(),
+                        pinned: false,
+                    },
+                ],
+                active: Some("src/b.rs".into()),
+                left: open_deveco_core::WorkspacePanel {
+                    tab: "tabs.project".into(),
+                    visible: true,
+                    size: Some(270.),
+                },
+                ..Default::default()
+            },
+        );
+        let _services = install_async_restore_project(project);
+        let mut app = restore_app(root_a)?;
+
+        app.wait_for("id:project-node:src/a.rs")?;
+        app.wait_for("id:project-node:src/b.rs")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        app.wait_for("text:/beta_marker/")?;
+        let loading_timeout = std::time::Duration::from_secs(3);
+        app.wait_for_gone("id:project-tree-loading", loading_timeout)?;
+        app.wait_for_gone("id:editor-area-loading", loading_timeout)?;
+        app.wait_for_gone("id:loading-status-indicator", loading_timeout)?;
+
+        // Both restored tabs stay switchable and their buffers remain loaded.
+        app.press("id:editor-tab-0")?;
+        app.wait_for("text:/alpha_marker/")?;
+        app.press("id:editor-tab-1")?;
+        app.wait_for("text:/beta_marker/")?;
+
+        // Switch projects through the native Open Project menu action.
+        app.on_pick_paths(vec![root_b.clone()])?;
+        app.press_key("mod+o")?;
+        app.wait_for("This Window")?;
+        app.press("This Window")?;
+        app.wait_for("id:project-node:src/c.rs")?;
+        app.wait_for_gone("id:project-node:src/a.rs", loading_timeout)?;
+        app.wait_for_gone("id:project-tree-loading", loading_timeout)?;
+        app.wait_for_gone("id:editor-area-loading", loading_timeout)?;
+        app.wait_for_gone("id:loading-status-indicator", loading_timeout)?;
+        app.wait_for("text:/gamma_marker/")?;
+        app.type_text("label:Code Editor", "x")?;
+        app.wait_for("id:tab-unsaved")
     }
 }
