@@ -57,7 +57,7 @@ impl BuildRunner {
         use std::time::{Duration, Instant};
 
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
-        append_user_node_dirs(&mut path_dirs);
+        append_user_node_dirs(toolchain, &mut path_dirs);
         let Ok(arkdown) = Self::resolve_arkdown(toolchain, &path_dirs) else {
             return Ok(None);
         };
@@ -65,7 +65,13 @@ impl BuildRunner {
         cmd.arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         for (k, v) in &env_pairs {
             cmd.env(k, v);
         }
@@ -88,6 +94,13 @@ impl BuildRunner {
                 return Ok(None);
             }
         };
+        let stdout_handle = child.stdout.take().map(|pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.take(64 * 1024).read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
         let deadline = Instant::now() + Duration::from_secs(10);
         let status = loop {
             match child.try_wait() {
@@ -107,13 +120,12 @@ impl BuildRunner {
                 }
             }
         };
+        let stdout = stdout_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
         if !status.success() {
             log::warn!("arkdown --version exited with status {status}");
             return Ok(None);
-        }
-        let mut stdout = String::new();
-        if let Some(mut pipe) = child.stdout.take() {
-            let _ = pipe.read_to_string(&mut stdout);
         }
         Ok(parse_arkdown_version(&stdout))
     }
@@ -124,7 +136,7 @@ impl BuildRunner {
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
-        append_user_node_dirs(&mut path_dirs);
+        append_user_node_dirs(toolchain, &mut path_dirs);
         let npm_names: &[&str] = if cfg!(windows) {
             &["npm.cmd", "npm.exe", "npm"]
         } else {
@@ -252,6 +264,12 @@ impl BuildRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         for (k, v) in env_pairs {
             cmd.env(k, v);
         }
@@ -317,16 +335,94 @@ impl BuildRunner {
     }
 }
 
-fn append_user_node_dirs(path_dirs: &mut Vec<PathBuf>) {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for dir in [
-            home.join(".local/share/fnm/aliases/default/bin"),
-            home.join(".volta/bin"),
-            home.join(".npm-global/bin"),
-            home.join(".local/bin"),
-        ] {
-            if dir.is_dir() && !path_dirs.contains(&dir) {
-                path_dirs.push(dir);
+fn push_existing_dir(path_dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if dir.is_dir() && !path_dirs.contains(&dir) {
+        path_dirs.push(dir);
+    }
+}
+
+fn append_user_node_dirs(toolchain: &ToolchainSettings, path_dirs: &mut Vec<PathBuf>) {
+    if let Some(sdk) = toolchain
+        .sdk_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        && let Some(studio) = std::path::Path::new(sdk)
+            .ancestors()
+            .find(|dir| dir.join("tools/hvigor/bin").is_dir())
+    {
+        for rel in ["tools/node/bin", "tools/node"] {
+            push_existing_dir(path_dirs, studio.join(rel));
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Some(nvm_bin) = std::env::var_os("NVM_BIN")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            push_existing_dir(path_dirs, nvm_bin);
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [
+                ".local/share/fnm/aliases/default/bin",
+                ".volta/bin",
+                ".npm-global/bin",
+                ".local/bin",
+            ] {
+                push_existing_dir(path_dirs, home.join(rel));
+            }
+            #[cfg(target_os = "macos")]
+            push_existing_dir(
+                path_dirs,
+                home.join("Library/Application Support/fnm/aliases/default/bin"),
+            );
+        }
+        #[cfg(target_os = "macos")]
+        push_existing_dir(path_dirs, PathBuf::from("/opt/homebrew/bin"));
+        push_existing_dir(path_dirs, PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(windows)]
+    {
+        for key in ["NVM_SYMLINK"] {
+            if let Some(dir) = std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+            {
+                push_existing_dir(path_dirs, dir);
+            }
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            push_existing_dir(path_dirs, appdata.join("npm"));
+            push_existing_dir(
+                path_dirs,
+                appdata.join("fnm").join("aliases").join("default"),
+            );
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            push_existing_dir(path_dirs, local.join("Programs").join("nodejs"));
+            push_existing_dir(
+                path_dirs,
+                local.join("Microsoft").join("WinGet").join("Links"),
+            );
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            push_existing_dir(path_dirs, profile.join(".volta").join("bin"));
+        }
+        for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(dir) = std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+            {
+                push_existing_dir(path_dirs, dir.join("nodejs"));
             }
         }
     }
@@ -386,6 +482,43 @@ fn is_writable_dir(dir: &std::path::Path) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn parses_arkdown_version_across_platforms() {
+        assert_eq!(parse_arkdown_version("0.1.9\r\n").as_deref(), Some("0.1.9"));
+        assert_eq!(
+            parse_arkdown_version("arkdown v0.1.10\n").as_deref(),
+            Some("0.1.10")
+        );
+        assert_eq!(
+            parse_arkdown_version("0.1.10-rc.1\r\n").as_deref(),
+            Some("0.1.10-rc.1")
+        );
+        assert_eq!(parse_arkdown_version("not-a-version"), None);
+        assert_eq!(parse_arkdown_version(""), None);
+    }
+
+    #[test]
+    fn appends_sdk_bundled_node_dir_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let studio = tmp.path().join("deveco");
+        let hvigor = studio.join("tools/hvigor/bin");
+        let node = studio.join("tools/node");
+        std::fs::create_dir_all(&hvigor).unwrap();
+        std::fs::create_dir_all(&node).unwrap();
+        let tools = ToolchainSettings {
+            sdk_path: Some(studio.join("sdk").display().to_string()),
+            ..Default::default()
+        };
+        let mut dirs = Vec::new();
+        append_user_node_dirs(&tools, &mut dirs);
+        assert!(dirs.contains(&node));
     }
 }
 
