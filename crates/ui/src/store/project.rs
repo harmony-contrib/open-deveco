@@ -615,6 +615,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         super::editor::replace_disk_baselines(baselines);
         s.groups = Default::default();
         s.active_file_index = active_file_index;
+        s.workspace_files_interacted = false;
         reveal_active_ancestors(s);
         s.split_mode = None;
         s.split_file_index = None;
@@ -787,6 +788,70 @@ struct SessionPayload {
     initial_log: InitialLog,
 }
 
+/// Merge the session-restored files and tabs into the file table that was
+/// published together with the project tree. Returns `true` when the user
+/// already opened or selected a file during restore, leaving that selection
+/// authoritative instead of replacing it with the saved session.
+fn merge_session_files(
+    s: &mut IdeState,
+    restored_files: &[FileEntry],
+    restored_tabs: &[usize],
+    restored_active: Option<usize>,
+) -> bool {
+    let current: std::collections::HashMap<PathBuf, usize> = s
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (file.full_path.clone(), index))
+        .collect();
+    let mut restored: Vec<(usize, Option<SharedString>, bool)> = Vec::new();
+    for &worker_index in restored_tabs {
+        let Some(file) = restored_files.get(worker_index) else {
+            continue;
+        };
+        let Some(&index) = current.get(&file.full_path) else {
+            continue;
+        };
+        if restored.iter().any(|(existing, ..)| *existing == index) {
+            continue;
+        }
+        restored.push((index, file.content.clone(), file.pinned));
+    }
+    let preserved =
+        s.workspace_files_interacted || !s.open_tabs.is_empty() || s.active_file_index.is_some();
+    for (index, content, _) in &restored {
+        if let Some(entry) = s.files.get_mut(*index)
+            && !entry.dirty
+            && entry.content.is_none()
+        {
+            entry.content = content.clone();
+        }
+    }
+    if preserved {
+        for (index, _, pinned) in restored {
+            if s.open_tabs.contains(&index) || s.groups.closed.contains(&s.files[index].full_path) {
+                continue;
+            }
+            s.files[index].pinned = pinned;
+            s.join_group(index, GroupId::PRIMARY);
+        }
+        return true;
+    }
+    s.open_tabs.clear();
+    for (index, _, pinned) in restored {
+        s.files[index].pinned = pinned;
+        s.open_tabs.push(index);
+    }
+    let restored_active = restored_active
+        .and_then(|worker_index| restored_files.get(worker_index))
+        .and_then(|file| current.get(&file.full_path).copied())
+        .filter(|index| s.open_tabs.contains(index))
+        .or_else(|| s.open_tabs.first().copied());
+    s.active_file_index = restored_active;
+    s.groups = Default::default();
+    false
+}
+
 enum LoadStage {
     Failed(LoadFailure),
     Detected {
@@ -795,6 +860,7 @@ enum LoadStage {
     },
     Scanned {
         tree_nodes: Vec<ProjectTreeNode>,
+        files: Vec<FileEntry>,
         collapsed_dirs: HashSet<SharedString>,
     },
     SessionReady(Box<SessionPayload>),
@@ -839,6 +905,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
     // Release the previous project's UI state on the engine thread before
     // spawning the worker thread (worker threads have no reactive runtime).
     release_workspace_documents(&services);
+    super::editor::clear_disk_sync();
     if switching_project {
         super::exit_zen_mode_for_navigation();
     }
@@ -884,6 +951,8 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         super::editor::clear_disk_sync();
         s.groups = Default::default();
         s.active_file_index = None;
+        s.workspace_files_interacted = false;
+        s.split_ratio = None;
         s.split_mode = None;
         s.split_file_index = None;
         s.show_new_project_modal = false;
@@ -937,6 +1006,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         let tree_count = tree_nodes.len();
         let _ = tx.send(LoadStage::Scanned {
             tree_nodes,
+            files: files.clone(),
             collapsed_dirs,
         });
 
@@ -1156,11 +1226,19 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                         }
                         LoadStage::Scanned {
                             tree_nodes,
+                            files,
                             collapsed_dirs,
                         } => {
                             state().update(|s| {
                                 s.tree_nodes = tree_nodes;
                                 s.collapsed_dirs = collapsed_dirs;
+                                s.files = files;
+                                s.native_projects = native::index(&s.files);
+                                s.open_tabs.clear();
+                                s.groups = Default::default();
+                                s.active_file_index = None;
+                                s.workspace_files_interacted = false;
+                                super::editor::clear_disk_sync();
                                 tree_view::invalidate(s, true);
                                 tree_view::apply_saved_preferences(s);
                             });
@@ -1211,13 +1289,11 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 s.pending_jump = None;
                                 super::ai::reset();
                                 s.member_outlines.clear();
-                                s.native_projects = native::index(&files);
-                                s.files = files;
-                                s.open_tabs = open_tabs;
+                                let preserved_selection =
+                                    merge_session_files(s, &files, &open_tabs, active_file_index);
+                                s.native_projects = native::index(&s.files);
                                 let baselines = session_disk_baselines(s);
                                 super::editor::replace_disk_baselines(baselines);
-                                s.groups = Default::default();
-                                s.active_file_index = active_file_index;
                                 reveal_active_ancestors(s);
                                 s.rename_target = None;
                                 s.rename_draft.clear();
@@ -1232,7 +1308,11 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 if s.active_bottom_tab == BottomTab::Git {
                                     s.active_bottom_tab = BottomTab::BuildOutput;
                                 }
-                                super::session::restore_layout(s, session.as_ref());
+                                if preserved_selection {
+                                    super::session::restore_dock_layout(s, session.as_ref());
+                                } else {
+                                    super::session::restore_layout(s, session.as_ref());
+                                }
                                 s.preview_revision = s.preview_revision.wrapping_add(1);
                                 s.creating_entry = false;
                                 s.delete_target_rel = None;
@@ -3121,6 +3201,7 @@ mod tests {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[component]
@@ -3939,6 +4020,510 @@ mod tests {
         app.press("Close Project")?;
         app.wait_for("text:/screen=Welcome:zen=false:/")?;
         wait_mode(&mut app, nsh_core::desktop::WindowMode::Normal)?;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RestoreGate {
+        released: std::sync::Mutex<bool>,
+        cv: std::sync::Condvar,
+        entered: std::sync::atomic::AtomicBool,
+    }
+
+    impl RestoreGate {
+        fn block(&self) {
+            self.entered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+            while !*released {
+                released = self.cv.wait(released).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            *self.released.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            self.cv.notify_all();
+        }
+
+        fn wait_entered(&self) -> Result<(), String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !self.entered.load(std::sync::atomic::Ordering::SeqCst) {
+                if std::time::Instant::now() >= deadline {
+                    return Err("slow session restore never started".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+    }
+
+    struct ReleaseGateOnDrop(Arc<RestoreGate>);
+    impl Drop for ReleaseGateOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn slow_project_items(entries: &[(&str, bool)]) -> Vec<ProjectTreeItem> {
+        entries
+            .iter()
+            .map(|(path, is_dir)| ProjectTreeItem {
+                relative_path: (*path).into(),
+                name: path.rsplit('/').next().unwrap().into(),
+                parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+                depth: path.matches('/').count(),
+                is_dir: *is_dir,
+                language: None,
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
+            })
+            .collect()
+    }
+
+    struct SlowProject {
+        items: std::collections::HashMap<PathBuf, Vec<ProjectTreeItem>>,
+        sessions: std::collections::HashMap<PathBuf, Option<open_deveco_core::WorkspaceSession>>,
+        gates: std::collections::HashMap<PathBuf, Arc<RestoreGate>>,
+    }
+
+    impl open_deveco_core::ProjectService for SlowProject {
+        fn name(&self) -> &'static str {
+            "slow-restore-test-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "slow-restore".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(self.items.get(root).cloned().unwrap_or_default())
+        }
+        fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+            None
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn load_workspace_session(
+            &self,
+            root: &Path,
+        ) -> CoreResult<Option<open_deveco_core::WorkspaceSession>> {
+            if let Some(gate) = self.gates.get(root) {
+                gate.block();
+            }
+            Ok(self.sessions.get(root).cloned().flatten())
+        }
+        fn save_workspace_session(
+            &self,
+            _: &Path,
+            _: &open_deveco_core::WorkspaceSession,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    fn saved_session(path: &str) -> Option<open_deveco_core::WorkspaceSession> {
+        Some(open_deveco_core::WorkspaceSession {
+            tabs: vec![open_deveco_core::WorkspaceTab {
+                path: path.into(),
+                pinned: false,
+            }],
+            active: Some(path.into()),
+            left: open_deveco_core::WorkspacePanel {
+                tab: "tabs.project".into(),
+                visible: true,
+                size: Some(270.),
+            },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn merge_session_files_maps_by_path_and_preserves_user_edits() {
+        fn file(name: &str, content: Option<&str>, pinned: bool) -> FileEntry {
+            FileEntry {
+                full_path: PathBuf::from("/tmp/merge-test").join(name),
+                path: name.to_string().into(),
+                display_name: name.to_string().into(),
+                language: open_deveco_core::LanguageId::ArkTs,
+                content: content.map(|text| SharedString::from(text.to_owned())),
+                dirty: false,
+                pinned,
+            }
+        }
+        let mut state = IdeState {
+            files: vec![
+                file("Extra.ets", None, false),
+                file("A.ets", None, false),
+                file("B.ets", Some("typed"), false),
+            ],
+            open_tabs: vec![2],
+            active_file_index: Some(2),
+            workspace_files_interacted: true,
+            ..Default::default()
+        };
+        state.files[2].dirty = true;
+        let restored_files = vec![
+            file("A.ets", Some("alpha"), true),
+            file("B.ets", Some("restored-beta"), false),
+        ];
+        let preserved = merge_session_files(&mut state, &restored_files, &[0, 1], Some(0));
+        assert!(preserved);
+        assert_eq!(state.active_file_index, Some(2));
+        assert_eq!(state.open_tabs, vec![2, 1]);
+        assert_eq!(state.files[2].content.as_deref(), Some("typed"));
+        assert!(state.files[2].dirty);
+        assert_eq!(state.files[1].content.as_deref(), Some("alpha"));
+        assert!(state.files[1].pinned);
+        assert_eq!(state.files[0].content, None);
+    }
+
+    #[test]
+    fn merge_session_files_remaps_restored_tabs_by_path_into_reordered_table() {
+        fn file(name: &str, content: Option<&str>, pinned: bool) -> FileEntry {
+            FileEntry {
+                full_path: PathBuf::from("/tmp/merge-test").join(name),
+                path: name.to_string().into(),
+                display_name: name.to_string().into(),
+                language: open_deveco_core::LanguageId::ArkTs,
+                content: content.map(|text| SharedString::from(text.to_owned())),
+                dirty: false,
+                pinned,
+            }
+        }
+        let mut state = IdeState {
+            files: vec![
+                file("Extra.ets", None, false),
+                file("A.ets", None, false),
+                file("B.ets", None, false),
+            ],
+            ..Default::default()
+        };
+        let restored_files = vec![
+            file("A.ets", Some("alpha"), true),
+            file("B.ets", Some("beta"), false),
+        ];
+        let preserved = merge_session_files(&mut state, &restored_files, &[1, 0], Some(0));
+        assert!(!preserved);
+        assert_eq!(state.open_tabs, vec![2, 1]);
+        assert_eq!(state.active_file_index, Some(1));
+        assert_eq!(state.files[1].content.as_deref(), Some("alpha"));
+        assert!(state.files[1].pinned);
+        assert_eq!(state.files[2].content.as_deref(), Some("beta"));
+        assert_eq!(state.files[0].content, None);
+    }
+
+    #[test]
+    fn project_tree_actions_during_slow_session_restore_win_over_restored_tabs()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::AppServices;
+
+        static CTX: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+
+        #[component]
+        fn SlowRestoreWorkspace() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let root = CTX.lock().unwrap().clone().unwrap();
+            open_project_async(vec![root]);
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::workspace::workspace_shell())
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        for (name, content) in [
+            ("A.ets", "alpha"),
+            ("B.ets", "beta"),
+            ("C.ets", "gamma"),
+            ("D.ets", "delta"),
+            ("sub/E.ets", "epsilon"),
+        ] {
+            let path = root.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, content).unwrap();
+        }
+        let gate = Arc::new(RestoreGate::default());
+        let _release = ReleaseGateOnDrop(gate.clone());
+        let project = Arc::new(SlowProject {
+            items: [(
+                root.clone(),
+                slow_project_items(&[
+                    ("A.ets", false),
+                    ("B.ets", false),
+                    ("C.ets", false),
+                    ("D.ets", false),
+                    ("sub", true),
+                    ("sub/E.ets", false),
+                ]),
+            )]
+            .into_iter()
+            .collect(),
+            sessions: [(root.clone(), saved_session("A.ets"))]
+                .into_iter()
+                .collect(),
+            gates: [(root.clone(), gate.clone())].into_iter().collect(),
+        });
+        let original = app_services();
+        let _restore = RestoreServices(original.clone());
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some(root);
+        let _clear = ClearCtx;
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SlowRestoreWorkspace>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let timeout = Duration::from_secs(1);
+        ui.wait_for("id:project-node:A.ets")?;
+        gate.wait_entered()?;
+        assert!(!*gate.released.lock().unwrap());
+
+        // Directories remain interactive while the saved session is still loading.
+        ui.wait_for_gone("id:project-node:sub/E.ets", timeout)?;
+        ui.press("id:project-node:sub")?;
+        ui.wait_for("id:project-node:sub/E.ets")?;
+        ui.press("id:project-node:sub")?;
+        ui.wait_for_gone("id:project-node:sub/E.ets", timeout)?;
+
+        // Click opens immediately while the session restore is pending.
+        ui.press("id:project-node:B.ets")?;
+        ui.wait_for("id:editor-tab-1")?;
+        ui.wait_for("beta")?;
+        // Keyboard preview replaces the unpinned preview tab consecutively.
+        ui.press_key("down")?;
+        ui.wait_for("id:editor-tab-2")?;
+        ui.wait_for_gone("id:editor-tab-1", timeout)?;
+        ui.wait_for("gamma")?;
+        ui.press_key("down")?;
+        ui.wait_for("id:editor-tab-3")?;
+        ui.wait_for_gone("id:editor-tab-2", timeout)?;
+        ui.wait_for("delta")?;
+
+        // Double-click / open and edit the non-default file before restore finishes.
+        ui.press("id:project-node:D.ets")?;
+        ui.wait_for("id:editor-tab-3")?;
+        ui.press("id:project-node:D.ets")?;
+        ui.press_key("x")?;
+        ui.wait_for("xdelta")?;
+
+        gate.release();
+        // The saved session restores A.ets as a background tab, but the user's
+        // active dirty document and text stay intact.
+        ui.wait_for("id:editor-tab-0")?;
+        assert!(ui.screen().selected("id:editor-tab-3")?);
+        assert!(!ui.screen().selected("id:editor-tab-0")?);
+        ui.wait_for("xdelta")?;
+        ui.wait_for_gone("beta", timeout)?;
+        Ok(())
+    }
+
+    #[test]
+    fn switching_projects_during_slow_session_restore_ignores_stale_restore() -> Result<(), String>
+    {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::AppServices;
+
+        static CTX: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+
+        #[component]
+        fn SwitchWorkspace() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let (first, second) = CTX.lock().unwrap().clone().unwrap();
+            open_project_async(vec![first]);
+            view()
+                .relative()
+                .size_full()
+                .flex_col()
+                .child(crate::workspace::workspace_shell())
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(4.))
+                        .left(px(4.))
+                        .z_index(999)
+                        .child(
+                            crate::controls::secondary_button("Switch Project", move || {
+                                open_project_async(vec![second.clone()])
+                            })
+                            .test_id("switch-project"),
+                        ),
+                )
+        }
+
+        let dir_one = tempfile::tempdir().unwrap();
+        let dir_two = tempfile::tempdir().unwrap();
+        let root_one = open_deveco_core::path::normalize_workspace_path(dir_one.path());
+        let root_two = open_deveco_core::path::normalize_workspace_path(dir_two.path());
+        for (root, entries) in [
+            (
+                &root_one,
+                [("First.ets", "alpha1"), ("Second.ets", "beta1")],
+            ),
+            (
+                &root_two,
+                [("Third.ets", "gamma2"), ("Fourth.ets", "delta2")],
+            ),
+        ] {
+            for (name, content) in entries {
+                std::fs::write(root.join(name), content).unwrap();
+            }
+        }
+        let gate = Arc::new(RestoreGate::default());
+        let _release = ReleaseGateOnDrop(gate.clone());
+        let original = app_services();
+        let _restore = RestoreServices(original.clone());
+        let project = Arc::new(SlowProject {
+            items: [
+                (
+                    root_one.clone(),
+                    slow_project_items(&[("First.ets", false), ("Second.ets", false)]),
+                ),
+                (
+                    root_two.clone(),
+                    slow_project_items(&[("Third.ets", false), ("Fourth.ets", false)]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            sessions: [
+                (root_one.clone(), saved_session("First.ets")),
+                (root_two.clone(), saved_session("Third.ets")),
+            ]
+            .into_iter()
+            .collect(),
+            gates: [(root_one.clone(), gate.clone())].into_iter().collect(),
+        });
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some((root_one.clone(), root_two.clone()));
+        let _clear = ClearCtx;
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SwitchWorkspace>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let timeout = Duration::from_secs(1);
+        ui.wait_for("id:project-node:First.ets")?;
+        gate.wait_entered()?;
+        ui.press("id:project-node:Second.ets")?;
+        ui.wait_for("id:editor-tab-1")?;
+        ui.wait_for("beta1")?;
+
+        ui.press("id:switch-project")?;
+        ui.wait_for("id:project-node:Third.ets")?;
+        ui.wait_for_gone("id:project-node:Second.ets", timeout)?;
+        ui.wait_for("id:editor-tab-0")?;
+        assert!(ui.screen().selected("id:editor-tab-0")?);
+        ui.wait_for("gamma2")?;
+
+        // Release the abandoned restore after switching; its stages must be ignored.
+        gate.release();
+        for _ in 0..6 {
+            let _ = ui.next_change(Duration::from_millis(50));
+        }
+        assert!(ui.screen().selected("id:editor-tab-0")?);
+        ui.wait_for("gamma2")?;
+        ui.wait_for_gone("id:project-node:Second.ets", timeout)?;
+        ui.wait_for_gone("id:project-node:First.ets", timeout)?;
+        assert!(!ui.screen().matches("beta1")?);
         Ok(())
     }
 }

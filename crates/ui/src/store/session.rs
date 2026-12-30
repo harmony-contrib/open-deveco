@@ -145,15 +145,13 @@ pub(super) fn open_tabs(
     (opened, active)
 }
 
-pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>) {
-    s.split_ratio = None;
+/// Restore only the dock layout and active tool tabs from a saved session.
+/// Used when the user already selected files while the session was loading;
+/// the dock can follow the saved layout without replacing editor tabs/cursor.
+pub(super) fn restore_dock_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>) {
     s.dock = Default::default();
     s.dock_focus_history.clear();
     s.hidden_tools_snapshot = None;
-    s.cursor_line = 0;
-    s.cursor_column = 0;
-    s.editor_cursor_line = 1;
-    s.editor_cursor_col = 1;
     let Some(saved) = saved else { return };
     s.active_left_tab = LeftToolTab::ALL
         .into_iter()
@@ -217,6 +215,16 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     if s.dock.placement(api_tool).mode == dock::Mode::Window {
         s.hide_tool(api_tool);
     }
+}
+
+pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>) {
+    s.split_ratio = None;
+    restore_dock_layout(s, saved);
+    s.cursor_line = 0;
+    s.cursor_column = 0;
+    s.editor_cursor_line = 1;
+    s.editor_cursor_col = 1;
+    let Some(saved) = saved else { return };
     s.split_ratio = saved.split_ratio.filter(|ratio| *ratio > 0. && *ratio < 1.);
     if let Some((dir, path)) = &saved.split {
         let direction = match dir {

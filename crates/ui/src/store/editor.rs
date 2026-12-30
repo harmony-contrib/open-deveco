@@ -1164,6 +1164,9 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
     });
     let mut bp_sync = None;
     state().update(|s| {
+        if index < s.files.len() {
+            s.workspace_files_interacted = true;
+        }
         s.dismiss_side();
         let (full_path, rel_path, language, loaded_text, media) = {
             let Some(entry) = s.files.get_mut(index) else {
