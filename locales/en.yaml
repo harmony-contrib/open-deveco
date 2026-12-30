@@ -4176,6 +4176,7 @@ prefs:
 
 structure:
   filter: "Filter symbols"
+  inherited: "Inherited members"
   sort: "Sort Alphabetically"
   group: "Group by Type"
   fields: "Show Fields"

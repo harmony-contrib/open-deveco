@@ -4176,6 +4176,7 @@ prefs:
 
 structure:
   filter: "过滤符号"
+  inherited: "继承的成员"
   sort: "按字母排序"
   group: "按类型分组"
   fields: "显示字段"

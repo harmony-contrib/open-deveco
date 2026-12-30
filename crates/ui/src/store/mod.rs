@@ -1126,6 +1126,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.scratch_dialog.action.is_some()
             || s.refactoring.is_some()
     }) || tree_ops::active_edit().is_some()
+        || structure::popup_open()
         || source::visible()
         || source::reference::form().with(|form| form.visible)
 }

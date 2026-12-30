@@ -106,7 +106,7 @@ fn fallback(symbols: Vec<OutlineSymbol>, text: &str) -> Vec<StructureSymbol> {
     entries
 }
 
-pub(crate) fn symbols() -> Memo<Vec<StructureSymbol>> {
+fn build_symbols() -> Memo<Vec<StructureSymbol>> {
     let rich = signal(Vec::new());
     let loaded_path = signal(None);
     let snapshot = computed(active_file_snapshot);
@@ -154,6 +154,29 @@ pub(crate) fn symbols() -> Memo<Vec<StructureSymbol>> {
     })
 }
 
+// The Structure panel and the transient File Structure popup share one LSP
+// query and fallback so both observe the same unsaved document snapshot.
+#[derive(Clone, Copy, Default)]
+struct SymbolsCache(Option<Memo<Vec<StructureSymbol>>>);
+
+pub(crate) fn symbols() -> Memo<Vec<StructureSymbol>> {
+    // Unit tests without a project scope own their reactive graph per window;
+    // caching a memo in the global fallback would outlive that owner.
+    if crate::projects::scope().is_none() {
+        return build_symbols();
+    }
+    let cache = crate::projects::local::<SymbolsCache>();
+    if let Some(memo) = cache.get_untracked().0 {
+        return memo;
+    }
+    let memo = crate::projects::owner()
+        .filter(|owner| owner.is_live())
+        .map(|owner| owner.run(build_symbols))
+        .unwrap_or_else(build_symbols);
+    cache.set(SymbolsCache(Some(memo)));
+    memo
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Row {
     pub index: usize,
@@ -175,6 +198,138 @@ fn is_field(item: &StructureSymbol) -> bool {
         kind(item),
         "field" | "property" | "key" | "variable" | "const" | "let"
     )
+}
+
+fn matches_query(item: &StructureSymbol, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let code_label = super::document_symbol_code_label(&item.symbol);
+    let label_text = code_label.as_ref().map(|l| l.text()).unwrap_or_default();
+    let label_filter = code_label
+        .as_ref()
+        .and_then(|l| l.filter_text())
+        .unwrap_or_default();
+    [
+        item.symbol.name.as_str(),
+        item.symbol.kind.as_str(),
+        item.detail.as_str(),
+        label_text.as_str(),
+        label_filter.as_str(),
+    ]
+    .iter()
+    .any(|s| !s.is_empty() && s.to_lowercase().contains(query))
+}
+
+// Flat, source-ordered rows for the transient File Structure popup. Unlike
+// the permanent tree, the popup ignores collapse and sort preferences.
+pub(crate) fn popup_visible(items: &[StructureSymbol], query: &str) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches_query(item, &query))
+        .map(|(index, item)| Row {
+            index,
+            matches: true,
+            item: item.clone(),
+            expanded: None,
+        })
+        .collect()
+}
+
+// Languages that model type inheritance expose the option. The popup still
+// reuses document symbols, so providers without inherited data simply omit it.
+pub(crate) fn language_supports_inherited(language: open_deveco_core::LanguageId) -> bool {
+    matches!(
+        language,
+        open_deveco_core::LanguageId::ArkTs
+            | open_deveco_core::LanguageId::TypeScript
+            | open_deveco_core::LanguageId::Cpp
+            | open_deveco_core::LanguageId::Cangjie
+            | open_deveco_core::LanguageId::Rust
+    )
+}
+
+pub(crate) fn supports_inherited_members() -> bool {
+    pane_path(focused_group())
+        .is_some_and(|path| language_supports_inherited(language_for_path(&path)))
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PopupOpen(bool);
+
+#[derive(Clone, Default, PartialEq)]
+struct PopupForm {
+    query: String,
+    selected: usize,
+    inherited: bool,
+}
+
+fn popup_open_signal() -> Signal<PopupOpen> {
+    crate::projects::local::<PopupOpen>()
+}
+
+fn popup_form() -> Signal<PopupForm> {
+    crate::projects::local::<PopupForm>()
+}
+
+pub(crate) fn popup_open() -> bool {
+    popup_open_signal().with(|state| state.0)
+}
+
+pub(crate) fn open_popup() {
+    popup_form().set(PopupForm::default());
+    popup_open_signal().set(PopupOpen(true));
+}
+
+pub(crate) fn close_popup() {
+    popup_open_signal().set(PopupOpen(false));
+}
+
+pub(crate) fn cancel_popup() {
+    close_popup();
+    crate::projects::after_render(|| EditorTarget::active().focus_source());
+}
+
+pub(crate) fn popup_query() -> String {
+    popup_form().with(|form| form.query.clone())
+}
+
+pub(crate) fn set_popup_query(query: String) {
+    popup_form().update(|form| {
+        form.query = query;
+        form.selected = 0;
+    });
+}
+
+pub(crate) fn popup_selected() -> usize {
+    popup_form().with(|form| form.selected)
+}
+
+pub(crate) fn set_popup_selected(index: usize) {
+    popup_form().update(|form| form.selected = index);
+}
+
+pub(crate) fn move_popup_selection(delta: isize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    popup_form().update(|form| {
+        let current = form.selected.min(len - 1) as isize;
+        form.selected = (current + delta).rem_euclid(len as isize) as usize;
+    });
+}
+
+pub(crate) fn popup_inherited() -> bool {
+    popup_form().with(|form| form.inherited)
+}
+
+pub(crate) fn toggle_popup_inherited() {
+    popup_form().update(|form| {
+        form.inherited = !form.inherited;
+        form.selected = 0;
+    });
 }
 
 // Build the sibling lists before filtering or sorting. A matching descendant
@@ -220,22 +375,7 @@ pub(crate) fn visible(items: &[StructureSymbol], options: &Options, query: &str)
             continue;
         }
         let item = &items[i];
-        let code_label = super::document_symbol_code_label(&item.symbol);
-        let label_text = code_label.as_ref().map(|l| l.text()).unwrap_or_default();
-        let label_filter = code_label
-            .as_ref()
-            .and_then(|l| l.filter_text())
-            .unwrap_or_default();
-        matches[i] = query.is_empty()
-            || [
-                item.symbol.name.as_str(),
-                item.symbol.kind.as_str(),
-                item.detail.as_str(),
-                label_text.as_str(),
-                label_filter.as_str(),
-            ]
-            .iter()
-            .any(|s| !s.is_empty() && s.to_lowercase().contains(&query));
+        matches[i] = matches_query(item, &query);
         keep[i] = (options.fields || !is_field(item)) && (matches[i] || !siblings.is_empty());
     }
     let mut pending = std::mem::take(&mut children[root]);
@@ -368,6 +508,38 @@ mod tests {
         opts.fields = false;
         assert!(order(&opts, "@state").is_empty());
         assert_eq!(order(&opts, ""), [5, 0, 4, 2]);
+    }
+
+    #[test]
+    fn inherited_members_option_follows_language_capability() {
+        use open_deveco_core::LanguageId;
+        assert!(language_supports_inherited(LanguageId::ArkTs));
+        assert!(language_supports_inherited(LanguageId::TypeScript));
+        assert!(language_supports_inherited(LanguageId::Cpp));
+        assert!(!language_supports_inherited(LanguageId::Json5));
+        assert!(!language_supports_inherited(LanguageId::PlainText));
+    }
+
+    #[test]
+    fn popup_rows_are_flat_filtered_and_preserve_source_order() {
+        let items = fixture();
+        let all = popup_visible(&items, "");
+        assert_eq!(
+            all.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert!(all.iter().all(|row| row.matches && row.expanded.is_none()));
+        let filtered = popup_visible(&items, " INNER ");
+        assert_eq!(
+            filtered.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [3]
+        );
+        assert!(
+            popup_visible(&items, "@state")
+                .iter()
+                .any(|row| row.item.symbol.name == "title")
+        );
+        assert!(popup_visible(&items, "missing").is_empty());
     }
 
     #[test]

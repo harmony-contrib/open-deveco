@@ -953,9 +953,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     "menu.last_edit",
                     store::navigation::last_edit,
                 ),
-                action("menu.file_structure", || {
-                    store::select_left_stripe_tab(LeftToolTab::Structure)
-                }),
+                registered_action("menu.file_structure"),
                 action_if(document, "source.implementation", || {
                     store::source::navigation::go(
                         store::source::navigation::Navigate::Implementation,
