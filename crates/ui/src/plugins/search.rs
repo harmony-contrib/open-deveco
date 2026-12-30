@@ -38,7 +38,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Scope {
+pub(super) enum Scope {
     All,
     Classes,
     Files,
@@ -956,7 +956,7 @@ fn result_label(
         .child(text(SharedString::from(after.to_owned())))
 }
 
-pub(super) fn palette(everywhere: bool) -> impl IntoElement {
+pub(super) fn palette(everywhere: bool, initial_scope: Scope) -> impl IntoElement {
     const PAGE: usize = 60;
     let row_height = if everywhere {
         ROW_HEIGHT
@@ -964,7 +964,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         ACTION_HEIGHT
     };
     let scope = signal(if everywhere {
-        Scope::All
+        initial_scope
     } else {
         Scope::Actions
     });
@@ -2580,6 +2580,130 @@ mod headless {
         ui.wait_for("Keymap")?;
         ui.press("Keymap")?;
         ui.wait_for("panel Keymap")
+    }
+
+    #[component]
+    fn DirectSearchHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::plugins::bind_shortcuts();
+        let origin = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::text_field()
+                    .test_id("origin.field")
+                    .auto_focus(true)
+                    .value(move || origin.get())
+                    .on_change(move |next: &str| origin.set(next.to_owned())),
+            )
+            .child(text(move || format!("origin={}", origin.get())))
+            .child(text(|| {
+                format!("selected {:?}", store::active_file_index())
+            }))
+            .child(
+                button()
+                    .test_id("open.class")
+                    .on_press(|| (crate::workbench::action("workbench.goto_class").run)())
+                    .child(text("Class")),
+            )
+            .child(
+                button()
+                    .test_id("open.file")
+                    .on_press(|| (crate::workbench::action("workbench.goto_file").run)())
+                    .child(text("File")),
+            )
+            .child(
+                button()
+                    .test_id("open.text")
+                    .on_press(|| (crate::workbench::action("workbench.goto_text").run)())
+                    .child(text("Text")),
+            )
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn direct_search_actions_open_scoped_tabs_focus_input_and_restore_focus() -> Result<(), String>
+    {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DirectSearchHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("origin=")?;
+        ui.wait_for("selected Some(0)")?;
+
+        // The DevEco macOS shortcut opens the query already scoped to Files.
+        ui.press_key("mod+shift+o")?;
+        ui.wait_for("id:workbench.query")?;
+        assert!(ui.screen().selected("id:workbench.files")?);
+        assert!(!ui.screen().selected("id:workbench.all")?);
+        ui.press_keys(&["z", "z", "z", "z"])?;
+        ui.wait_for("Nothing to show")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["x"])?;
+        ui.wait_for("origin=x")?;
+
+        // Re-opening clears the previous query and focuses the input again.
+        ui.press_key("mod+shift+o")?;
+        ui.wait_for("id:workbench.query")?;
+        assert!(ui.screen().selected("id:workbench.files")?);
+        ui.press_keys(&["i", "n", "c", "t", "r", "s"])?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.wait_for("inactive.rs")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["y"])?;
+        ui.wait_for("origin=xy")?;
+
+        ui.press("id:open.class")?;
+        ui.wait_for("id:workbench.query")?;
+        assert!(ui.screen().selected("id:workbench.classes")?);
+        assert!(!ui.screen().selected("id:workbench.all")?);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["z"])?;
+        ui.wait_for("origin=xyz")?;
+
+        ui.press("id:open.text")?;
+        ui.wait_for("id:workbench.query")?;
+        assert!(ui.screen().selected("id:workbench.text")?);
+        ui.wait_for("Type text to find")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["w"])?;
+        ui.wait_for("origin=xyzw")?;
+
+        ui.press("id:open.file")?;
+        ui.wait_for("id:workbench.query")?;
+        assert!(ui.screen().selected("id:workbench.files")?);
+        ui.press_keys(&["i", "n", "c", "t", "r", "s"])?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.wait_for("inactive.rs")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["q"])?;
+        ui.wait_for("origin=xyzwq")?;
+
+        // Running the action from Find Action keeps the same initial scope
+        // and returns focus to the editor field when cancelled.
+        ui.press_key("mod+shift+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "gocls")?;
+        ui.wait_for("Go to Class…")?;
+        ui.press("Go to Class…")?;
+        ui.wait_for_gone("Go to Class…", Duration::from_secs(2))?;
+        assert!(ui.screen().selected("id:workbench.classes")?);
+        assert!(!ui.screen().selected("id:workbench.all")?);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.press_keys(&["r"])?;
+        ui.wait_for("origin=xyzwqr")
     }
 
     #[component]

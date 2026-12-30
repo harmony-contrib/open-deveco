@@ -31,8 +31,29 @@ use super::{
 const PALETTE: &str = "commandPalette";
 
 pub(crate) fn open_everywhere() {
-    show(Some(Page::Everywhere));
-    store::set_workspace_symbol_query(String::new());
+    open_everywhere_scope(super::search::Scope::All);
+}
+
+pub(crate) fn open_search_files() {
+    open_everywhere_scope(super::search::Scope::Files);
+}
+
+pub(crate) fn open_search_classes() {
+    open_everywhere_scope(super::search::Scope::Classes);
+}
+
+pub(crate) fn open_search_text() {
+    open_everywhere_scope(super::search::Scope::Text);
+}
+
+fn open_everywhere_scope(scope: super::search::Scope) {
+    show(Some(Page::Everywhere { scope }));
+    if matches!(
+        scope,
+        super::search::Scope::All | super::search::Scope::Classes | super::search::Scope::Symbols
+    ) {
+        store::set_workspace_symbol_query(String::new());
+    }
 }
 
 pub(crate) fn open_palette() {

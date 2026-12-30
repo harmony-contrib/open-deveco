@@ -520,21 +520,55 @@ fn tool_panel(provider: &str, id: &str, content: &Value) -> AnyElement {
 fn title_key() -> &'static str {
     ui_state().with(|w| match &w.page {
         Some(Page::Palette) => "workbench.commands",
-        Some(Page::Everywhere) => "workbench.everywhere",
+        Some(Page::Everywhere { .. }) => "workbench.everywhere",
         Some(Page::Picker { .. }) | None => "plugins.commands",
         Some(Page::Panel { .. }) => "plugins.output",
     })
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SearchFocusOrigin(Option<crate::controls::viewport::InputFocus>);
+
+fn search_page_open() -> bool {
+    ui_state().with_untracked(|s| matches!(s.page, Some(Page::Palette | Page::Everywhere { .. })))
+}
+
 fn content() -> impl IntoElement {
     let page = computed(|| ui_state().with(|w| w.page.clone()));
-    let origin = crate::controls::viewport::InputFocus::current();
+    // Re-opening the search dialog with the same page must rebuild its scope,
+    // query and focus instead of keeping the previous session mounted.
+    let search_revision = computed(|| {
+        ui_state().with(|w| {
+            matches!(w.page, Some(Page::Palette | Page::Everywhere { .. })).then_some(w.revision)
+        })
+    });
+    let stored_origin = crate::projects::local::<SearchFocusOrigin>();
+    let origin = match stored_origin.with_untracked(|stored| stored.0) {
+        Some(origin) => origin,
+        None => {
+            let origin = crate::controls::viewport::InputFocus::capture();
+            stored_origin.set(SearchFocusOrigin(Some(origin)));
+            origin
+        }
+    };
+    // Keep the pre-dialog focus across Palette -> Everywhere transitions, then
+    // release it once the dialog has actually closed.
+    cleanup(move || {
+        crate::projects::after_render(move || {
+            if !search_page_open() {
+                stored_origin.set(SearchFocusOrigin(None));
+            }
+        });
+    });
     crate::modals::dismiss_on_escape(move || {
         if ui_state().with_untracked(|s| s.panel_close_confirm) {
             cancel_panel_close();
             return;
         }
-        let restore = matches!(page.get_untracked(), Some(Page::Palette));
+        let restore = matches!(
+            page.get_untracked(),
+            Some(Page::Palette | Page::Everywhere { .. })
+        );
         if matches!(page.get_untracked(), Some(Page::Panel { .. }))
             && ui_state().with_untracked(|s| s.panel_dirty)
         {
@@ -563,7 +597,7 @@ fn content() -> impl IntoElement {
         .child(when(
             move || !matches!(page.get(), Some(Page::Palette)),
             move || {
-                let icon = if matches!(page.get(), Some(Page::Everywhere)) {
+                let icon = if matches!(page.get(), Some(Page::Everywhere { .. })) {
                     Lucide::Search
                 } else {
                     Lucide::Puzzle
@@ -572,9 +606,14 @@ fn content() -> impl IntoElement {
             },
         ))
         .child(dynamic(move || {
+            let _ = search_revision.get();
             page.with(|page| match page {
-                Some(Page::Palette) => super::search::palette(false).into_element(),
-                Some(Page::Everywhere) => super::search::palette(true).into_element(),
+                Some(Page::Palette) => {
+                    super::search::palette(false, super::search::Scope::Actions).into_element()
+                }
+                Some(Page::Everywhere { scope }) => {
+                    super::search::palette(true, *scope).into_element()
+                }
                 Some(Page::Picker {
                     provider, title, ..
                 }) => picker(provider, title).into_element(),
@@ -631,7 +670,7 @@ fn content() -> impl IntoElement {
             },
         ))
         .child(when(
-            move || !matches!(page.get(), Some(Page::Everywhere | Page::Palette)),
+            move || !matches!(page.get(), Some(Page::Everywhere { .. } | Page::Palette)),
             || {
                 view()
                     .w_full()
