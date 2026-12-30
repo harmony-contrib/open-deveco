@@ -100,10 +100,15 @@ struct Row {
     shortcut: String,
     target: Target,
     enabled: bool,
+    status: Option<String>,
+    file: bool,
 }
 
 impl Row {
     fn status(&self) -> String {
+        if let Some(status) = &self.status {
+            return status.clone();
+        }
         match &self.target {
             Target::File(_) if self.detail.is_empty() => self.label.clone(),
             Target::File(_) => format!("{}/{}", self.detail, self.label),
@@ -156,17 +161,21 @@ impl Row {
         super::app_owner().run(|| self.split_in_project())
     }
 
-    fn split_in_project(&self) {
-        let Some(index) = self.split_index() else {
-            return;
-        };
-        let position = match self.target {
+    fn location_position(&self) -> Option<EditorPosition> {
+        match &self.target {
             Target::Location(_, line, column) => Some(EditorPosition::new(
                 line.saturating_sub(1),
                 column.saturating_sub(1),
             )),
             _ => None,
+        }
+    }
+
+    fn split_in_project(&self) {
+        let Some(index) = self.split_index() else {
+            return;
         };
+        let position = self.location_position();
         show(None);
         store::split_tab(index, store::SplitDirection::Right);
         crate::projects::after_render(move || {
@@ -299,8 +308,13 @@ impl FileSearchIndex {
 }
 
 impl FileSearchEntry {
-    fn row(&self) -> Row {
-        file_row(&self.path, self.full_path.clone())
+    fn row(&self, location: Option<(u32, u32)>) -> Row {
+        match location {
+            Some((line, column)) => {
+                file_location_row(&self.path, self.full_path.clone(), line, column)
+            }
+            None => file_row(&self.path, self.full_path.clone()),
+        }
     }
 }
 
@@ -312,12 +326,59 @@ fn file_row(path: &str, full_path: PathBuf) -> Row {
         shortcut: String::new(),
         target: Target::File(full_path),
         enabled: true,
+        status: None,
+        file: true,
     }
 }
 
-fn file_rank(query: &str, entry: &FileSearchEntry) -> Option<usize> {
-    score_lower(query, &entry.lower_name)
-        .or_else(|| score_lower(query, &entry.lower_path).map(|value| value + 40))
+fn file_location_row(path: &str, full_path: PathBuf, line: u32, column: u32) -> Row {
+    let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    let detail = dir.replace('\\', "/");
+    let status = Some(format!(
+        "{}{name}:{line}:{column}",
+        if detail.is_empty() {
+            String::new()
+        } else {
+            format!("{detail}/")
+        }
+    ));
+    Row {
+        label: name.to_owned(),
+        detail,
+        shortcut: String::new(),
+        target: Target::Location(full_path, line, column),
+        enabled: true,
+        status,
+        file: true,
+    }
+}
+
+fn file_rank_lower(term: &str, entry: &FileSearchEntry) -> Option<usize> {
+    score_lower(term, &entry.lower_name)
+        .or_else(|| score_lower(term, &entry.lower_path).map(|value| value + 40))
+}
+
+fn entry_best_match(
+    entry: &FileSearchEntry,
+    interpretations: &[(&str, Option<(u32, u32)>)],
+) -> Option<(usize, Option<(u32, u32)>)> {
+    let mut best: Option<(usize, Option<(u32, u32)>)> = None;
+    for &(term, location) in interpretations {
+        let Some(rank) = file_rank_lower(term, entry) else {
+            continue;
+        };
+        let better = match best {
+            None => true,
+            Some((best_rank, best_location)) => {
+                rank < best_rank
+                    || (rank == best_rank && best_location.is_none() && location.is_some())
+            }
+        };
+        if better {
+            best = Some((rank, location));
+        }
+    }
+    best
 }
 
 fn file_prefix_hits(paths: Vec<(String, PathBuf)>) -> Vec<(usize, Row)> {
@@ -337,26 +398,30 @@ fn search_files_bounded(index: &FileSearchIndex, query: &str, limit: usize) -> V
             .entries
             .iter()
             .take(capacity)
-            .map(|entry| (0, entry.row()))
+            .map(|entry| (0, entry.row(None)))
             .collect();
     }
+    let interpretations = file_query_interpretations(query);
     let mut best = BinaryHeap::with_capacity(capacity);
     for (position, entry) in index.entries.iter().enumerate() {
-        let Some(rank) = file_rank(query, entry) else {
+        let Some((rank, location)) = entry_best_match(entry, &interpretations) else {
             continue;
         };
         if best.len() < capacity {
-            best.push((rank, position));
-        } else if best.peek().is_some_and(|worst| (rank, position) < *worst) {
+            best.push((rank, position, location));
+        } else if best
+            .peek()
+            .is_some_and(|worst| (rank, position) < (worst.0, worst.1))
+        {
             best.pop();
-            best.push((rank, position));
+            best.push((rank, position, location));
         }
     }
     let mut selected = best.into_vec();
-    selected.sort_unstable();
+    selected.sort_unstable_by_key(|&(rank, position, _)| (rank, position));
     selected
         .into_iter()
-        .map(|(rank, position)| (rank, index.entries[position].row()))
+        .map(|(rank, position, location)| (rank, index.entries[position].row(location)))
         .collect()
 }
 
@@ -364,6 +429,15 @@ fn search_files_bounded(index: &FileSearchIndex, query: &str, limit: usize) -> V
 struct FileSearchMatches {
     term: String,
     hits: Vec<(usize, Row)>,
+}
+
+fn file_icon_for(path: &std::path::Path, fallback: &str) -> AnyElement {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| fallback.to_owned());
+    super::file_icon(move || SharedString::from(name.clone()), None, None).into_element()
 }
 
 fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, bool) {
@@ -377,6 +451,8 @@ fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, boo
             shortcut: String::new(),
             target: Target::Location(hit.full_path, hit.line, hit.column),
             enabled: true,
+            status: None,
+            file: false,
         })
         .collect();
     (rows, more)
@@ -444,6 +520,8 @@ fn plugin_search_rows(
                     command,
                 },
                 enabled: true,
+                status: None,
+                file: false,
             })
         })
         .collect()
@@ -564,6 +642,66 @@ fn finalize_hits(
     )
 }
 
+/// Positive one-based line or column number from a diagnostic suffix.
+fn positive_number(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok().filter(|value| *value > 0)
+}
+
+struct LocationSuffix<'a> {
+    base: &'a str,
+    line: u32,
+    column: u32,
+    has_column: bool,
+}
+
+/// Split a trailing `:line` or `:line:column` off a file query. Only positive
+/// numbers are locations, and a Windows drive colon is never a separator.
+fn location_suffix(query: &str) -> Option<LocationSuffix<'_>> {
+    let (before_last, last) = query.rsplit_once(':')?;
+    let last = positive_number(last)?;
+    if before_last.is_empty() {
+        return None;
+    }
+    if let Some((base, line)) = before_last.rsplit_once(':')
+        && !base.is_empty()
+        && let Some(line) = positive_number(line)
+    {
+        return Some(LocationSuffix {
+            base,
+            line,
+            column: last,
+            has_column: true,
+        });
+    }
+    Some(LocationSuffix {
+        base: before_last,
+        line: last,
+        column: 1,
+        has_column: false,
+    })
+}
+
+/// File queries can mean a literal name containing colons or a path followed
+/// by a diagnostic line and optional column. Try both and keep the best match.
+fn file_query_interpretations(query: &str) -> Vec<(&str, Option<(u32, u32)>)> {
+    let mut interpretations = vec![(query, None)];
+    let Some(suffix) = location_suffix(query) else {
+        return interpretations;
+    };
+    interpretations.push((suffix.base, Some((suffix.line, suffix.column))));
+    if suffix.has_column
+        && let Some((base, last)) = query.rsplit_once(':')
+        && let Some(line) = positive_number(last)
+    {
+        // `name:12:5` can also name a literal `name:12` file at line 5.
+        interpretations.push((base, Some((line, 1))));
+    }
+    interpretations
+}
+
 #[cfg(test)]
 fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
     let query = input.raw.trim().to_lowercase();
@@ -621,6 +759,8 @@ fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
                         symbol.range.start.column + 1,
                     ),
                     enabled: true,
+                    status: None,
+                    file: false,
                 },
             ));
         }
@@ -657,6 +797,8 @@ fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
                         .unwrap_or_default(),
                     target: Target::Plugin(plugin.command.id),
                     enabled: plugin.enabled,
+                    status: None,
+                    file: false,
                 },
             ));
         }
@@ -694,6 +836,8 @@ fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
                         shortcut: action_shortcut(action.id),
                         target: Target::Command(action_index),
                         enabled,
+                        status: None,
+                        file: false,
                     },
                 ));
                 continue;
@@ -709,6 +853,8 @@ fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
                     shortcut: String::new(),
                     target: Target::Settings(entry.target.clone()),
                     enabled: true,
+                    status: None,
+                    file: false,
                 },
             ));
         }
@@ -739,6 +885,8 @@ fn non_file_hits(input: &NonFileInput<'_>, query: &str) -> Vec<(usize, Row)> {
                 shortcut: action_shortcut(action.id),
                 target: Target::Command(index),
                 enabled,
+                status: None,
+                file: false,
             },
         ));
     }
@@ -1420,20 +1568,9 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                         }
                     };
                     let icon_elem: Option<AnyElement> = match &row.target {
-                        Target::File(path) => {
-                            let name = path
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .map(ToOwned::to_owned)
-                                .unwrap_or_else(|| row.label.clone());
-                            Some(
-                                super::file_icon(
-                                    move || SharedString::from(name.clone()),
-                                    None,
-                                    None,
-                                )
-                                .into_element(),
-                            )
+                        Target::File(path) => Some(file_icon_for(path, &row.label)),
+                        Target::Location(path, ..) if row.file => {
+                            Some(file_icon_for(path, &row.label))
                         }
                         Target::Location(..) => Some(
                             lucide_icon(Lucide::Search, 15., move || color(tint())).into_element(),
@@ -1782,6 +1919,8 @@ mod tests {
                     shortcut: String::new(),
                     target: Target::File(file.clone()),
                     enabled: true,
+                    status: None,
+                    file: true,
                 },
             ));
             if query.is_empty() && hits.len() > limit {
@@ -1865,6 +2004,179 @@ mod tests {
             assert_eq!(hits[0].1.label, "CartItem000000.ets");
             assert_eq!(hits[60].1.label, "CartItem000060.ets");
             assert!(search_files_bounded(&index, "zzzz", 60).is_empty());
+        }
+    }
+
+    #[test]
+    fn file_search_parses_line_and_column_suffixes_across_path_forms() {
+        let files = vec![
+            (
+                "entry/src/main/ets/pages/Index.ets".to_owned(),
+                "/project/entry/src/main/ets/pages/Index.ets".into(),
+            ),
+            (
+                "feature/src/Index.ets".to_owned(),
+                "/project/feature/src/Index.ets".into(),
+            ),
+            (
+                r"C:\project\entry\Index.ets".to_owned(),
+                r"C:\project\entry\Index.ets".into(),
+            ),
+            (
+                "docs/report:2024.txt".to_owned(),
+                "/project/docs/report:2024.txt".into(),
+            ),
+            ("src/widget:12".to_owned(), "/project/src/widget:12".into()),
+            ("src/widget".to_owned(), "/project/src/widget".into()),
+        ];
+        let shortcuts = HashMap::new();
+
+        let (rows, _) = results(Scope::Files, "Index.ets:11:5", &files, 60, true, &shortcuts);
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert!(
+                matches!(&row.target, Target::Location(_, 11, 5)),
+                "expected location target for {}/{}",
+                row.detail,
+                row.label
+            );
+            assert_eq!(row.label, "Index.ets");
+        }
+        let entry = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    &row.target,
+                    Target::Location(path, _, _)
+                        if path == &PathBuf::from("/project/entry/src/main/ets/pages/Index.ets")
+                )
+            })
+            .expect("relative Index.ets location");
+        assert_eq!(entry.detail, "entry/src/main/ets/pages");
+        assert_eq!(entry.status(), "entry/src/main/ets/pages/Index.ets:11:5");
+        let split = entry
+            .location_position()
+            .expect("split position for diagnosed file");
+        assert_eq!((split.line, split.column), (10, 4));
+        let feature = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    &row.target,
+                    Target::Location(path, _, _)
+                        if path == &PathBuf::from("/project/feature/src/Index.ets")
+                )
+            })
+            .expect("duplicate basename location");
+        assert_eq!(feature.status(), "feature/src/Index.ets:11:5");
+        let windows = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    &row.target,
+                    Target::Location(path, _, _)
+                        if path == &PathBuf::from(r"C:\project\entry\Index.ets")
+                )
+            })
+            .expect("Windows drive path location");
+        assert_eq!(windows.detail, "C:/project/entry");
+        assert_eq!(windows.status(), "C:/project/entry/Index.ets:11:5");
+
+        let (rows, _) = results(Scope::Files, "Index.ets:11", &files, 60, true, &shortcuts);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| matches!(&row.target, Target::Location(_, 11, 1)))
+        );
+
+        let (rows, _) = results(
+            Scope::Files,
+            "feature/src/Index.ets:4:7",
+            &files,
+            60,
+            true,
+            &shortcuts,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].target,
+            Target::Location(path, 4, 7)
+                if path == &PathBuf::from("/project/feature/src/Index.ets")
+        ));
+        assert_eq!(rows[0].status(), "feature/src/Index.ets:4:7");
+
+        let (rows, _) = results(
+            Scope::Files,
+            r"C:\project\entry\Index.ets:11:5",
+            &files,
+            60,
+            true,
+            &shortcuts,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].target,
+            Target::Location(path, 11, 5)
+                if path == &PathBuf::from(r"C:\project\entry\Index.ets")
+        ));
+
+        // Plain queries keep the file target and existing path status.
+        let (rows, _) = results(
+            Scope::Files,
+            "feature/src/Index.ets",
+            &files,
+            60,
+            true,
+            &shortcuts,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].target,
+            Target::File(path) if path == &PathBuf::from("/project/feature/src/Index.ets")
+        ));
+        assert_eq!(rows[0].status(), "feature/src/Index.ets");
+        assert!(rows[0].location_position().is_none());
+
+        // Literal names with colons still match when they are not suffixes.
+        let (rows, _) = results(
+            Scope::Files,
+            "docs/report:2024.txt",
+            &files,
+            60,
+            true,
+            &shortcuts,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].target,
+            Target::File(path) if path == &PathBuf::from("/project/docs/report:2024.txt")
+        ));
+
+        // An unambiguous numeric colon name matches literally, while the same
+        // suffix also locates a sibling file without the colon suffix.
+        let (rows, _) = results(Scope::Files, "widget:12", &files, 60, true, &shortcuts);
+        assert!(rows.iter().any(|row| matches!(
+            &row.target,
+            Target::File(path) if path == &PathBuf::from("/project/src/widget:12")
+        )));
+        assert!(rows.iter().any(|row| matches!(
+            &row.target,
+            Target::Location(path, 12, 1) if path == &PathBuf::from("/project/src/widget")
+        )));
+
+        for query in [
+            "Index.ets:0",
+            "Index.ets:11:0",
+            "Index.ets:-1",
+            "Index.ets:11:abc",
+            ":11:5",
+        ] {
+            let (rows, _) = results(Scope::Files, query, &files, 60, true, &shortcuts);
+            assert!(
+                rows.iter()
+                    .all(|row| !matches!(row.target, Target::Location(..))),
+                "unexpected location for {query:?}"
+            );
         }
     }
 
@@ -2137,6 +2449,7 @@ mod headless {
             }))
             .child(text(|| format!("panel {:?}", store::settings_page())))
             .child(text(|| format!("split {:?}", store::split_file_index())))
+            .child(text(|| format!("cursor {:?}", store::editor_cursor_pos())))
             .child(crate::plugins::plugin_window())
     }
 
@@ -2213,6 +2526,40 @@ mod headless {
         assert!(ui.screen().selected("id:workbench.actions")?);
         ui.press_key("enter")?;
         ui.wait_for("panel Keymap")
+    }
+
+    #[test]
+    fn file_search_suffix_uses_coordinates_for_enter_and_click() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Navigation>());
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.files")?;
+        ui.type_text("id:workbench.query", "inactive.rs:3:2")?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.press_key("enter")?;
+        ui.wait_for("selected Some(1)")?;
+        ui.wait_for("cursor (3, 2)")?;
+
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "active.ets:2:4")?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.press("id:workbench.result-0")?;
+        ui.wait_for("selected Some(0)")?;
+        ui.wait_for("cursor (2, 4)")?;
+
+        // A plain query still opens the file without moving the caret.
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "active.ets")?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.press_key("enter")?;
+        ui.wait_for("selected Some(0)")?;
+        ui.wait_for("cursor (2, 4)")
     }
 
     #[test]
