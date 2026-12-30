@@ -1,6 +1,8 @@
 mod profiles;
 use super::*;
-use crate::controls::{config_menu, config_menu_with_test_id, menu_action, option_checkbox};
+use crate::controls::{
+    config_menu, config_menu_labelled, config_menu_with_test_id, menu_action, option_checkbox,
+};
 use crate::store::quality_settings as quality;
 use open_deveco_core::{IdePreferences, PullStrategy};
 
@@ -1424,6 +1426,27 @@ fn inspections() -> View {
                 .value(move || filter.get())
                 .on_change(move |v: &str| filter.set(v.to_owned())),
         )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .pl_1()
+                .child(view().flex_1())
+                .child(
+                    text(tr("interaction.severity"))
+                        .w(px(140.))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(tr("settings.inspection_highlighting"))
+                        .w(px(155.))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
         .child(dynamic(move || {
             let needle = filter.get().trim().to_lowercase();
             let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
@@ -1472,12 +1495,25 @@ fn inspections() -> View {
         .child(profiles::policy(rules))
 }
 
+fn highlight_label(style: open_deveco_core::EditorHighlightStyle) -> SharedString {
+    use open_deveco_core::EditorHighlightStyle::*;
+    tr(match style {
+        Default => "settings.inspection_highlight_default",
+        Error => "interaction.error",
+        Warning => "interaction.warning",
+        Information => "interaction.info",
+        Hint => "settings.inspection_hint",
+        None => "settings.inspection_highlight_none",
+    })()
+}
+
 fn inspection_rule(
     rules: Signal<quality::Draft<Vec<open_deveco_core::LintRuleInfo>>>,
     index: usize,
     code: &str,
 ) -> View {
     use open_deveco_core::DiagnosticSeverity::*;
+    use open_deveco_core::EditorHighlightStyle;
     let levels = [
         (Error, "interaction.error"),
         (Warning, "interaction.warning"),
@@ -1485,7 +1521,11 @@ fn inspection_rule(
         (Hint, "settings.inspection_hint"),
     ];
     let current = move || rules.with(|d| d.value.get(index).map(|r| r.severity));
-    let code: SharedString = code.to_owned().into();
+    let rule_code: SharedString = code.to_owned().into();
+    let checkbox_code = rule_code.clone();
+    let severity_code = rule_code.clone();
+    let highlight_code = rule_code.clone();
+    let highlight = computed(move || quality::highlight_style(&highlight_code));
     view()
         .w_full()
         .flex_row()
@@ -1494,11 +1534,13 @@ fn inspection_rule(
         .pl_1()
         .border_l(px(2.))
         .border_color(move || {
-            if rules.with(|d| {
-                d.value.get(index).is_some_and(|r| {
-                    r.enabled != r.default_enabled || r.severity != r.default_severity
+            if highlight.get() != EditorHighlightStyle::Default
+                || rules.with(|d| {
+                    d.value.get(index).is_some_and(|r| {
+                        r.enabled != r.default_enabled || r.severity != r.default_severity
+                    })
                 })
-            }) {
+            {
                 theme().primary
             } else {
                 AdaptiveColor::TRANSPARENT
@@ -1509,7 +1551,7 @@ fn inspection_rule(
                 .flex_1()
                 .min_w(px(0.))
                 .child(crate::controls::labeled_checkbox(
-                    move || code.clone(),
+                    move || checkbox_code.clone(),
                     move || rules.with(|d| d.value.get(index).is_some_and(|r| r.enabled)),
                     move |checked| {
                         rules.update(|d| {
@@ -1534,6 +1576,7 @@ fn inspection_rule(
             levels
                 .into_iter()
                 .map(move |(level, key)| {
+                    let code = severity_code.clone();
                     crate::controls::icon_menu_radio_action(
                         move || current() == Some(level),
                         tr(key),
@@ -1543,8 +1586,29 @@ fn inspection_rule(
                                     rule.severity = level;
                                     rule.enabled = true;
                                 }
-                            })
+                            });
+                            // Changing severity returns editor rendering to
+                            // follow the rule's new diagnostic level.
+                            quality::set_highlight_style(&code, EditorHighlightStyle::Default);
                         },
+                    )
+                    .into_element()
+                })
+                .collect(),
+        ))
+        .child(config_menu_labelled(
+            Lucide::Highlighter,
+            move || highlight_label(highlight.get()),
+            || tr("settings.inspection_highlighting")(),
+            || px(170.),
+            EditorHighlightStyle::ALL
+                .into_iter()
+                .map(move |style| {
+                    let code = rule_code.clone();
+                    crate::controls::icon_menu_radio_action(
+                        move || highlight.get() == style,
+                        highlight_label(style),
+                        move || quality::set_highlight_style(&code, style),
                     )
                     .into_element()
                 })
@@ -1821,6 +1885,41 @@ mod tests {
         ui.press("View editor")?;
         ui.press("View inspections")?;
         ui.wait_for("Hint")
+    }
+
+    #[test]
+    fn inspection_highlighting_is_independent_from_severity_and_resets() -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("Highlighting in editor")?;
+        // The default style follows severity; choosing Hint changes only the
+        // editor rendering, leaving the Warning severity control untouched.
+        ui.press("Default")?;
+        ui.press("Hint")?;
+        ui.wait_for("Hint")?;
+        ui.wait_for("Warning")?;
+        // Selecting a new severity restores the default highlight style.
+        ui.press("Warning")?;
+        ui.press("Error")?;
+        ui.wait_for("Default")?;
+        // Explicitly resetting the highlight style follows severity again.
+        ui.press("Default")?;
+        ui.press("Information")?;
+        ui.wait_for("Information")?;
+        ui.press("label:Highlighting in editor")?;
+        ui.press("Default")?;
+        ui.wait_for("Default")?;
+        // Cancelling discards unsaved highlight changes.
+        ui.press("label:Highlighting in editor")?;
+        ui.press("Hint")?;
+        ui.wait_for("Unsaved")?;
+        ui.press("Discard edits")?;
+        ui.wait_for("Saved")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Warning")?;
+        ui.wait_for("Default")
     }
 
     #[test]

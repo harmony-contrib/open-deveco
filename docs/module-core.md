@@ -88,6 +88,7 @@
 - `IdePreferences::pinned_stripe_tools`（`Option<BTreeSet<String>>`，`#[serde(default)]`）记录用户自定义固定的工具条入口键；为 `None` 时沿用左侧和底部工具栏的精简默认固定布局。
 - `IdePreferences::application_agent` 保存独立的 `ApplicationAgentPreferences`，其中 `agreement_accepted` 只记录用户是否明确接受 Application Agent 首次使用合作协议；它与 AI 助手服务配置分离，拒绝、取消或未接受都不会修改助手设置。
 - `IdePreferences::programming_agent` 保存独立的 `ProgrammingAgentPreferences`：`agreement_accepted` 记录左侧编程智能体的首次使用协议接受状态，`data_analysis_enabled` 是独立且默认关闭的数据分析选择；二者都不修改 AI 助手配置或 Application Agent 协议状态。
+- `IdePreferences::inspection_highlighting`（`BTreeMap<String, EditorHighlightStyle>`，`#[serde(default)]`）按规则编码保存编辑器高亮样式，缺省与 `EditorHighlightStyle::Default` 均跟随诊断严重级别；`EditorHighlightStyle::effective_severity` 只用于编辑器渲染，无高亮返回 `None`，不修改 `Diagnostic`、导出结果或构建策略。
 - `IdePreferences::power_save_mode`（`#[serde(default)]`）是 IDE 全局的省电模式开关，默认关闭；开启后界面延后自动文档分析、编辑器装饰、工作区索引、测试发现和 Git 状态刷新，并在退出时只刷新最新文档。显式构建、查找、检查、保存与文件冲突检测不受影响，且与模拟器电源设置相互独立。
 - `IdePreferences::inspection_profiles` 按工程根目录保存检查方案（`InspectionProfiles`）。每个方案（`Project`、`Default` 与命名方案）除规则覆写快照外，还通过 `project_disable_new`、`default_disable_new` 与 `named_disable_new` 保存「默认禁用新增检查」策略，默认关闭且使用 `serde(default)` 兼容旧版已保存方案。策略开启时方案快照记录已有规则，后续新出现的规则默认禁用并可单独启用；切换方案、应用与取消保持各方案范围。便携设置导出与导入仍不包含工程级检查方案和该策略。
 - `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。

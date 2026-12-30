@@ -12,7 +12,7 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::{Diagnostic, DiagnosticSeverity};
+use open_deveco_core::{Diagnostic, DiagnosticSeverity, EditorHighlightStyle};
 
 /// How much analysis the editor shows for one file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +86,38 @@ pub(crate) fn filter_diagnostics(
             .collect(),
         HighlightLevel::None => Vec::new(),
     }
+}
+
+/// Apply editor-only highlight overrides without touching the diagnostic's
+/// semantic severity. Used by editor rendering and ruler marks; problem
+/// counts, exports, navigation and builds keep reading the original list.
+pub(crate) fn apply_highlight_overrides(
+    diagnostics: &[Diagnostic],
+    overrides: &BTreeMap<String, EditorHighlightStyle>,
+) -> Vec<Diagnostic> {
+    diagnostics
+        .iter()
+        .filter_map(|diagnostic| {
+            let style = diagnostic
+                .code
+                .as_deref()
+                .and_then(|code| overrides.get(code).copied())
+                .unwrap_or_default();
+            style
+                .effective_severity(diagnostic.severity)
+                .map(|severity| Diagnostic {
+                    severity,
+                    ..diagnostic.clone()
+                })
+        })
+        .collect()
+}
+
+/// Editor visuals for the current file with saved per-rule overrides applied.
+pub(crate) fn visual_diagnostics(diagnostics: &[Diagnostic]) -> Vec<Diagnostic> {
+    store::editor_pref(|prefs| {
+        apply_highlight_overrides(diagnostics, &prefs.inspection_highlighting)
+    })
 }
 
 pub(crate) fn filter_current(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
@@ -546,6 +578,71 @@ mod tests {
         d.code = None;
         assert!(!is_syntax_diagnostic(&d));
     }
+}
+
+#[test]
+fn highlight_overrides_change_only_editor_rendering() {
+    use open_deveco_core::EditorHighlightStyle;
+    let raw = vec![
+        Diagnostic {
+            file: "active.ets".into(),
+            line: 1,
+            column: 1,
+            severity: DiagnosticSeverity::Warning,
+            code: Some("arkts-no-var".into()),
+            message: "Use let".into(),
+            range: None,
+        },
+        Diagnostic {
+            file: "active.ets".into(),
+            line: 2,
+            column: 1,
+            severity: DiagnosticSeverity::Error,
+            code: Some("arkts-no-any-unknown".into()),
+            message: "No any".into(),
+            range: None,
+        },
+        Diagnostic {
+            file: "active.ets".into(),
+            line: 3,
+            column: 1,
+            severity: DiagnosticSeverity::Information,
+            code: Some("spell:teh".into()),
+            message: "Typo".into(),
+            range: None,
+        },
+    ];
+    let before_export = serde_json::to_string(&raw).unwrap();
+    let before_summary = Summary::from_diagnostics(&raw);
+    assert_eq!(before_summary.warnings, 1);
+    assert_eq!(before_summary.errors, 1);
+    assert_eq!(before_summary.typos, 1);
+
+    let overrides = BTreeMap::from([
+        ("arkts-no-var".to_owned(), EditorHighlightStyle::Hint),
+        (
+            "arkts-no-any-unknown".to_owned(),
+            EditorHighlightStyle::None,
+        ),
+    ]);
+    let visual = apply_highlight_overrides(&raw, &overrides);
+    assert_eq!(visual.len(), 2);
+    assert_eq!(visual[0].severity, DiagnosticSeverity::Hint);
+    assert_eq!(visual[0].code.as_deref(), Some("arkts-no-var"));
+    assert_eq!(visual[1].severity, DiagnosticSeverity::Information);
+
+    // Semantic severity, exported diagnostics and problem counts stay
+    // identical after visual overrides are active.
+    assert_eq!(raw[0].severity, DiagnosticSeverity::Warning);
+    assert_eq!(serde_json::to_string(&raw).unwrap(), before_export);
+    assert_eq!(Summary::from_diagnostics(&raw), before_summary);
+
+    // Reset restores the severity-derived rendering.
+    let reset = BTreeMap::from([("arkts-no-var".to_owned(), EditorHighlightStyle::Default)]);
+    assert_eq!(
+        apply_highlight_overrides(&raw[..1], &reset)[0].severity,
+        DiagnosticSeverity::Warning
+    );
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 use super::{AppScreen, SettingsPage};
 use crate::{projects::local, services::app_services};
 use nsh_core::prelude::*;
-use open_deveco_core::{CopyrightSettings, CoreResult, LintRuleInfo};
+use open_deveco_core::{CopyrightSettings, CoreResult, EditorHighlightStyle, LintRuleInfo};
 use std::path::PathBuf;
 pub(crate) mod profiles;
 pub(crate) use profiles::{merge_profiles, persist_preferences};
@@ -117,6 +117,26 @@ pub(crate) fn stage_inspections() {
     }
 }
 
+/// Draft editor-only rendering style for one rule. Default follows severity.
+pub(crate) fn highlight_style(code: &str) -> EditorHighlightStyle {
+    super::draft_pref(|prefs| prefs.editor_highlight(code))
+}
+
+pub(crate) fn set_highlight_style(code: &str, style: EditorHighlightStyle) {
+    super::edit_pref(|prefs| {
+        if style == EditorHighlightStyle::Default {
+            prefs.inspection_highlighting.remove(code);
+        } else {
+            prefs.inspection_highlighting.insert(code.to_owned(), style);
+        }
+    });
+}
+
+pub(crate) fn highlighting_changed() -> bool {
+    super::state()
+        .with(|s| s.pref_draft.inspection_highlighting != s.preferences.inspection_highlighting)
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct Environment {
     pub key: String,
@@ -173,13 +193,20 @@ pub(crate) fn cancel() {
     local::<Draft<Editor>>().set(Draft::default());
     local::<Draft<Vec<LintRuleInfo>>>().set(Draft::default());
     environment().set(Environment::default());
+    if highlighting_changed() {
+        super::state().update(|s| {
+            s.pref_draft.inspection_highlighting = s.preferences.inspection_highlighting.clone();
+        });
+    }
 }
 
 pub(crate) fn changed(page: SettingsPage) -> bool {
     match page {
         SettingsPage::Editor => local::<Draft<Editor>>().with(Draft::changed),
         SettingsPage::Inspections => {
-            local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed) || profiles::changed()
+            local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed)
+                || profiles::changed()
+                || highlighting_changed()
         }
         SettingsPage::Terminal => environment().with(Environment::changed),
         _ => false,
@@ -330,6 +357,86 @@ mod tests {
         assert!(!changed(SettingsPage::Editor));
         assert!(!changed(SettingsPage::Inspections));
         text("Draft retained until cancel")
+    }
+
+    #[component]
+    fn HighlightPreferenceFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::select_settings_page(SettingsPage::Inspections);
+        let done = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Exercise highlight preference",
+                move || {
+                    // Reset any saved value from an earlier test/baseline.
+                    set_highlight_style("arkts-no-var", EditorHighlightStyle::Default);
+                    crate::store::close_settings_modal();
+                    crate::store::select_settings_page(SettingsPage::Inspections);
+                    assert_eq!(
+                        highlight_style("arkts-no-var"),
+                        EditorHighlightStyle::Default
+                    );
+                    assert!(!highlighting_changed());
+
+                    set_highlight_style("arkts-no-var", EditorHighlightStyle::Hint);
+                    assert_eq!(highlight_style("arkts-no-var"), EditorHighlightStyle::Hint);
+                    assert!(highlighting_changed());
+                    assert!(changed(SettingsPage::Inspections));
+                    assert!(crate::store::settings_page_modified(
+                        SettingsPage::Inspections
+                    ));
+
+                    // Apply writes IDE preferences only; code-linter rules
+                    // and their severities are not persisted by this change.
+                    crate::store::apply_toolchain_draft();
+                    assert_eq!(
+                        crate::store::preferences()
+                            .inspection_highlighting
+                            .get("arkts-no-var"),
+                        Some(&EditorHighlightStyle::Hint)
+                    );
+                    assert!(!highlighting_changed());
+                    assert!(!crate::store::settings_page_modified(
+                        SettingsPage::Inspections
+                    ));
+
+                    // Reopening reads the saved override; resetting follows
+                    // severity again and Cancel discards the draft change.
+                    crate::store::close_settings_modal();
+                    crate::store::select_settings_page(SettingsPage::Inspections);
+                    assert_eq!(highlight_style("arkts-no-var"), EditorHighlightStyle::Hint);
+                    set_highlight_style("arkts-no-var", EditorHighlightStyle::Default);
+                    assert!(highlighting_changed());
+                    crate::store::close_settings_modal();
+                    assert_eq!(
+                        crate::store::preferences().editor_highlight("arkts-no-var"),
+                        EditorHighlightStyle::Hint
+                    );
+                    crate::store::select_settings_page(SettingsPage::Inspections);
+                    assert_eq!(highlight_style("arkts-no-var"), EditorHighlightStyle::Hint);
+                    done.set(true);
+                },
+            ))
+            .child(when(
+                move || done.get(),
+                || text("Highlight preference verified"),
+            ))
+    }
+
+    #[test]
+    fn highlight_preferences_apply_and_cancel_without_touching_lint_rules() -> Result<(), String> {
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<HighlightPreferenceFixture>(),
+        ))
+        .expect("highlight preferences");
+        ui.wait_for("Exercise highlight preference")?;
+        ui.press("Exercise highlight preference")?;
+        ui.wait_for("Highlight preference verified")
     }
 
     #[test]
