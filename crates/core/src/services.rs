@@ -2345,6 +2345,14 @@ pub trait RemoteSigner: Send + Sync {
     fn certificates(&self, alias: &str) -> CoreResult<Vec<Vec<u8>>>;
     fn sign(&self, alias: &str, attributes_der: &[u8], algorithm: &str) -> CoreResult<Vec<u8>>;
     fn distribute(&self, team: &str, app: &Path) -> CoreResult<()>;
+    /// Optional team directory for team selector dropdowns.
+    fn list_teams(&self) -> CoreResult<Vec<crate::SigningTeam>> {
+        Ok(Vec::new())
+    }
+    /// Optional lookup of registered AGC apps matching the supplied bundle names.
+    fn list_apps(&self, _team: &str, _bundles: &[String]) -> CoreResult<Vec<crate::SigningApp>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Project signing configuration and the key / certificate wizard.

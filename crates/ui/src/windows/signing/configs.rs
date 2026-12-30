@@ -518,6 +518,204 @@ fn manual() -> View {
         }))
 }
 
+fn load_remote_teams() {
+    if !available() {
+        return;
+    }
+    let Some(id) = state().with(|s| (s.automatic && !s.teams_loaded).then_some(s.id)) else {
+        return;
+    };
+    state().update(|s| s.teams_loaded = true);
+    let service = app_services().build;
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                service
+                    .signing_provider()
+                    .and_then(|p| p.remote())
+                    .map(|r| r.list_teams())
+                    .transpose()
+                    .map(|opt| opt.unwrap_or_default())
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v);
+            match result {
+                Ok(teams) => {
+                    if state().with_untracked(|s| s.id == id) {
+                        let first_id = teams.first().map(|t| t.id.clone());
+                        state().update(|s| {
+                            if let Some(first) = first_id
+                                && s.field("signing.team").trim().is_empty()
+                            {
+                                s.fields.insert("signing.team", first);
+                            }
+                            s.teams = teams;
+                        });
+                    }
+                }
+                Err(err) => log::debug!("AGC team directory unavailable: {err}"),
+            }
+        });
+    });
+}
+
+fn load_remote_apps() {
+    if !available() {
+        return;
+    }
+    let Some((id, team, bundles)) = state().with(|s| {
+        if !s.automatic || !s.link_app {
+            return None;
+        }
+        let team = s.field("signing.team");
+        let team = team.trim().to_owned();
+        if team.is_empty() || s.apps_team == team {
+            return None;
+        }
+        let bundles = s
+            .draft
+            .products
+            .iter()
+            .map(|p| p.bundle.trim().to_owned())
+            .filter(|b| !b.is_empty())
+            .collect::<Vec<_>>();
+        Some((s.id, team, bundles))
+    }) else {
+        return;
+    };
+    let req_team = team.clone();
+    state().update(|s| s.apps_team = req_team.clone());
+    let service = app_services().build;
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                service
+                    .signing_provider()
+                    .and_then(|p| p.remote())
+                    .map(|r| r.list_apps(&team, &bundles))
+                    .transpose()
+                    .map(|opt| opt.unwrap_or_default())
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v);
+            match result {
+                Ok(apps) => {
+                    if state().with_untracked(|s| s.id == id && s.apps_team == req_team) {
+                        state().update(|s| s.registered_apps = apps);
+                    }
+                }
+                Err(err) => log::debug!("AGC app lookup unavailable: {err}"),
+            }
+        });
+    });
+}
+
+fn help_badge(hint_key: &'static str) -> View {
+    view()
+        .w(px(16.))
+        .h(px(16.))
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border)
+        .items_center()
+        .justify_center()
+        .label(tr(hint_key))
+        .on_press(move || {
+            let message = nsh_core::t!(hint_key);
+            state().update(|s| {
+                s.message = message;
+                s.failed = false;
+            });
+        })
+        .child(
+            text("?")
+                .text_size(px(10.5))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+fn readonly_material_row(key: &'static str, value: impl Fn() -> String + 'static) -> View {
+    form_row(
+        key,
+        137.,
+        field_frame().opacity(0.65).child(
+            text(move || SharedString::from(value()))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        ),
+    )
+}
+
+fn readonly_materials() -> View {
+    let masked = |get: fn(&SigningConfig) -> Option<String>| {
+        move || {
+            state().with(|s| {
+                s.draft
+                    .configs
+                    .get(s.config)
+                    .and_then(get)
+                    .filter(|v| !v.is_empty())
+                    .map(|_| "••••••••••".to_owned())
+                    .unwrap_or_default()
+            })
+        }
+    };
+    let text_val = |get: fn(&SigningConfig) -> Option<String>| {
+        move || {
+            state().with(|s| {
+                s.draft
+                    .configs
+                    .get(s.config)
+                    .and_then(get)
+                    .unwrap_or_default()
+            })
+        }
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .pt_1()
+        .child(
+            row()
+                .child(label("signing.sign"))
+                .child(view().h(px(1.)).flex_1().bg(|| theme().border)),
+        )
+        .child(readonly_material_row(
+            "signing.store",
+            text_val(|c| c.store_file.as_ref().map(|p| p.display().to_string())),
+        ))
+        .child(readonly_material_row(
+            "signing.password",
+            masked(|c| c.store_password.clone()),
+        ))
+        .child(readonly_material_row(
+            "signing.alias",
+            text_val(|c| c.key_alias.clone()),
+        ))
+        .child(readonly_material_row(
+            "signing.key_password",
+            masked(|c| c.key_password.clone()),
+        ))
+        .child(readonly_material_row(
+            "signing.alg",
+            text_val(|c| c.sign_alg.clone()),
+        ))
+        .child(readonly_material_row(
+            "signing.profile",
+            text_val(|c| c.profile.as_ref().map(|p| p.display().to_string())),
+        ))
+        .child(readonly_material_row(
+            "signing.cert",
+            text_val(|c| c.certpath.as_ref().map(|p| p.display().to_string())),
+        ))
+}
+
 fn agc() -> View {
     view()
         .flex_col()
@@ -525,15 +723,98 @@ fn agc() -> View {
         .child(form_row(
             "signing.team",
             137.,
-            input("signing.team", "", false),
+            when(
+                || state().with(|s| !s.teams.is_empty()),
+                || {
+                    values(
+                        "signing.team",
+                        || state().with(|s| s.teams.iter().map(|t| t.name.clone()).collect()),
+                        || {
+                            state().with(|s| {
+                                let current = s.field("signing.team");
+                                s.teams
+                                    .iter()
+                                    .find(|t| t.id == current || t.name == current)
+                                    .map(|t| t.name.clone())
+                                    .unwrap_or(current)
+                            })
+                        },
+                        |selected_name| {
+                            state().update(|s| {
+                                let id = s
+                                    .teams
+                                    .iter()
+                                    .find(|t| t.name == selected_name)
+                                    .map(|t| t.id.clone())
+                                    .unwrap_or(selected_name);
+                                s.fields.insert("signing.team", id);
+                                s.apps_team.clear();
+                                s.registered_apps.clear();
+                            });
+                        },
+                    )
+                },
+            )
+            .otherwise(|| input("signing.team", "", false)),
         ))
         .child(form_row(
             "signing.bundle",
             137.,
-            text(|| state().with(|s| SharedString::from(s.bundle())))
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
+            view()
+                .flex_col()
+                .gap_1()
+                .child(
+                    when(
+                        || state().with(|s| s.link_app && !s.registered_apps.is_empty()),
+                        || {
+                            values(
+                                "signing.bundle",
+                                || {
+                                    state().with(|s| {
+                                        s.registered_apps.iter().map(|a| a.bundle.clone()).collect()
+                                    })
+                                },
+                                || state().with(Session::bundle),
+                                |bundle| {
+                                    state().update(|s| {
+                                        let product = product_for_bundle(&s.draft, &bundle);
+                                        if !product.is_empty() {
+                                            s.select(product);
+                                        }
+                                    });
+                                },
+                            )
+                        },
+                    )
+                    .otherwise(|| {
+                        text(|| state().with(|s| SharedString::from(s.bundle())))
+                            .text_size(px(13.))
+                            .text_color(|| theme().foreground)
+                    }),
+                )
+                .child(when(
+                    || {
+                        state().with(|s| {
+                            s.link_app
+                                && !s.apps_team.is_empty()
+                                && !s.registered_apps.is_empty()
+                                && !s.registered_apps.iter().any(|a| a.bundle == s.bundle())
+                        })
+                    },
+                    || {
+                        text(tr("signing.unregistered_hint"))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().destructive)
+                    },
+                )),
         ))
+        .child(
+            row()
+                .gap_2()
+                .items_center()
+                .child(label("signing.managed"))
+                .child(help_badge("signing.managed_hint")),
+        )
         .child(when(
             || {
                 state().with(|s| {
@@ -545,7 +826,14 @@ fn agc() -> View {
             },
             || label("signing.auto_debug_source"),
         ))
-        .child(label("signing.managed"))
+        .child(when(
+            || state().with(|s| !s.link_app),
+            || {
+                text(tr("signing.link_app_required"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
         .child(when(available, || {
             view()
                 .flex_col()
@@ -597,14 +885,21 @@ fn agc() -> View {
                 !available()
                     || store::selected_device_id().is_none()
                     || state().with(|s| {
-                        s.field("signing.team").trim().is_empty() || s.bundle().trim().is_empty()
+                        !s.link_app
+                            || s.field("signing.team").trim().is_empty()
+                            || s.bundle().trim().is_empty()
                     })
             })
             .style_when(
-                || !available() || store::selected_device_id().is_none(),
+                || {
+                    !available()
+                        || store::selected_device_id().is_none()
+                        || state().with(|s| !s.link_app)
+                },
                 |s| s.opacity(0.45),
             ),
         )
+        .child(readonly_materials())
 }
 
 fn certificate_key(path: &std::path::Path) -> String {
@@ -763,10 +1058,32 @@ fn editor() -> View {
         .child(
             row()
                 .gap_4()
+                .items_center()
                 .child(check(
                     "signing.auto",
                     || state().with(|s| s.automatic),
-                    || state().update(|s| s.automatic = !s.automatic),
+                    || {
+                        state().update(|s| {
+                            s.automatic = !s.automatic;
+                            if s.automatic {
+                                s.link_app = true;
+                            }
+                        });
+                    },
+                ))
+                .child(when(
+                    || state().with(|s| s.automatic),
+                    || {
+                        row()
+                            .gap_1p5()
+                            .items_center()
+                            .child(check(
+                                "signing.link_app",
+                                || state().with(|s| s.link_app),
+                                || state().update(|s| s.link_app = !s.link_app),
+                            ))
+                            .child(help_badge("signing.link_app_hint"))
+                    },
                 ))
                 .child(check(
                     "signing.on_build",
@@ -824,6 +1141,8 @@ fn editor() -> View {
 
 pub(super) fn pane() -> View {
     effect(load_selected_certificate);
+    effect(load_remote_teams);
+    effect(load_remote_apps);
     view()
         .flex_1()
         .min_h(px(0.))

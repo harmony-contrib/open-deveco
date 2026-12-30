@@ -126,6 +126,23 @@ impl RemoteSigner for AgcCli {
         crate::paccheck::archive(app, None)?;
         distribute(&self.path, team, app, &self.cancel)
     }
+    fn list_teams(&self) -> CoreResult<Vec<open_deveco_core::SigningTeam>> {
+        let result = run_signing_adapter(&self.path, "list-teams", json!({}), &self.cancel)?;
+        serde_json::from_value(result["teams"].clone()).map_err(|_| bad_reply())
+    }
+    fn list_apps(
+        &self,
+        team: &str,
+        bundles: &[String],
+    ) -> CoreResult<Vec<open_deveco_core::SigningApp>> {
+        let result = run_signing_adapter(
+            &self.path,
+            "list-apps",
+            json!({"team": team, "bundles": bundles}),
+            &self.cancel,
+        )?;
+        serde_json::from_value(result["apps"].clone()).map_err(|_| bad_reply())
+    }
 }
 
 // Both callers preflight the selected APP. Upload Product can be cancelled

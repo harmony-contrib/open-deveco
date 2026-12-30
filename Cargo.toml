@@ -16,6 +16,7 @@ members = [
     "crates/project",
     "crates/json5-edit",
     "crates/build",
+    "crates/agc-adapter",
     "crates/device",
     "crates/dap",
     "crates/test",
