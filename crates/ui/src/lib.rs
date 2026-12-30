@@ -792,6 +792,8 @@ mod tests {
         let project = Arc::new(AsyncRestoreProject::default());
         let _services = install_async_restore_project(project.clone());
         let mut app = restore_app(root.clone())?;
+        app.wait_for("id:trust-preview")?;
+        app.press("id:trust-preview")?;
 
         app.wait_for("id:project-node:src/Main.ets")?;
         app.wait_for("id:editor-tab-0")?;
@@ -854,6 +856,8 @@ mod tests {
         );
         let _services = install_async_restore_project(project);
         let mut app = restore_app(root_a)?;
+        app.wait_for("id:trust-preview")?;
+        app.press("id:trust-preview")?;
 
         app.wait_for("id:project-node:src/a.rs")?;
         app.wait_for("id:project-node:src/b.rs")?;
@@ -876,6 +880,8 @@ mod tests {
         app.press_key("mod+o")?;
         app.wait_for("This Window")?;
         app.press("This Window")?;
+        app.wait_for("id:trust-preview")?;
+        app.press("id:trust-preview")?;
         app.wait_for("id:project-node:src/c.rs")?;
         app.wait_for_gone("id:project-node:src/a.rs", loading_timeout)?;
         app.wait_for_gone("id:project-tree-loading", loading_timeout)?;
