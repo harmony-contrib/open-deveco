@@ -413,7 +413,6 @@ fn run_editor_command(editor: EditorTarget, cmd: EditorCommand) {
 }
 
 fn sync_cursor(pos: EditorPosition) {
-    store::set_editor_cursor(pos.line, pos.column);
     store::set_editor_cursor_pos(pos.line.saturating_add(1), pos.column.saturating_add(1));
 }
 

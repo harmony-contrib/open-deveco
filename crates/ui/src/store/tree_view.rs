@@ -320,8 +320,10 @@ pub(super) fn changed(s: &mut IdeState) {
 }
 
 fn diagnostic_paths(s: &IdeState, errors: bool) -> HashSet<PathBuf> {
-    let report = super::inspection::report().with(|r| r.items.clone());
-    let linter = super::inspection::linter::results().with(|r| r.items.clone());
+    let mut paths = HashSet::new();
+    let keep = |d: &open_deveco_core::Diagnostic| {
+        !errors || d.severity == open_deveco_core::DiagnosticSeverity::Error
+    };
     let group_diagnostics = s
         .groups
         .group_ids()
@@ -329,14 +331,30 @@ fn diagnostic_paths(s: &IdeState, errors: bool) -> HashSet<PathBuf> {
         .filter(|&id| id != s.groups.focused)
         .filter_map(|id| s.groups.group(id))
         .flat_map(|g| g.diagnostics.iter());
-    s.native_diagnostics
+    for d in s
+        .native_diagnostics
         .iter()
         .chain(&s.diagnostics)
         .chain(group_diagnostics)
-        .chain(report.iter().chain(&linter).flat_map(|r| r.iter()))
-        .filter(|d| !errors || d.severity == open_deveco_core::DiagnosticSeverity::Error)
-        .map(|d| s.project.root.join(&d.file))
-        .collect()
+        .filter(|d| keep(d))
+    {
+        paths.insert(s.project.root.join(&d.file));
+    }
+    super::inspection::report().with(|r| {
+        if let Some(items) = &r.items {
+            for d in items.iter().filter(|d| keep(d)) {
+                paths.insert(s.project.root.join(&d.file));
+            }
+        }
+    });
+    super::inspection::linter::results().with(|r| {
+        if let Some(items) = &r.items {
+            for d in items.iter().filter(|d| keep(d)) {
+                paths.insert(s.project.root.join(&d.file));
+            }
+        }
+    });
+    paths
 }
 
 pub(crate) fn error_paths() -> HashSet<PathBuf> {

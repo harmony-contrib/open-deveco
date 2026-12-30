@@ -1047,6 +1047,9 @@ pub(crate) fn watch_companion() {
 }
 
 pub fn set_editor_cursor(line: u32, column: u32) {
+    if state().with_untracked(|s| s.cursor_line == line && s.cursor_column == column) {
+        return;
+    }
     state().update(|s| {
         s.cursor_line = line;
         s.cursor_column = column;
@@ -1068,53 +1071,82 @@ pub(crate) fn show_parameter_info_request() {
 }
 
 fn request_signature_help(force: bool) {
-    let Some((full_path, content, line, column)) = state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| {
-                (
-                    f.full_path.clone(),
-                    f.content.clone().unwrap_or_default(),
-                    s.cursor_line,
-                    s.cursor_column,
-                )
+    enum SignatureDecision {
+        Query {
+            full_path: PathBuf,
+            content: SharedString,
+            line: u32,
+            column: u32,
+        },
+        Clear {
+            has_sig: bool,
+        },
+    }
+    let Some(decision) = state().with_untracked(|s| {
+        let file = s.active_file_index.and_then(|idx| s.files.get(idx))?;
+        let line = s.cursor_line;
+        let column = s.cursor_column;
+        let has_sig = s.signature_help.is_some();
+        let ch = char_before_cursor(file.content.as_deref().unwrap_or(""), line, column);
+        if force || matches!(ch, Some('(') | Some(',')) || has_sig {
+            Some(SignatureDecision::Query {
+                full_path: file.full_path.clone(),
+                content: file.content.clone().unwrap_or_default(),
+                line,
+                column,
             })
+        } else {
+            Some(SignatureDecision::Clear { has_sig })
+        }
     }) else {
         return;
     };
-    let ch = char_before_cursor(content.as_str(), line, column);
-    if force || matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
-        query_document(
-            Query::Signature,
-            &full_path,
-            &content,
-            move |lsp, path, text| lsp.signature_help(path, text, TextPosition { line, column }),
-            move |result| {
-                state().update(|s| {
-                    if (s.cursor_line, s.cursor_column) == (line, column) {
-                        let mut next = result
-                            .ok()
-                            .flatten()
-                            .filter(|help| !help.signatures.is_empty());
-                        if let (Some(current), Some(help)) = (&s.signature_help, &mut next)
-                            && current.signatures == help.signatures
-                        {
-                            help.active_signature = current.active_signature;
+    match decision {
+        SignatureDecision::Query {
+            full_path,
+            content,
+            line,
+            column,
+        } => {
+            query_document(
+                Query::Signature,
+                &full_path,
+                &content,
+                move |lsp, path, text| {
+                    lsp.signature_help(path, text, TextPosition { line, column })
+                },
+                move |result| {
+                    state().update(|s| {
+                        if (s.cursor_line, s.cursor_column) == (line, column) {
+                            let mut next = result
+                                .ok()
+                                .flatten()
+                                .filter(|help| !help.signatures.is_empty());
+                            if let (Some(current), Some(help)) = (&s.signature_help, &mut next)
+                                && current.signatures == help.signatures
+                            {
+                                help.active_signature = current.active_signature;
+                            }
+                            s.signature_help = next;
                         }
-                        s.signature_help = next;
-                    }
-                })
-            },
-        );
-    } else {
-        Query::Signature.cancel();
-        state().update(|s| s.signature_help = None);
+                    })
+                },
+            );
+        }
+        SignatureDecision::Clear { has_sig } => {
+            Query::Signature.cancel();
+            if has_sig {
+                state().update(|s| s.signature_help = None);
+            }
+        }
     }
 }
 
 pub(crate) fn hide_signature() {
     Query::Signature.cancel();
-    state().update(|s| s.signature_help = None);
+    if state().with_untracked(|s| s.signature_help.is_some()) {
+        state().update(|s| s.signature_help = None);
+    }
 }
 
 pub(crate) fn step_signature(forward: bool) {

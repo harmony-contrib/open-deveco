@@ -184,7 +184,9 @@ pub(crate) fn quick_evaluate(expression: String, x: f32, y: f32) {
 }
 
 pub(crate) fn close_quick_eval() {
-    state().update(|s| s.debug_view.quick_eval = None);
+    if state().with_untracked(|s| s.debug_view.quick_eval.is_some()) {
+        state().update(|s| s.debug_view.quick_eval = None);
+    }
 }
 
 pub(crate) fn interleave_source() -> bool {

@@ -1245,7 +1245,7 @@ fn code_editor_pane(
         debug_marks.with(|(points, _)| !points.is_empty())
     });
     let jump_ref = editor_ref;
-    let _jump_poll = set_interval(Duration::from_millis(60), move || {
+    let _jump_poll = set_interval(Duration::from_millis(80), move || {
         if active()
             && let Some((line, col, focus)) = store::take_editor_jump()
         {
@@ -1259,7 +1259,6 @@ fn code_editor_pane(
             if !target.visible() {
                 return;
             }
-            store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
                 if focus {
@@ -1585,7 +1584,6 @@ fn code_editor_pane(
                                     line: pos.line,
                                     column: pos.column,
                                 });
-                                store::set_editor_cursor(pos.line, pos.column);
                                 store::set_editor_cursor_pos(pos.line + 1, pos.column + 1);
                             }
                         })
@@ -1599,7 +1597,7 @@ fn code_editor_pane(
                             if let Some(index) = target.index()
                                 && store::tab_file_path(index) == mounted_path
                             {
-                                let grew = next.len() > display.get().len();
+                                let grew = next.len() > display.with_untracked(|s| s.len());
                                 target.changed(None);
                                 store::update_file_content(index, store::vision::edit(group, next));
                                 if grew && focused.get_untracked() {
@@ -1630,7 +1628,6 @@ fn code_editor_pane(
                                     return;
                                 }
                                 store::vision::moved(group, primary.head);
-                                store::set_editor_cursor(primary.head.line, primary.head.column);
                                 store::set_editor_cursor_pos(
                                     primary.head.line.saturating_add(1),
                                     primary.head.column.saturating_add(1),

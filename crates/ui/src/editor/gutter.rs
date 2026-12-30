@@ -769,7 +769,7 @@ pub(super) fn overlay(
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
     // Check geometry independently of the (debounced) document requests.
-    let _poll = set_interval(Duration::from_millis(32), move || {
+    let _poll = set_interval(Duration::from_millis(64), move || {
         let next = handle
             .api::<EditorApi>()
             .and_then(|api| viewport(&api, syntax));

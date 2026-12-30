@@ -2782,25 +2782,28 @@ pub fn update_active_content(next: SharedString) {
 
 pub(crate) fn update_file_content(idx: usize, next: SharedString) {
     let services = app_services();
+    let encoded = state().with_untracked(|s| {
+        let file = s.files.get(idx)?;
+        if super::tree_view::readonly(s, &file.full_path)
+            || open_deveco_core::MediaKind::from_path(&file.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+            || analysis::is_package(&file.full_path)
+        {
+            return None;
+        }
+        let encoded = super::format::encode(&s.formats, file, next);
+        (file.content.as_ref() != Some(&encoded)).then_some(encoded)
+    });
+    let Some(next) = encoded else {
+        return;
+    };
     let mut bp_sync = None;
     state().update(|s| {
-        if s.files
-            .get(idx)
-            .is_some_and(|file| super::tree_view::readonly(s, &file.full_path))
-        {
-            return;
-        }
         let (full_path, language, prev_content, next, media) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
-            if open_deveco_core::MediaKind::from_path(&file.full_path)
-                == Some(open_deveco_core::MediaKind::Raster)
-            {
-                return;
-            }
-            let next = super::format::encode(&s.formats, file, next);
-            if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
+            if file.content.as_ref() == Some(&next) {
                 return;
             }
             let prev_content = file.content.clone();
@@ -3190,7 +3193,7 @@ pub(crate) fn has_pending_jump() -> bool {
 }
 
 pub fn take_pending_jump() -> Option<(u32, u32)> {
-    state().with(|s| s.pending_jump).inspect(|_| {
+    state().with_untracked(|s| s.pending_jump).inspect(|_| {
         state().update(|s| s.pending_jump = None);
     })
 }
@@ -3329,16 +3332,36 @@ pub fn editor_cursor_pos() -> (u32, u32) {
 }
 
 pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
+    let clamped_line1 = line1.max(1);
+    let clamped_col1 = col1.max(1);
+    let line0 = line1.saturating_sub(1);
+    let col0 = col1.saturating_sub(1);
+    let needs_update = state().with_untracked(|s| {
+        let group_cursor = s
+            .groups
+            .group(s.groups.focused)
+            .is_some_and(|g| g.cursor != (line0, col0));
+        s.navigation.arriving
+            || s.editor_cursor_line != clamped_line1
+            || s.editor_cursor_col != clamped_col1
+            || s.cursor_line != line0
+            || s.cursor_column != col0
+            || group_cursor
+            || (s.pending_jump.is_none() && s.editor_cursor_line.abs_diff(line1) >= 5)
+    });
+    if !needs_update {
+        return;
+    }
     let mut jumped = false;
     state().update(|s| {
         jumped = super::navigation::moved(s, line1);
-        s.editor_cursor_line = line1.max(1);
-        s.editor_cursor_col = col1.max(1);
-        s.cursor_line = line1.saturating_sub(1);
-        s.cursor_column = col1.saturating_sub(1);
+        s.editor_cursor_line = clamped_line1;
+        s.editor_cursor_col = clamped_col1;
+        s.cursor_line = line0;
+        s.cursor_column = col0;
         let focused = s.groups.focused;
         if let Some(group) = s.groups.group_mut(focused) {
-            group.cursor = (s.cursor_line, s.cursor_column);
+            group.cursor = (line0, col0);
         }
         if jumped {
             super::navigation::record_current_location(s);
