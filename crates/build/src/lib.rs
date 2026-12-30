@@ -395,4 +395,85 @@ echo "Build outputs (0):" >&2"#,
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn allows_dynamic_hvigorfile_signing_and_redacts_password_env() {
+        let root = super::tests::temp_workspace("dynamic-hvigor-sign");
+        let runner = BuildRunner::new();
+        let dir = root.join("entry/build/default/outputs/default");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            root.join("build-profile.json5"),
+            "{app:{signingConfigs:[],products:[{name:'default',signingConfig:'default'}]}}",
+        )
+        .unwrap();
+        // Static boilerplate hvigorfile.ts must still be rejected before invoking arkdown.
+        fs::write(
+            root.join("hvigorfile.ts"),
+            "import { appTasks } from '@ohos/hvigor-ohos-plugin';\nexport default { system: appTasks, plugins: [] };\n",
+        )
+        .unwrap();
+        let tool = script(
+            &root,
+            "arkdown",
+            r#"
+echo "store=$OHOS_STORE_PASSWORD key=$OHOS_KEY_PASSWORD"
+out=entry/build/default/outputs/default/entry-unsigned.hap
+echo now > "$out"
+echo "Build outputs (1):"
+echo "  $out""#,
+        );
+        let req = BuildRequest {
+            workspace_root: root.clone(),
+            sign: true,
+            environment: vec![
+                ("OHOS_STORE_PASSWORD".into(), "super-secret-store".into()),
+                ("OHOS_KEY_PASSWORD".into(), "super-secret-key".into()),
+            ],
+            toolchain: ToolchainSettings {
+                arkdown_path: Some(tool),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!crate::signing::has_dynamic_signing_script(&root));
+        assert!(
+            runner
+                .run_build(&req)
+                .unwrap_err()
+                .to_string()
+                .contains(crate::signing::MISSING_SIGNING_CONFIG)
+        );
+
+        // Dynamic hvigorfile.ts injecting signingConfigs is delegated to arkdown/hvigor.
+        fs::write(
+            root.join("hvigorfile.ts"),
+            r#"
+import { getNode } from '@ohos/hvigor';
+import { appTasks, OhosAppContext, OhosPluginId } from '@ohos/hvigor-ohos-plugin';
+export default { system: appTasks, plugins: [] };
+const rootNode = getNode(__filename);
+rootNode.afterNodeEvaluate(node => {
+  const ctx = node.getContext(OhosPluginId.OHOS_APP_PLUGIN) as OhosAppContext;
+  const opt = ctx.getBuildProfileOpt();
+  opt['app']['signingConfigs'] = [{ name: 'default', type: 'HarmonyOS', material: {} }];
+  ctx.setBuildProfileOpt(opt);
+});
+"#,
+        )
+        .unwrap();
+        assert!(crate::signing::has_dynamic_signing_script(&root));
+        // An unsigned package produced under dynamic signing must fail instead of silently succeeding.
+        let err = runner.run_build(&req).unwrap_err();
+        assert!(
+            err.to_string().contains("0.1.10+"),
+            "unexpected error: {err}"
+        );
+        let output = runner.drain_output().join("\n");
+        assert!(
+            !output.contains("super-secret-store") && !output.contains("super-secret-key"),
+            "password leaked in build logs: {output}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }

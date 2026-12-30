@@ -483,9 +483,22 @@ impl BuildService for BuildRunner {
                 signing::module_target(&req.workspace_root, &req.module_name, &req.product_name)?
             };
         }
-        let config = (req.sign && matches!(req.task, BuildTask::Build | BuildTask::Rebuild))
-            .then(|| self.product_config(&req.workspace_root, &req.product_name))
-            .transpose()?;
+        let mut dynamic_signing = false;
+        let config = if req.sign && matches!(req.task, BuildTask::Build | BuildTask::Rebuild) {
+            match self.product_config(&req.workspace_root, &req.product_name) {
+                Ok(cfg) => Some(cfg),
+                Err(CoreError::InvalidInput(msg))
+                    if msg == signing::MISSING_SIGNING_CONFIG
+                        && signing::has_dynamic_signing_script(&req.workspace_root) =>
+                {
+                    dynamic_signing = true;
+                    None
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            None
+        };
         let wrapper = req.toolchain.build_backend == BuildBackend::Hvigor;
         if target == BuildTarget::App && req.task != BuildTask::Clean {
             crate::paccheck::project(&req)?;
@@ -655,6 +668,19 @@ impl BuildService for BuildRunner {
                 if self.verify(&path)?.certificate.sha256 != expected.sha256 {
                     return Err(CoreError::InvalidInput("Unexpected product signer".into()));
                 }
+                BuildArtifact {
+                    target,
+                    output_path: path,
+                    signed: true,
+                }
+            }
+            None if dynamic_signing => {
+                if !signed {
+                    return Err(CoreError::ProcessFailed(
+                        "Dynamic signing script in hvigorfile/hvigorconfig did not produce a signed package. Upgrade @ohos-rs/arkdown to 0.1.10+ or check your signing hook.".into(),
+                    ));
+                }
+                self.verify(&path)?;
                 BuildArtifact {
                     target,
                     output_path: path,

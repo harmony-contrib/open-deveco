@@ -196,12 +196,24 @@ pub(crate) fn run_streaming_command(
         }
     }
 
+    let secret_env_keys = [
+        "ARKUIX_STORE_PASS",
+        "ARKUIX_KEY_PASS",
+        "OHOS_STORE_PASSWORD",
+        "OHOS_KEY_PASSWORD",
+    ];
     // Redact before fan-out to live output, report logs and diagnostics.
     let secrets: Vec<_> = crate::signing::parse_signing_configs(&spec.cwd)
         .unwrap_or_default()
         .into_iter()
         .flat_map(|c| [c.store_password, c.key_password])
-        .chain(android_secrets.map(|k| env::var(k).ok().filter(|v| !v.is_empty())))
+        .chain(secret_env_keys.map(|k| env::var(k).ok().filter(|v| !v.is_empty())))
+        .chain(
+            spec.extra_env
+                .iter()
+                .filter(|(k, v)| secret_env_keys.contains(&k.as_str()) && !v.is_empty())
+                .map(|(_, v)| Some(v.clone())),
+        )
         .flatten()
         .collect();
     let header = format!("$ {} {}", spec.program.display(), spec.args.join(" "));

@@ -23,6 +23,8 @@ fn unique<'a>(items: impl Iterator<Item = &'a str>) -> CoreResult<()> {
     Ok(())
 }
 
+pub(crate) const MISSING_SIGNING_CONFIG: &str = "Product refers to a missing signing config";
+
 pub(super) fn selected(settings: &SigningSettings, product: &str) -> CoreResult<SigningConfig> {
     let binding = settings
         .products
@@ -38,7 +40,30 @@ pub(super) fn selected(settings: &SigningSettings, product: &str) -> CoreResult<
         .iter()
         .find(|c| c.name == *name)
         .cloned()
-        .ok_or_else(|| invalid("Product refers to a missing signing config"))
+        .ok_or_else(|| invalid(MISSING_SIGNING_CONFIG))
+}
+
+/// Detect root Hvigor scripts that dynamically inject `signingConfigs` at configuration time.
+pub(crate) fn has_dynamic_signing_script(root: &Path) -> bool {
+    const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
+    for name in [
+        "hvigorfile.ts",
+        "hvigorfile.js",
+        "hvigorconfig.ts",
+        "hvigorconfig.js",
+    ] {
+        let path = root.join(name);
+        if fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCRIPT_BYTES)
+            && let Ok(src) = fs::read_to_string(&path)
+            && src.contains("signingConfigs")
+            && (src.contains("setBuildProfileOpt")
+                || src.contains("afterNodeEvaluate")
+                || src.contains("beforeNodeEvaluate"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn profile(raw: &str) -> CoreResult<Value> {
