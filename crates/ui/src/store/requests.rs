@@ -70,6 +70,7 @@ pub(super) enum Query {
     Actions,
     Workspace,
     SearchText,
+    SearchFiles,
     FaultTrace,
 }
 
@@ -95,6 +96,7 @@ impl Query {
             | Self::MigrateModel
             | Self::MigrateModelApply => 70,
             Self::Inspection | Self::SearchText => 150,
+            Self::SearchFiles => 50,
             Self::InlayPrimary | Self::InlaySplit | Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,
             Self::Hover | Self::DefinitionHover => 45,
