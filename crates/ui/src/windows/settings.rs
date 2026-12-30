@@ -2732,6 +2732,169 @@ mod tests {
     }
 
     #[component]
+    fn PageRevertFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Font);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(secondary_button("Go font", || {
+                        store::select_settings_page(SettingsPage::Font)
+                    }))
+                    .child(secondary_button("Go templates", || {
+                        store::select_settings_page(SettingsPage::LiveTemplates)
+                    }))
+                    .child(text(|| format!("Page {:?}", store::settings_page())))
+                    .child(text(|| {
+                        format!(
+                            "Font draft [{}]",
+                            store::draft_pref(|p| p.editor_font.clone())
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "Draft templates {}",
+                            store::draft_pref(|p| p.customization.live_templates.items.len())
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "Applied templates {}",
+                            store::editor_pref(|p| p.customization.live_templates.items.len())
+                        )
+                    }))
+                    .child(text(|| {
+                        if store::settings_changed() {
+                            "Unsaved"
+                        } else {
+                            "Saved"
+                        }
+                    })),
+            )
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(settings_window_content())
+            }))
+    }
+
+    fn revert_fixture() -> Headless {
+        Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(900.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<PageRevertFixture>())
+        })
+        .expect("page revert settings")
+    }
+
+    #[test]
+    fn revert_changes_restores_only_the_active_page_and_keeps_drafts_and_history()
+    -> Result<(), String> {
+        let mut app = revert_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Applied templates 5")?;
+
+        app.type_text("id:prefs.family", "RevertFont")?;
+        app.wait_for("Font draft [RevertFont]")?;
+        assert!(app.screen().layout("id:settings-revert")?.is_some());
+        assert!(app.screen().enabled("id:settings-apply")?);
+
+        app.press("Go templates")?;
+        app.wait_for("Page LiveTemplates")?;
+        app.wait_for("id:template-add")?;
+
+        // Create a live template, then edit an applied one.
+        app.press("id:template-add")?;
+        app.wait_for("Draft templates 6")?;
+        app.type_text("id:customization.abbreviation", "logx")?;
+        app.type_text("id:customization.template_text", "log($END$)")?;
+        app.press("text:/logd/")?;
+        app.clear("id:customization.abbreviation")?;
+        app.type_text("id:customization.abbreviation", "logdx")?;
+        app.type_text("id:customization.description", "edited")?;
+        app.wait_for("text:/logdx/")?;
+        assert!(app.screen().layout("id:settings-revert")?.is_some());
+
+        // Leave a forward history entry, then return to Live Templates.
+        app.press("Go font")?;
+        app.wait_for("Page Font")?;
+        assert!(app.screen().enabled("id:settings-back")?);
+        app.press("id:settings-back")?;
+        app.wait_for("Page LiveTemplates")?;
+        assert!(app.screen().enabled("id:settings-forward")?);
+
+        app.press("id:settings-revert")?;
+        app.wait_for("Draft templates 5")?;
+        app.wait_for_gone("id:settings-revert", std::time::Duration::from_secs(1))?;
+        app.wait_for("text:/logd/")?;
+        app.wait_for_gone("text:/logx/", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("text:/logdx/", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:customization.abbreviation")?,
+            Some("logd")
+        );
+        // The font draft and navigation history survive the page-local revert.
+        app.wait_for("Font draft [RevertFont]")?;
+        app.wait_for("Unsaved")?;
+        assert!(app.screen().enabled("id:settings-apply")?);
+        assert!(app.screen().enabled("id:settings-back")?);
+        assert!(app.screen().enabled("id:settings-forward")?);
+
+        app.press("id:settings-forward")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Font draft [RevertFont]")?;
+        assert!(app.screen().layout("id:settings-revert")?.is_some());
+        app.press("id:settings-revert")?;
+        app.wait_for("Saved")?;
+        app.wait_for("Font draft []")?;
+        app.wait_for_gone("id:settings-revert", std::time::Duration::from_secs(1))?;
+        assert_eq!(app.screen().input_text("id:prefs.family")?, Some(""));
+        assert!(!app.screen().enabled("id:settings-apply")?);
+        assert!(app.screen().enabled("id:settings-back")?);
+        assert!(!app.screen().enabled("id:settings-forward")?);
+        Ok(())
+    }
+
+    #[test]
+    fn live_template_creation_and_edits_cancel_without_persisting() -> Result<(), String> {
+        let mut app = revert_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Applied templates 5")?;
+        app.press("Go templates")?;
+        app.wait_for("id:template-add")?;
+
+        app.press("id:template-add")?;
+        app.wait_for("Draft templates 6")?;
+        app.type_text("id:customization.abbreviation", "logx")?;
+        app.type_text("id:customization.template_text", "log($END$)")?;
+        app.press("text:/logd/")?;
+        app.clear("id:customization.abbreviation")?;
+        app.type_text("id:customization.abbreviation", "logdx")?;
+        app.wait_for("Unsaved")?;
+
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(1))?;
+        app.press("Go templates")?;
+        app.wait_for("id:template-add")?;
+        app.wait_for("Draft templates 5")?;
+        app.wait_for("Applied templates 5")?;
+        app.wait_for("text:/logd/")?;
+        app.wait_for_gone("text:/logx/", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("text:/logdx/", std::time::Duration::from_secs(1))?;
+        assert!(!app.screen().enabled("id:settings-apply")?);
+        Ok(())
+    }
+
+    #[component]
     fn UpdateReminderSettingsFixture() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);

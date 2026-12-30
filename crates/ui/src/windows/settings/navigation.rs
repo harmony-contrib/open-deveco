@@ -1,5 +1,8 @@
 //! The filter and disclosure state belong to this settings window.
-use crate::controls::{field_frame_flex, icon_button, inline_input, item_background, lucide_icon};
+use crate::controls::{
+    field_frame_flex, icon_button, inline_input, item_background, lucide_icon,
+    secondary_icon_button,
+};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store::{self, SettingsPage};
@@ -737,9 +740,20 @@ pub(super) fn heading() -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(when(
+                    || store::settings_page_modified(store::settings_page()),
+                    || {
+                        secondary_icon_button(
+                            Lucide::RotateCcw,
+                            tr("settings.revert"),
+                            store::revert_current_settings_page,
+                        )
+                        .test_id("settings-revert")
+                    },
+                ))
+                .child(when(
                     || store::settings_page() == Toolchains,
                     || {
-                        crate::controls::secondary_icon_button(
+                        secondary_icon_button(
                             Lucide::Sparkles,
                             tr("settings.auto_detect"),
                             store::detect_toolchain_draft,

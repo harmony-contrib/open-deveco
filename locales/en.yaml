@@ -1413,6 +1413,7 @@ settings:
   sdk_stage_verifying: "Verifying"
   sdk_worker_stopped: "The SDK worker stopped unexpectedly"
   apply: "Apply"
+  revert: "Revert changes"
   title: "Settings"
   search: "Search settings"
   no_results: "No matching settings"
