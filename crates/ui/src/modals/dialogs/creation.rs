@@ -2,8 +2,8 @@
 use super::*;
 use crate::controls::{config_menu, menu_action, primary_button};
 use open_deveco_core::{
-    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
-    ProjectTemplateMeta, TaskContext,
+    ApiVersionDistribution, ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions,
+    ProjectSdkVersion, ProjectTemplateMeta, TaskContext,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -107,10 +107,12 @@ pub(super) struct Draft {
     category: GalleryCategory,
     device_filter: Vec<ProjectDevice>,
     sdk: Vec<ProjectSdkVersion>,
+    api_distributions: Vec<ApiVersionDistribution>,
     missing: Vec<&'static str>,
     error: Option<String>,
     location: Option<String>,
     sdk_open: bool,
+    distribution_open: bool,
     runtime_override: bool,
     bundle_linked: bool,
     original: Option<(String, Vec<ProjectDevice>)>,
@@ -195,10 +197,12 @@ impl Default for Draft {
             category: GalleryCategory::Application,
             device_filter: Vec::new(),
             sdk: vec![],
+            api_distributions: vec![],
             missing: vec![],
             error: None,
             location: None,
             sdk_open: false,
+            distribution_open: false,
             runtime_override: false,
             bundle_linked: true,
             original: None,
@@ -210,6 +214,13 @@ impl Default for Draft {
 }
 
 impl Draft {
+    fn api_distribution(&self) -> Option<&ApiVersionDistribution> {
+        let runtime = self.config.options.runtime_os.as_str();
+        self.api_distributions
+            .iter()
+            .find(|distribution| distribution.is_trusted_for(runtime))
+    }
+
     fn align_model_version(&mut self) {
         let opts = &mut self.config.options;
         if opts.runtime_os == "OpenHarmony"
@@ -228,6 +239,11 @@ impl Draft {
     fn initialize() -> Self {
         let mut d = Self::default();
         let service = app_services().project;
+        d.api_distributions = ["HarmonyOS", "OpenHarmony"]
+            .into_iter()
+            .filter_map(|runtime| service.api_version_distribution(runtime))
+            .filter(|distribution| distribution.is_trusted_for(&distribution.runtime_os))
+            .collect();
         let tools = store::current_toolchain();
         let detected = service.detect_toolchain_settings().unwrap_or_default();
         if let Some(path) = tools.sdk_path.or(detected.sdk_path) {
@@ -308,6 +324,7 @@ impl Draft {
 
     fn refresh_sdk_choices(&mut self, fresh: Self) {
         self.sdk = fresh.sdk;
+        self.api_distributions = fresh.api_distributions;
         self.missing = fresh.missing;
         let options = &mut self.config.options;
         if !self.runtime_override && !self.missing.contains(&"SDK") {
@@ -459,6 +476,10 @@ fn set_location(raw: &str) {
 }
 
 fn cancel_wizard() {
+    if draft().with_untracked(|s| s.distribution_open) {
+        draft().update(|s| s.distribution_open = false);
+        return;
+    }
     if !store::show_settings_modal() {
         draft().with_untracked(|s| {
             s.cancel.store(true, Ordering::Release);
@@ -723,7 +744,12 @@ fn content() -> impl IntoElement {
                     }),
                 ),
         );
-    crate::windows::modal_background(store::show_settings_modal).child(dialog)
+    crate::windows::modal_background(store::show_settings_modal)
+        .child(dialog)
+        .child(when(
+            move || state.with(|s| s.distribution_open),
+            settings::distribution_dialog,
+        ))
 }
 
 pub fn new_project_modal() -> impl IntoElement {

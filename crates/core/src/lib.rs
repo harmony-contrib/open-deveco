@@ -212,15 +212,16 @@ pub use model::{
     hit_test_ui_nodes, preview_entry_problem, valid_checkpoint_name, valid_hit_condition,
 };
 #[cfg(feature = "ide")]
-pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
-#[cfg(feature = "ide")]
 pub use model::{
-    ModuleTargetError, ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions,
-    ProjectSdkVersion, ProjectTemplateMeta, RESERVED_MODULE_TARGET, RESERVED_SCAFFOLD_IDENTIFIERS,
-    ScaffoldDirectoryError, ScaffoldIdentifierError, ScaffoldIdentifierKind,
-    validate_module_target, validate_scaffold_directory, validate_scaffold_directory_path,
-    validate_scaffold_identifier, validate_scaffold_identifier_for,
+    ApiVersionDistribution, ApiVersionShare, ModuleTargetError, ProjectDevice, ProjectInputError,
+    ProjectModel, ProjectOptions, ProjectSdkVersion, ProjectTemplateMeta, RESERVED_MODULE_TARGET,
+    RESERVED_SCAFFOLD_IDENTIFIERS, ScaffoldDirectoryError, ScaffoldIdentifierError,
+    ScaffoldIdentifierKind, validate_module_target, validate_scaffold_directory,
+    validate_scaffold_directory_path, validate_scaffold_identifier,
+    validate_scaffold_identifier_for,
 };
+#[cfg(feature = "ide")]
+pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
 #[cfg(feature = "ide")]
 pub use services::{
     AppServices, ArkTargetMonitor, BuildService, CompanionService, DapService, DebugServer,

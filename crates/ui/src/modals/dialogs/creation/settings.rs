@@ -42,6 +42,298 @@ fn devices() -> impl IntoElement {
     row
 }
 
+fn format_percent(value: f64) -> String {
+    let rounded = (value * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{rounded:.0}%")
+    } else {
+        format!("{rounded:.1}%")
+    }
+}
+
+fn compatible_scope() -> impl IntoElement {
+    text(move || {
+        draft().with(|s| {
+            let api = api_level(&s.sdk, &s.config.options.compatible_sdk);
+            let os = s.config.options.runtime_os.as_str();
+            match s.api_distribution() {
+                Some(data) => {
+                    let coverage = format_percent(data.coverage_percent(api));
+                    SharedString::from(nsh_core::t!(
+                        "wizard.compatible_coverage",
+                        os = os,
+                        api = api,
+                        coverage = coverage.as_str(),
+                        source = data.source.trim(),
+                        updated = data.updated_at.trim(),
+                    ))
+                }
+                None => {
+                    SharedString::from(nsh_core::t!("wizard.compatible_scope", os = os, api = api,))
+                }
+            }
+        })
+    })
+    .test_id("wizard-compatible-scope")
+    .w_full()
+    .min_w(px(0.))
+    .whitespace_normal()
+    .text_size(px(12.))
+    .line_height(LineHeight::Normal)
+    .text_color(|| theme().muted_foreground)
+}
+
+fn compatible_field() -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1p5()
+        .child(sdk_menu(false))
+        .child(compatible_scope())
+        .child(
+            button()
+                .test_id("wizard-api-distribution")
+                .px_0()
+                .h(px(18.))
+                .rounded(px(3.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .on_press(move || draft().update(|s| s.distribution_open = true))
+                .child(lucide_icon(Lucide::ChartLine, 12., || {
+                    color(theme().primary)
+                }))
+                .child(
+                    text(tr("wizard.api_distribution_link"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().primary),
+                ),
+        )
+}
+
+fn distribution_title() -> impl Fn() -> SharedString + Copy + 'static {
+    move || {
+        let os = draft().with(|s| s.config.options.runtime_os.clone());
+        SharedString::from(nsh_core::t!(
+            "wizard.api_distribution_title",
+            os = os.as_str()
+        ))
+    }
+}
+
+fn distribution_row(
+    api: SharedString,
+    share: SharedString,
+    cumulative: SharedString,
+    header: bool,
+) -> View {
+    let color = move || {
+        if header {
+            theme().muted_foreground
+        } else {
+            theme().foreground
+        }
+    };
+    let mut row = view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .py_0p5()
+        .child(
+            text(api)
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .text_color(color),
+        )
+        .child(
+            text(share)
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .text_color(color),
+        )
+        .child(
+            text(cumulative)
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .text_color(color),
+        );
+    if header {
+        row = row.border_b_1().border_color(|| theme().border);
+    }
+    row
+}
+
+fn distribution_body() -> impl IntoElement {
+    dynamic(move || {
+        let (runtime_os, api, distribution) = draft().with(|s| {
+            (
+                s.config.options.runtime_os.clone(),
+                api_level(&s.sdk, &s.config.options.compatible_sdk),
+                s.api_distribution().cloned(),
+            )
+        });
+        let mut body = view().w_full().min_w(px(0.)).flex_col().gap_2().child(
+            text(SharedString::from(nsh_core::t!(
+                "wizard.minimum_requirement",
+                os = runtime_os.as_str(),
+                api = api,
+            )))
+            .test_id("wizard-api-distribution-minimum")
+            .text_size(px(12.5))
+            .whitespace_normal()
+            .line_height(LineHeight::Normal)
+            .text_color(|| theme().foreground),
+        );
+        if let Some(data) = distribution {
+            let coverage = format_percent(data.coverage_percent(api));
+            let mut shares = data.shares.clone();
+            shares.sort_by_key(|share| std::cmp::Reverse(share.api));
+            let mut rows = vec![distribution_row(
+                SharedString::from(nsh_core::t!("wizard.api_distribution_api")),
+                SharedString::from(nsh_core::t!("wizard.api_distribution_share")),
+                SharedString::from(nsh_core::t!("wizard.api_distribution_cumulative")),
+                true,
+            )];
+            let mut cumulative = 0.0;
+            for share in shares {
+                cumulative += share.share_percent;
+                rows.push(distribution_row(
+                    SharedString::from(format!("API {}", share.api)),
+                    SharedString::from(format_percent(share.share_percent)),
+                    SharedString::from(format_percent(cumulative)),
+                    false,
+                ));
+            }
+            body = body
+                .child(
+                    text(SharedString::from(nsh_core::t!(
+                        "wizard.api_distribution_summary",
+                        os = runtime_os.as_str(),
+                        api = api,
+                        coverage = coverage.as_str(),
+                    )))
+                    .test_id("wizard-api-distribution-summary")
+                    .text_size(px(12.5))
+                    .whitespace_normal()
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().foreground),
+                )
+                .child(
+                    scroll()
+                        .w_full()
+                        .max_h(px(192.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .p_2()
+                        .child(view().w_full().flex_col().children(rows)),
+                )
+                .child(
+                    text(SharedString::from(nsh_core::t!(
+                        "wizard.api_distribution_provenance",
+                        source = data.source.trim(),
+                        updated = data.updated_at.trim(),
+                    )))
+                    .test_id("wizard-api-distribution-provenance")
+                    .text_size(px(12.))
+                    .whitespace_normal()
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+                );
+        } else {
+            body = body.child(
+                text(SharedString::from(nsh_core::t!(
+                    "wizard.api_distribution_unavailable",
+                    os = runtime_os.as_str(),
+                )))
+                .test_id("wizard-api-distribution-unavailable")
+                .text_size(px(12.5))
+                .whitespace_normal()
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().muted_foreground),
+            );
+        }
+        Some(body)
+    })
+}
+
+pub(super) fn distribution_dialog() -> impl IntoElement {
+    let close = move || draft().update(|s| s.distribution_open = false);
+    let title = distribution_title();
+    crate::controls::modal_backdrop(
+        title,
+        crate::controls::modal_shell(520.)
+            .test_id("wizard-api-distribution-dialog")
+            .gap_3()
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        view()
+                            .min_w(px(0.))
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Lucide::ChartLine, 15., || {
+                                color(theme().muted_foreground)
+                            }))
+                            .child(
+                                text(title)
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
+                            ),
+                    )
+                    .child(
+                        icon_button(Lucide::X, tr("modals.close"), || false, close)
+                            .test_id("wizard-api-distribution-close"),
+                    ),
+            )
+            .child(distribution_body())
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        button()
+                            .test_id("wizard-api-distribution-help")
+                            .px_1()
+                            .h(px(26.))
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                            .on_press(crate::workspace::quick_start::open_guide)
+                            .child(
+                                text(tr("wizard.api_distribution_help"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().primary),
+                            ),
+                    )
+                    .child(
+                        secondary_button(tr("modals.close"), close)
+                            .test_id("wizard-api-distribution-dismiss"),
+                    ),
+            ),
+    )
+}
+
 fn sdk_menu(compile: bool) -> impl IntoElement {
     use nsh_base::{SelectEntry, SelectItem, select};
     let current = move || {
@@ -467,7 +759,7 @@ pub(super) fn form() -> impl IntoElement {
                 .child(location)
                 .child(browse),
         ))
-        .child(form_row("wizard.compatible", sdk_menu(false)))
+        .child(form_row("wizard.compatible", compatible_field()))
         .child(form_row("wizard.module", module))
         .child(form_row("wizard.device", devices()))
         .child(template_fields());
@@ -607,4 +899,17 @@ pub(super) fn form() -> impl IntoElement {
                 ))
                 .child(text(summary.selected.name).text_size(px(13.)).text_center()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distribution_percentages_drop_redundant_decimal_places() {
+        assert_eq!(format_percent(85.0), "85%");
+        assert_eq!(format_percent(85.25), "85.3%");
+        assert_eq!(format_percent(100.0), "100%");
+        assert_eq!(format_percent(0.0), "0%");
+    }
 }
