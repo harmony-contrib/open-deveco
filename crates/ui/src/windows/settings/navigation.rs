@@ -164,7 +164,9 @@ fn tags(page: SettingsPage) -> &'static str {
             "graphics profiler gpu render capture frame texture shader framebuffer 图形 渲染 抓帧 纹理 着色器 缓冲"
         }
         Hvigor => "hvigor daemon build wrapper",
-        AutoSync => "auto sync 自动同步 自動同步 автосинхронизация",
+        AutoSync => {
+            "auto sync trust safe mode 自动同步 信任 安全模式 自動同步 信任 安全模式 автосинхронизация доверие безопасный режим"
+        }
         Mcp => "mcp server clients approval audit 服务 客户端",
         Exposed => "mcp server exposed tools filter 暴露 工具",
         Appearance => {

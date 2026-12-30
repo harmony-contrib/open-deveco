@@ -19,6 +19,30 @@ pub struct DeveloperToolPreferences {
     /// Local permission to configure native modules on open and CMake changes.
     pub cmake_sync: std::collections::BTreeSet<PathBuf>,
     pub auto_sync: std::collections::BTreeSet<PathBuf>,
+    /// Workspaces explicitly trusted to run project scripts, builds and tasks.
+    /// Identity is the exact normalized workspace root; trusted parents and
+    /// subdirectories keep their own decisions.
+    pub trusted_workspaces: std::collections::BTreeSet<PathBuf>,
+}
+
+impl DeveloperToolPreferences {
+    /// Whether exactly this workspace root was explicitly trusted.
+    pub fn is_workspace_trusted(&self, root: &Path) -> bool {
+        let key = crate::path::normalize_workspace_path(root);
+        self.trusted_workspaces.contains(&key)
+    }
+
+    /// Record an explicit trust grant for one workspace root.
+    pub fn trust_workspace(&mut self, root: &Path) -> bool {
+        let key = crate::path::normalize_workspace_path(root);
+        self.trusted_workspaces.insert(key)
+    }
+
+    /// Revoke the trust grant for one workspace root.
+    pub fn revoke_workspace_trust(&mut self, root: &Path) -> bool {
+        let key = crate::path::normalize_workspace_path(root);
+        self.trusted_workspaces.remove(&key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +343,34 @@ mod tests {
             tool.program = format!("$ProjectFileDir$/{invalid}");
             assert!(tool.project_program_path().is_none(), "{invalid}");
         }
+    }
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+
+    #[test]
+    fn trusted_workspaces_are_exact_normalized_roots() {
+        let parent = std::env::temp_dir().join("open_deveco_trust_parent");
+        let child = parent.join("child");
+        let mut prefs = DeveloperToolPreferences::default();
+        assert!(!prefs.is_workspace_trusted(&parent));
+        assert!(prefs.trust_workspace(&child));
+        assert!(prefs.is_workspace_trusted(&child));
+        assert!(!prefs.is_workspace_trusted(&child.join("..")));
+        assert!(!prefs.is_workspace_trusted(&parent));
+        assert!(prefs.trust_workspace(&parent));
+        assert!(prefs.is_workspace_trusted(&parent));
+        assert!(prefs.revoke_workspace_trust(&parent));
+        assert!(!prefs.is_workspace_trusted(&parent));
+        assert!(prefs.is_workspace_trusted(&child));
+
+        let old: DeveloperToolPreferences = serde_json::from_str("{}").unwrap();
+        assert!(old.trusted_workspaces.is_empty());
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: DeveloperToolPreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, prefs);
     }
 }
 

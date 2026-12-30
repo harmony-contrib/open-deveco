@@ -239,8 +239,25 @@ impl ProjectService for FallbackStub {
         let _ = settings;
         Ok(())
     }
-    fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
-        // The fallback host keeps settings for the lifetime of its IdeState.
+    fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        #[cfg(test)]
+        if nsh_core::element::try_global::<()>().is_some() {
+            return Ok(
+                nsh_core::element::global::<Option<open_deveco_core::IdePreferences>>()
+                    .get_untracked()
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(open_deveco_core::IdePreferences::default())
+    }
+    fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        #[cfg(test)]
+        if nsh_core::element::try_global::<()>().is_some() {
+            nsh_core::element::global::<Option<open_deveco_core::IdePreferences>>()
+                .set(Some(prefs.clone()));
+        }
+        #[cfg(not(test))]
+        let _ = prefs;
         Ok(())
     }
     fn load_bookmarks(&self, root: &Path) -> CoreResult<Vec<Bookmark>> {

@@ -96,6 +96,11 @@ pub(crate) mod testing;
 pub(crate) mod todo;
 mod tools;
 pub(crate) mod transfer;
+pub(crate) mod trust;
+pub(crate) use trust::{
+    InitialSyncStatus, initial_sync_status, project_trusted, retry_initial_sync,
+    revoke_current_project_trust, safe_mode_active, trust_current_project,
+};
 pub(crate) mod view_debugging;
 pub(crate) mod vision;
 
@@ -579,6 +584,10 @@ pub(super) struct IdeState {
     navigation: navigation::Navigation,
     formats: format::Formats,
     config_changes: BTreeSet<PathBuf>,
+    safe_mode: bool,
+    /// Normalized root awaiting the one-time initial sync after explicit trust.
+    initial_sync_root: Option<PathBuf>,
+    initial_sync_status: trust::InitialSyncStatus,
     sync_error: Option<String>,
     cmake_changes: BTreeSet<PathBuf>,
     banner_dismissed: HashSet<String>,
@@ -963,6 +972,9 @@ impl Default for IdeState {
             navigation: Default::default(),
             formats: Default::default(),
             config_changes: BTreeSet::new(),
+            safe_mode: false,
+            initial_sync_root: None,
+            initial_sync_status: trust::InitialSyncStatus::Idle,
             sync_error: None,
             cmake_changes: BTreeSet::new(),
             banner_dismissed: HashSet::new(),

@@ -485,6 +485,10 @@ pub(super) fn run(
     target: ArkUiXTarget,
     debug: bool,
 ) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     let key = (
         req.workspace_root.clone(),
         target,
@@ -634,6 +638,10 @@ pub(super) fn deployment(outcome: &BuildJobOutcome) -> Option<ArkUiXRun> {
 }
 
 pub(super) fn launch(run: ArkUiXRun) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     let token = cancel.clone();
     let (tx, messages) = std::sync::mpsc::sync_channel(256);

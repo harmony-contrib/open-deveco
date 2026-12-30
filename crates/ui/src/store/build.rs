@@ -518,6 +518,22 @@ pub fn trigger_sync() {
 }
 
 fn try_trigger_sync() -> bool {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return false;
+    }
+    try_trigger_sync_inner()
+}
+
+/// Start the one-time sync reserved for an explicit trust grant.
+pub(super) fn try_trigger_sync_initial() -> bool {
+    if super::trust::safe_mode_active() {
+        return false;
+    }
+    try_trigger_sync_inner()
+}
+
+fn try_trigger_sync_inner() -> bool {
     if crate::companion::needs_node() {
         return false;
     }
@@ -545,6 +561,12 @@ fn try_trigger_sync() -> bool {
     let (job, tx) = execution::Job::channel(Activity::Sync);
     state().update(|s| {
         s.job = Some(job);
+        if matches!(
+            s.initial_sync_status,
+            super::trust::InitialSyncStatus::Failed(_)
+        ) {
+            s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
+        }
         super::banners::sync_started(s);
         build_output::begin(s, Some(build_output::Rerun::Sync), true);
         s.status_message = StatusText::Key("status.syncing");
@@ -613,6 +635,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
 }
 
 pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     if build_busy()
         || req.workspace_root != current_project_root()
         || crate::companion::needs_node()
@@ -698,6 +724,10 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
 }
 
 pub fn trigger_run() {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return;
+    }
     let active = state().with_untracked(|s| configurations::active(s).clone());
     match active.kind {
         open_deveco_core::RunConfigurationKind::HvigorTask => {
@@ -1356,12 +1386,19 @@ pub fn poll_runtime_streams() {
         }
         if let Some(outcome) = finished {
             s.job = None;
-            if matches!(&outcome.kind, BuildJobKind::Sync) {
+            let sync_job = matches!(&outcome.kind, BuildJobKind::Sync);
+            if sync_job {
                 follow_up_cpp = s.sync_follow_up_cpp.take();
             }
             if cancelled {
                 if let Some(Ok(snapshot)) = outcome.debug_session {
                     super::debug::release(snapshot.session_id);
+                }
+                if matches!(
+                    s.initial_sync_status,
+                    super::trust::InitialSyncStatus::Running
+                ) {
+                    s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
                 }
                 s.status_message = StatusText::Key("status.task_stopped");
                 notices::job(false, true, s.status_message.resolve());
@@ -1391,6 +1428,12 @@ pub fn poll_runtime_streams() {
                             if rep.success {
                                 super::banners::sync_started(s);
                                 s.sync_error = None;
+                                if matches!(
+                                    s.initial_sync_status,
+                                    super::trust::InitialSyncStatus::Running
+                                ) {
+                                    s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
+                                }
                                 s.status_message = StatusText::Custom(
                                     format!(
                                         "{} ({} ms)",
@@ -1406,6 +1449,22 @@ pub fn poll_runtime_streams() {
                                     .find(|d| d.severity == DiagnosticSeverity::Error)
                                     .map(|d| d.message.clone())
                                     .unwrap_or_default();
+                                if matches!(
+                                    s.initial_sync_status,
+                                    super::trust::InitialSyncStatus::Running
+                                ) {
+                                    let message = if detail.trim().is_empty() {
+                                        nsh_core::t!("trust.initial_sync_failed").to_string()
+                                    } else {
+                                        format!(
+                                            "{}: {}",
+                                            nsh_core::t!("trust.initial_sync_failed"),
+                                            detail.trim()
+                                        )
+                                    };
+                                    s.initial_sync_status =
+                                        super::trust::InitialSyncStatus::Failed(message);
+                                }
                                 s.sync_error = Some(detail);
                                 s.banner_dismissed.remove("sync-failed");
                                 s.status_message = StatusText::Key("status.sync_failed");
@@ -1572,6 +1631,25 @@ pub fn poll_runtime_streams() {
                 }
                 Err(err) => {
                     let msg = crate::i18n::localize_build_error(&format_err_detail(&err));
+                    if sync_job
+                        && matches!(
+                            s.initial_sync_status,
+                            super::trust::InitialSyncStatus::Running
+                        )
+                    {
+                        let detail = if msg.trim().is_empty() {
+                            nsh_core::t!("trust.initial_sync_failed").to_string()
+                        } else {
+                            format!(
+                                "{}: {}",
+                                nsh_core::t!("trust.initial_sync_failed"),
+                                msg.trim()
+                            )
+                        };
+                        s.initial_sync_status = super::trust::InitialSyncStatus::Failed(detail);
+                        s.sync_error = Some(msg.clone());
+                        s.banner_dismissed.remove("sync-failed");
+                    }
                     s.status_message = StatusText::Custom(
                         format!("{}{}", nsh_core::t!("status.pipeline_error"), msg).into(),
                     );

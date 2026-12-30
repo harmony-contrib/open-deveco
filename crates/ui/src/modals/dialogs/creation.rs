@@ -588,6 +588,10 @@ fn submit() {
             Ok(Ok(info)) => {
                 let root = info.root.clone();
                 store::close_new_project_modal();
+                // The user initiated this exact project creation.
+                if let Err(error) = store::trust::trust_folders(std::slice::from_ref(&root)) {
+                    log::warn!("Could not record created project trust: {error}");
+                }
                 store::import_and_open_project(root.clone());
                 if store::current_screen() == store::AppScreen::Workspace
                     && store::current_project_root() == root
