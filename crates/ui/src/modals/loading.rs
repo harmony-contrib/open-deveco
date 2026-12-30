@@ -1,4 +1,4 @@
-//! Reusable centered loading dialog shown during long-running background tasks.
+//! Non-blocking loading indicators: inline panel placeholders and a status-bar progress chip.
 use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
@@ -6,81 +6,84 @@ use nsh_core::prelude::*;
 use crate::controls::spinner_icon;
 use crate::store::loading;
 
-pub(crate) fn overlay() -> impl IntoElement {
+/// Lightweight placeholder rendered solely inside a panel (e.g. Project tree or
+/// Editor area) while that specific widget is still loading, leaving the rest
+/// of the IDE window completely interactive.
+pub(crate) fn inline_placeholder(
+    test_id: &'static str,
+    detail: impl Fn() -> SharedString + 'static,
+) -> impl IntoElement {
     view()
-        .test_id("loading-overlay")
+        .test_id(test_id)
         .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
+        .inset_0()
+        .pointer_events(nsh_core::PointerEvents::None)
         .items_center()
         .justify_center()
-        .bg(|| Hsla::black().opacity(0.32))
+        .px_4()
         .child(
             view()
-                .w(px(340.))
-                .max_w(relative(0.9))
-                .px_5()
-                .py_4()
-                .rounded(px(8.))
-                .bg(|| theme().popover)
-                .border_1()
-                .border_color(|| theme().border)
-                .shadow_lg()
-                .flex_col()
-                .gap_3()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(spinner_icon(14., || color(theme().muted_foreground)))
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .child(spinner_icon(18., || color(theme().primary)))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    text(|| loading::current().title)
-                                        .test_id("loading-overlay-title")
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(|| theme().foreground)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(|| loading::current().detail)
-                                        .test_id("loading-overlay-detail")
-                                        .text_size(px(12.))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(|| theme().muted_foreground)
-                                        .truncate(),
-                                ),
-                        ),
-                )
-                .child(when(
-                    || loading::current().percent.is_some(),
-                    || {
-                        view()
-                            .w_full()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(|| theme().muted)
-                            .overflow_hidden()
-                            .child(
-                                view()
-                                    .h_full()
-                                    .rounded(px(2.))
-                                    .bg(|| theme().primary)
-                                    .w(|| {
-                                        let pct = loading::current().percent.unwrap_or(0) as f32;
-                                        relative((pct / 100.0).clamp(0.04, 1.0))
-                                    }),
-                            )
-                    },
-                )),
+                    text(detail)
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().muted_foreground)
+                        .truncate(),
+                ),
         )
+}
+
+/// Compact non-blocking background activity indicator shown in the status bar
+/// (similar to IntelliJ IDEA's "Indexing..." bar).
+pub(crate) fn status_indicator() -> impl IntoElement {
+    view()
+        .test_id("loading-status-indicator")
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_1p5()
+        .py_0p5()
+        .child(spinner_icon(11.5, || color(theme().primary)))
+        .child(
+            text(|| {
+                let s = loading::current();
+                if s.detail.is_empty() {
+                    s.title
+                } else {
+                    s.detail
+                }
+            })
+            .max_w(px(220.))
+            .truncate()
+            .text_size(px(11.5))
+            .line_height(LineHeight::Normal)
+            .text_color(|| theme().muted_foreground),
+        )
+        .child(when(
+            || loading::current().percent.is_some(),
+            || {
+                view()
+                    .w(px(72.))
+                    .h(px(3.))
+                    .rounded(px(2.))
+                    .bg(|| theme().muted)
+                    .overflow_hidden()
+                    .child(
+                        view()
+                            .h_full()
+                            .rounded(px(2.))
+                            .bg(|| theme().primary)
+                            .w(|| {
+                                let pct = loading::current().percent.unwrap_or(0) as f32;
+                                relative((pct / 100.0).clamp(0.06, 1.0))
+                            }),
+                    )
+            },
+        ))
 }

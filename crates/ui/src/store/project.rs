@@ -813,7 +813,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             format!("{}{root_display}", nsh_core::t!("loading.opening_project")).into(),
         );
     });
-    super::loading::begin(
+    super::loading::begin_project(
         nsh_core::t!("loading.opening_project"),
         nsh_core::t!("loading.detecting_project"),
         Some(10),
@@ -1068,7 +1068,10 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             tree_view::invalidate(s, true);
                             tree_view::apply_saved_preferences(s);
                         });
-                        super::loading::update(nsh_core::t!("loading.restoring_session"), Some(60));
+                        super::loading::tree_ready(
+                            nsh_core::t!("loading.restoring_session"),
+                            Some(60),
+                        );
                     }
                     LoadStage::SessionReady(payload) => {
                         let SessionPayload {
@@ -1172,7 +1175,10 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             }
                             push_log(s, initial_log);
                         });
-                        super::loading::update(nsh_core::t!("loading.indexing_project"), Some(85));
+                        super::loading::editor_ready(
+                            nsh_core::t!("loading.indexing_project"),
+                            Some(85),
+                        );
                     }
                     LoadStage::Finished {
                         resources,

@@ -1410,8 +1410,22 @@ fn project_tree_body(locate: Signal<u64>, nodes: Memo<Vec<Node>>) -> impl IntoEl
         ))
         .child(rows)
         .child(when(
+            move || store::loading::tree_loading() && nodes.with(Vec::is_empty),
+            || {
+                crate::modals::loading::inline_placeholder("project-tree-loading", || {
+                    let detail = store::loading::current().detail;
+                    if detail.is_empty() {
+                        tr("loading.scanning_files")()
+                    } else {
+                        detail
+                    }
+                })
+            },
+        ))
+        .child(when(
             move || {
-                nodes.with(Vec::is_empty)
+                !store::loading::tree_loading()
+                    && nodes.with(Vec::is_empty)
                     && creating.get().is_none()
                     && matches!(tree_view::mode(), Mode::OpenFiles | Mode::Problems)
             },

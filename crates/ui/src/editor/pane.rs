@@ -87,7 +87,21 @@ pub fn editor_pane() -> impl IntoElement {
                     .child(dynamic(move || layout_node(layout.get(), Vec::new())))
             },
         ))
-        .child(when(move || !occupied.get(), empty_editor))
+        .child(when(
+            move || !occupied.get() && store::loading::editor_loading(),
+            || {
+                view().relative().flex_1().w_full().min_h(px(0.)).child(
+                    crate::modals::loading::inline_placeholder(
+                        "editor-area-loading",
+                        tr("loading.restoring_session"),
+                    ),
+                )
+            },
+        ))
+        .child(when(
+            move || !occupied.get() && !store::loading::editor_loading(),
+            empty_editor,
+        ))
         .child(when(super::conflict::is_open, super::conflict::dialog))
 }
 
