@@ -4176,6 +4176,7 @@ prefs:
 
 structure:
   filter: "篩選符號"
+  inherited: "繼承的成員"
   sort: "依字母排序"
   group: "依類型分組"
   fields: "顯示欄位"

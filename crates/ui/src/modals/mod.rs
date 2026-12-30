@@ -69,6 +69,7 @@ pub(crate) mod cpp;
 pub mod dialogs;
 pub(crate) mod documentation;
 pub mod entry;
+pub(crate) mod file_structure;
 pub(crate) mod folders;
 pub(crate) mod loading;
 pub mod lsp;
@@ -83,6 +84,7 @@ pub use refactor::{refactor_dialog, refactor_preview_dialog, undo_dialog};
 pub use templates::template_modal;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};
+pub(crate) use file_structure::file_structure_modal;
 pub use lsp::{actions_popup, symbol_field, workspace_symbol_modal};
 pub(crate) use navigation::{mnemonic_modal, recent_files_modal, recent_locations_modal};
 

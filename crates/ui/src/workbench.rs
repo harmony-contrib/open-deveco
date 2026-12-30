@@ -163,6 +163,7 @@ actions! {
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "alt+f1", "", document, store::locate_active_file;
         "source.quick_doc", "f1", "f1", document, store::open_quick_documentation;
+        "menu.file_structure", "mod+f12", "", document, store::structure::open_popup;
         "source.quick_def", "alt+space", "alt+space", document, store::open_quick_definition;
         "source.type_info", "ctrl+shift+p", "ctrl+shift+p", always, store::type_info_shortcut;
         "source.parameter_info", "mod+p", "mod+p", always, store::parameter_info_shortcut;
@@ -1560,6 +1561,31 @@ mod tests {
             .insert("window.maximize_tool".into(), String::new());
         for apple in [false, true] {
             assert!(maximize.keys(&prefs, apple).is_empty());
+        }
+    }
+
+    #[test]
+    fn file_structure_popup_shortcut_is_configurable() {
+        let structure = action("menu.file_structure");
+        let mut prefs = KeymapSettings::default();
+        for apple in [false, true] {
+            assert_eq!(structure.keys(&prefs, apple), ["mod+f12"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("menu.file_structure".into(), "ctrl+alt+f".into());
+        for apple in [false, true] {
+            assert_eq!(structure.keys(&prefs, apple), ["ctrl+alt+f"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("menu.file_structure".into(), String::new());
+        for apple in [false, true] {
+            assert!(structure.keys(&prefs, apple).is_empty());
         }
     }
 }

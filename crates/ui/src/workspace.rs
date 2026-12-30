@@ -25,8 +25,8 @@ use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons::Lucide;
 use crate::modals::{
-    actions_popup, local_history_modal, mnemonic_modal, recent_files_modal, recent_locations_modal,
-    symbol_field, workspace_symbol_modal,
+    actions_popup, file_structure_modal, local_history_modal, mnemonic_modal, recent_files_modal,
+    recent_locations_modal, symbol_field, workspace_symbol_modal,
 };
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
@@ -257,6 +257,7 @@ pub fn workspace_shell() -> impl IntoElement {
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
         ))
+        .child(when(store::structure::popup_open, file_structure_modal))
         .child(when(store::navigation::mnemonic_open, mnemonic_modal))
         .child(when(
             store::navigation::recent_locations_open,
