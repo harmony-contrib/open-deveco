@@ -1,0 +1,18 @@
+[package]
+name = "open-deveco-agc-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone AppGallery Connect API adapter for Open-DevEco debug signing"
+
+[[bin]]
+name = "open-deveco-agc-adapter"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
