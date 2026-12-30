@@ -19,7 +19,7 @@ pub(crate) use agc::distribute;
 mod certificates;
 pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;
-pub(crate) use config::module_target;
+pub(crate) use config::{MISSING_SIGNING_CONFIG, has_dynamic_signing_script, module_target};
 mod har;
 mod vault;
 
