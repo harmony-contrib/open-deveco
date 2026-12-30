@@ -13,6 +13,8 @@
 | :--- | :--- |
 | [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、处理 `--headless` 检测并启动 `platform::run_app` |
 | [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`appearance: "system"` 跟随系统明暗偏好，按平台声明 `icon` 资源映射） |
+| [../crates/desktop/src/perf_trace.rs](../crates/desktop/src/perf_trace.rs) | 仅 `perf-trace` 特性编译：按 `OPEN_DEVECO_FRAME_TRACE` 将 GPUI 前台日志的呈现、输入、跳帧与空闲事件写成 JSONL 原始时间戳 |
+| [../crates/desktop/src/perf_report.rs](../crates/desktop/src/perf_report.rs) | `--perf-report` 解析 trace，按精确刷新周期统计帧间隔分位、漏帧、输入延迟与空闲无重绘校验 |
 
 ---
 
@@ -51,6 +53,69 @@
 - 构建二进制：`cargo build -p open-deveco-desktop`
 - 无头检查：`./target/debug/open-deveco --headless`
 - 图形启动：`./target/debug/open-deveco`
+
+## 桌面端 120 FPS 真窗口性能验收
+
+目标是在系统报告 120 Hz 刷新且前台窗口需要连续更新时，每次刷新呈现一次新画面，同时保持静止工作台按需绘制。该验收机制由桌面宿主的可选 `perf-trace` 构建特性、GPUI 前台日志原始事件采集、`--perf-report` 离线统计和 `scripts/perf/acceptance.py` 固定场景脚本组成；不包含任何固定的 60 FPS 假设，也不在仓库文档中保存某次本机测量结果。
+
+### 构建与采集
+
+```bash
+# 仅验收构建启用 GPUI 呈现/输入日志，默认 Release 构建不受影响
+cargo build --release -p open-deveco-desktop --features perf-trace
+
+# 生成可复现的大工程（默认 2000 个树/搜索文件与 5000 行编辑文件；可按需提高 --files）
+python3 scripts/perf/acceptance.py fixture /tmp/open-deveco-perf-fixture --files 10000
+
+# 启动固定时长场景并自动输出聚合报告
+python3 scripts/perf/acceptance.py launch \
+  --project /tmp/open-deveco-perf-fixture \
+  --trace /tmp/open-deveco-perf-trace.jsonl \
+  --phases /tmp/open-deveco-perf-phases.json
+```
+
+- 采集必须使用 Release 构建、可见且已聚焦的窗口，在真实 120 Hz 显示器上执行；记录系统实际刷新率、缩放、窗口像素尺寸与电源/热状态（报告的 `capture` 与 `refresh` 字段来自平台回报）。若显示器低于 120 Hz、窗口失焦或处于低电量/热节流，报告必须如实标注该边界，不能把其它刷新率下的数据当作 120 Hz 已验证。
+- 打开工程后如出现首次信任提示，先信任该 fixture 工程；等待初始同步与后台查询结束后再进入固定场景。`NSH_FPS=1` 由脚本自动设置，如需交叉核对 `nsh::fps` 日志行，先在「设置 → 日志」开启 Info 级别；`nsh::fps` 统计 surface 绘制间隔、tick 与 paint，而原始 trace 记录 GPUI 平台提交完成时间，两者应分开报告。
+- 脚本只生成并操作仓库外的临时工程与 trace；每次重复测量使用新的 trace 文件。`--files 50000` 可用于 #946 的大路径搜索场景，`--files 10000` 覆盖 #945 的万文件枚举规模。
+
+### 固定操作序列
+
+场景按固定阶段和时长执行，热身后再开始分段计时；各阶段由脚本记录 epoch 毫秒边界并写入 phases 文件：
+
+| 阶段 | 时长 | 操作 |
+| :--- | ---: | :--- |
+| `idle-before` | 2 s | 暂停操作，验证静止时无持续重绘 |
+| `editor-scroll` | 6 s | 在 `EditorLarge.ets` 中连续滚动 |
+| `tree-scroll` | 6 s | 连续滚动项目树 |
+| `splitter-drag` | 6 s | 连续拖动工作区分隔条 |
+| `discrete-input` | 4 s | 在 `EditorLarge.ets` 中分段输入并退格单个字符，再点击项目树目录行，采集离散按键/点击到首个可见反馈的延迟 |
+| `editor-scroll-file-change` | 8 s | 连续滚动编辑器的同时，脚本每 250 ms 改写已索引的 `RefreshTarget.ets`（覆盖 #945 单文件变更路径） |
+| `search-files` | 8 s | 在 Search Everywhere 的 Files 页快速输入/退格、滚动结果并让最新查询稳定（覆盖 #946 的合并调度与结果刷新） |
+| `search-close` | 1 s | 按 `Esc` 关闭 Search Everywhere，避免输入框光标闪烁干扰空闲校验 |
+| `idle-after` | 2 s | 暂停操作，再次验证空闲无重绘 |
+
+### 报告指标与判定口径
+
+`OPEN_DEVECO_FRAME_TRACE` 写入 JSONL 原始时间戳：每帧的首次失效、平台帧信号、draw 起止、present 起止、平台刷新周期与绘制阶段；每次输入的开始/结束时间与是否引起失效；跳帧回调原因（如失焦、低电量、热节流、动画限速）；空闲边界、电源转换与日志不连续标记。所有时间均为相对采集起点的单调纳秒，`meta` 记录 epoch 毫秒、平台刷新周期、窗口尺寸/缩放/聚焦状态与电源模式，用于与 phases 文件对齐。
+
+```bash
+# 也可对已有 trace 单独统计，或输出 JSON
+./target/release/open-deveco --perf-report /tmp/open-deveco-perf-trace.jsonl \
+  --phases /tmp/open-deveco-perf-phases.json
+./target/release/open-deveco --perf-report /tmp/open-deveco-perf-trace.jsonl --json
+```
+
+- **实际呈现帧率**：以 GPUI 平台提交返回的 `present_end_ns` 作为呈现时刻，按阶段内首末呈现时间跨度计算 `(帧数 - 1) / 跨度`，并与阶段平均帧数分开报告。
+- **帧间隔**：连续两个呈现时刻之差，按最近秩定义输出 P50 / P95 / P99、最小、最大与均值。
+- **错过的刷新次数与最长连续漏帧**：逐区间使用平台回报的精确 `refresh_ns`（平台缺失时才使用显式 `--refresh-ns` 或 `--refresh-hz`），按 `round(dt / refresh_ns) - 1` 计算错过的刷新时点；累计值为错过的刷新总数，单区间最大值为最长连续漏帧。使用精确报告周期而不是四舍五入的 8.33 ms 作为阈值；没有可用刷新周期的区间单独计数，不伪造漏帧结论。原始时间戳保留后可按实际刷新时点复核。
+- **输入到首个可见反馈**：对每个 `caused_invalidation` 的输入，取输入结束后第一个呈现完成不早于该输入结束时刻的帧，分别统计输入开始到反馈、派发结束到反馈的延迟分布；非失效输入（如纯移动）不混入。阶段内最后一次失效输入到该阶段最后一帧的间隔作为最新结果到达时间参考，前提是该阶段以搜索等最新结果刷新收尾且空闲校验未发现额外重绘。
+- **空闲无重绘**：名称以 `idle` 开头的阶段必须没有呈现帧；报告给出 `PASS` / `FAIL` 或 `NOT VERIFIED`（未提供 idle 阶段）。空闲阶段如出现帧，应结合输入事件与跳帧原因区分应用定时重绘和系统限频。
+- **采集完整性**：`discontinuities` 非零表示事件环被覆盖、trace 不完整，应缩短阶段或重新采集；跳帧原因分布用于区分失焦/系统限频/热节流与应用本身阻塞，避免把窗口失焦计入 120 Hz 结论。
+
+### 无头测试与验证边界
+
+- 无头测试不测量真实呈现时间，而是确定性验证任务调度、失效范围与空闲不重绘：`crates/ui/src/workspace/perf_tests.rs` 覆盖编辑器和项目树连续滚动、分隔条拖动、滚动期间单文件变更不触发全量枚举，以及仅周期定时器运行时工作台不产生提交；`crates/ui/src/plugins/search.rs` 的大文件搜索测试覆盖快速输入合并、最新查询发布、分页与结果滚动。运行入口为 `cargo test -p open-deveco-ui -- --test-threads=1`。
+- 报告的 present 时刻来自 GPUI 平台的提交完成回调，不等同于显示器扫描输出完成；需要硬件级核对时结合 `NSH_FPS=1` 的 `nsh::fps` 统计或平台呈现工具。任何自动化环境如果无法提供真实 120 Hz 聚焦窗口，只能运行无头测试和报告构建/统计逻辑，真实 120 Hz 呈现数据必须标注为未验证，不得用隔离微基准或帧间隔推算替代。
 
 ## 插件 API 1.6
 

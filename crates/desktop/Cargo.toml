@@ -9,6 +9,10 @@ license.workspace = true
 name = "open-deveco"
 path = "src/main.rs"
 
+[features]
+# Optional raw frame/presentation trace used by scripts/perf/acceptance.py.
+perf-trace = ["dep:gpui-fast"]
+
 [[test]]
 name = "plugin_lsp_e2e"
 harness = false
@@ -18,6 +22,7 @@ log.workspace = true
 notify.workspace = true
 nsh-core.workspace = true
 nsh-platform-gpui.workspace = true
+gpui-fast = { workspace = true, optional = true }
 open-deveco-core = { workspace = true, features = ["ide"] }
 open-deveco-ai.workspace = true
 open-deveco-companion = { workspace = true, features = ["server"] }

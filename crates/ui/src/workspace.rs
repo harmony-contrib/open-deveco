@@ -3,6 +3,8 @@
 //! 两侧工具条之间是三栏编辑区和共用的全宽停靠面板，底部保留全局状态栏。
 
 mod docking;
+#[cfg(test)]
+mod perf_tests;
 pub(crate) mod presentation_assistant;
 pub(crate) mod quick_start;
 mod stripes;

@@ -8,6 +8,9 @@
 mod config_watch;
 mod launch;
 mod maintenance;
+mod perf_report;
+#[cfg(feature = "perf-trace")]
+mod perf_trace;
 mod plugins;
 mod tools;
 mod vcs;
@@ -186,13 +189,27 @@ fn main() -> ExitCode {
     {
         Some("--help" | "-h") => {
             println!(
-                "Usage: open-deveco [--] [PROJECT | FILE[:LINE]]...\n       open-deveco --headless | --companion [PORT] | --mcp-stdio WORKSPACE\n       open-deveco --version | --help"
+                "Usage: open-deveco [--] [PROJECT | FILE[:LINE]]...\n       open-deveco --headless | --companion [PORT] | --mcp-stdio WORKSPACE\n       open-deveco --perf-report TRACE [--phases FILE] [--refresh-ns NS | --refresh-hz HZ] [--json]\n       open-deveco --version | --help"
             );
             return ExitCode::SUCCESS;
         }
         Some("--version" | "-V") => {
             println!("Open-DevEco {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
+        }
+        Some("--perf-report") => {
+            let result = perf_report::parse_args(std::env::args_os().skip(2))
+                .and_then(perf_report::run_report);
+            return match result {
+                Ok(output) => {
+                    println!("{output}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         _ => {}
     }
@@ -339,6 +356,11 @@ fn main() -> ExitCode {
     open_deveco_ui::set_confirm_exit(true);
     open_deveco_ui::set_use_system_language(true);
     set_app_services(services);
+    #[cfg(not(feature = "perf-trace"))]
+    if std::env::var_os("OPEN_DEVECO_FRAME_TRACE").is_some_and(|value| !value.is_empty()) {
+        log::warn!("OPEN_DEVECO_FRAME_TRACE requires a build with --features perf-trace");
+        eprintln!("OPEN_DEVECO_FRAME_TRACE requires a build with --features perf-trace");
+    }
     log::info!("Launching Open-DevEco GPUI desktop window");
     let mut root = platform::Root::of::<open_deveco_ui::App>().url_schemes(["file"]);
     if cfg!(target_os = "linux") {
@@ -358,6 +380,8 @@ fn main() -> ExitCode {
             ..Default::default()
         }),
     );
+    #[cfg(feature = "perf-trace")]
+    perf_trace::finish();
     profiler.cancel_capture();
     dap.shutdown_device_sessions();
     if let Some(emulators) = device.emulators() {

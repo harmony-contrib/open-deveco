@@ -27,7 +27,7 @@ impl NativeComponent for Zoom {
         &mut self,
         name: &str,
         value: Option<&serde_json::Value>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) {
         let Some(percent) = value.and_then(serde_json::Value::as_u64) else {
@@ -36,6 +36,10 @@ impl NativeComponent for Zoom {
         if name != "percent" {
             return;
         }
+        #[cfg(feature = "perf-trace")]
+        crate::perf_trace::install_from_app(window, cx);
+        #[cfg(not(feature = "perf-trace"))]
+        let _ = window;
         self.0.load_fonts(|| cx.text_system().all_font_names());
         // Prop delivery already borrows a GPUI window. Update the root
         // after that borrow ends, including when a child requested zoom.

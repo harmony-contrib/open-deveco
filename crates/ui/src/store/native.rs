@@ -484,7 +484,11 @@ fn poll_configure() {
         return;
     }
     if super::trust::safe_mode_active() {
-        state().update(|s| s.cmake_queue.clear());
+        // Safe mode must not notify observers every polling tick when the
+        // queue is already empty; only clear when something was queued.
+        if !state().with_untracked(|s| s.cmake_queue.is_empty()) {
+            state().update(|s| s.cmake_queue.clear());
+        }
         return;
     }
     if !state().with_untracked(|s| !s.cmake_queue.is_empty() && s.activity().is_none()) {

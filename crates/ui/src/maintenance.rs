@@ -200,11 +200,14 @@ fn sample() {
             let Ok(value) = result else { return };
             let mb = value.map(|v| v / (1024 * 1024));
             let warn = mb.is_some_and(|n| memory_alert(&settings, n));
-            let alert = warn && !state().with_untracked(|s| s.warned);
-            state().update(|s| {
-                s.memory = mb;
-                s.warned = warn;
-            });
+            let (alert, changed) =
+                state().with_untracked(|s| (warn && !s.warned, s.memory != mb || s.warned != warn));
+            if changed {
+                state().update(|s| {
+                    s.memory = mb;
+                    s.warned = warn;
+                });
+            }
             if alert && projects::active() {
                 show(Notice::Memory(mb.unwrap_or_default()));
             }

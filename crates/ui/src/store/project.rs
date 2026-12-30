@@ -3780,6 +3780,80 @@ pub(crate) fn seed_sample_workspace_tree() {
     });
 }
 
+/// Seeds a deterministic large workspace for continuous-interaction tests.
+#[cfg(test)]
+pub(crate) fn seed_perf_workspace(
+    root: PathBuf,
+    tree_files: usize,
+    editor_content: &str,
+    safe_mode: bool,
+) {
+    const EDITOR_REL: &str = "entry/src/main/ets/pages/EditorLarge.ets";
+    let mut specs: Vec<(String, bool)> = vec![
+        ("entry".into(), true),
+        ("entry/src".into(), true),
+        ("entry/src/main".into(), true),
+        ("entry/src/main/ets".into(), true),
+        ("entry/src/main/ets/pages".into(), true),
+        (EDITOR_REL.into(), false),
+    ];
+    let mut dirs = HashSet::new();
+    for index in 0..tree_files {
+        let feature = format!("entry/src/main/ets/feature{:04}", index / 100);
+        if dirs.insert(feature.clone()) {
+            specs.push((feature.clone(), true));
+            specs.push((format!("{feature}/pages"), true));
+        }
+        specs.push((format!("{feature}/pages/CartItem{index:06}.ets"), false));
+    }
+    specs.sort_by_key(|item| item.0.clone());
+    let (tree, mut files, mut collapsed) = assemble_tree(std::slice::from_ref(&root), |_| {
+        Ok(specs
+            .iter()
+            .map(|(path, is_dir)| ProjectTreeItem {
+                relative_path: path.clone(),
+                name: path.rsplit('/').next().unwrap_or(path.as_str()).into(),
+                parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+                depth: path.matches('/').count(),
+                is_dir: *is_dir,
+                language: None,
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
+            })
+            .collect())
+    })
+    .unwrap();
+    collapsed.retain(|id| !id.contains("/ets/feature"));
+    let editor_path = root.join(EDITOR_REL);
+    let shared: SharedString = editor_content.to_owned().into();
+    for file in &mut files {
+        file.content = Some(if file.full_path == editor_path {
+            shared.clone()
+        } else {
+            "const value = 1;".into()
+        });
+    }
+    let active = files
+        .iter()
+        .position(|file| file.full_path == editor_path)
+        .unwrap_or(0);
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.name = "PerfWorkspace".into();
+        s.project.root = root;
+        s.safe_mode = safe_mode;
+        s.files = files;
+        s.tree_nodes = tree;
+        s.collapsed_dirs = collapsed;
+        s.active_file_index = Some(active);
+        s.open_tabs = vec![active];
+        s.active_left_tab = LeftToolTab::Project;
+        reveal_active_ancestors(s);
+    });
+    super::editor::record_disk_baseline(editor_path, shared);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

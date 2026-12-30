@@ -715,6 +715,7 @@ Refactor / Generate 菜单新增 Wrap With、Remove Wrap、Generate ArkTSDoc、I
 - **退出确认与系统语言**：桌面宿主在 Linux 内联窗口下使用 `QuitMode::Explicit`。通过 `open_deveco_ui::set_confirm_exit(bool)` 在关闭主窗口或点击退出菜单时弹出确认框（基于 `on_quit_request` / `cancel_quit_request()`），避免误退出；通过 `open_deveco_ui::set_use_system_language(bool)` 让桌面端默认跟随系统语言（无头测试保持默认 `zh-CN`）。关于弹窗提供可点击的开发者链接。
 - **独立弹窗与 API 参考窗口**：macOS 无边框 `WindowKind::Dialog` 窗口在标题栏渲染显式关闭按钮（`dialog-window-close`）。API 参考窗口（`panels/source/api.rs`）统一为单一标题栏，恢复工程会话时不再自动弹出独立的 `Mode::Window` API 参考窗口。
 - **渲染与轮询性能**：普通源码保存触发 `refresh_changed_files` 时跳过全量 `index_resources()`；移除重复的 `ohpm`（工作区级）与 `emulator::poll` 定时器；Previewer 通过 `computed` 键收窄响应式依赖；Profiler 火焰图将单屏渲染块数限制为 `1200`（超出部分显示 `+N` 标记）并避免逐块 `to_lowercase()` 分配。
+- **交互失效范围与空闲绘制覆盖**：无头测试覆盖项目树、编辑器连续滚动与分隔条拖动时列表绑定/编辑器实例不被无关失效重建，滚动期间已知单文件变更保持增量刷新（不枚举工程文件），以及仅有周期轮询定时器时工作台不产生新的提交；Search Everywhere 大文件测试覆盖快速输入合并与最新结果刷新。真实高刷屏呈现数据按[桌面端 120 FPS 真窗口性能验收](module-desktop.md#桌面端-120-fps-真窗口性能验收)在硬件上单独采集。
 - **工程与设备显示**：当工程目录名与 `oh-package.json5` 中的 `name` 仅在 ASCII 大小写上不同时，界面标题优先显示目录名。`discover_devices` 在后台线程调用 `DeviceService::device_hardware` 回填设备的 API 版本与兜底名称。非 Git 目录下的 `vcs.git` 菜单保留初始化仓库、补丁分组与操作入口。
 - **同步失败横幅**：编辑窗格顶部新增 `BannerProvider::SyncFailed` 横幅，展示 `IdeState.sync_error` 详情并提供「重试」与「打开日志」操作。
 - **菜单与上下文操作扩展**：

@@ -124,6 +124,8 @@ nsh-testing = { version = "0.10.0", default-features = false }
 nsh-platform-harmonyos = { version = "0.10.0", default-features = false, features = ["clipboard", "editor", "highlight"] }
 napi-build-ohos = "1.2"
 nsh-platform-gpui = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg"] }
+# Optional GPUI journal profiling support for the desktop 120 FPS acceptance trace (`--features perf-trace`).
+gpui-fast = { version = "0.1.24", default-features = false, features = ["profiler"] }
 
 # UI 构建时将 Lucide 图标编译为 NSH 可直接使用的 SVG 数据 URI。
 lucide-static-svg = "=1.92.0"
