@@ -663,6 +663,11 @@ pub(super) struct IdeState {
     recent_locations_query: String,
     recent_locations_changed_only: bool,
     recent_locations_selected: usize,
+    show_recent_files_modal: bool,
+    recent_files_query: String,
+    recent_files_changed_only: bool,
+    recent_files_selected: usize,
+    recent_files_return_focus: crate::controls::viewport::InputFocus,
     show_mnemonic_modal: bool,
     mnemonic_description: String,
     local_history: Vec<LocalHistorySnapshot>,
@@ -1050,6 +1055,11 @@ impl Default for IdeState {
             recent_locations_query: String::new(),
             recent_locations_changed_only: false,
             recent_locations_selected: 0,
+            show_recent_files_modal: false,
+            recent_files_query: String::new(),
+            recent_files_changed_only: false,
+            recent_files_selected: 0,
+            recent_files_return_focus: Default::default(),
             show_mnemonic_modal: false,
             mnemonic_description: String::new(),
             local_history: Vec::new(),
@@ -1109,6 +1119,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.showing_actions
             || s.show_workspace_symbol_modal
             || s.show_recent_locations_modal
+            || s.show_recent_files_modal
             || s.show_mnemonic_modal
             || s.local_history_modal.is_some()
             || s.module_load_dialog.is_some()

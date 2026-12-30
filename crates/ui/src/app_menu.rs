@@ -660,6 +660,19 @@ fn view_menu() -> Item {
         action("menu.open_profiler", store::trigger_profiler),
         action("menu.toggle_bottom_panel", store::toggle_bottom_panel),
         action("menu.toggle_right_panel", store::toggle_right_panel),
+        Item::separator(),
+        action(
+            "navigation.recent_files",
+            store::navigation::open_recent_files,
+        ),
+        action(
+            "navigation.recent_changed_files",
+            store::navigation::open_recent_changed_files,
+        ),
+        action(
+            "navigation.recent_locations",
+            store::navigation::open_recent_locations,
+        ),
     ]);
     menu("menu.view", entries)
 }
@@ -922,6 +935,14 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     store::navigation::has_marks(),
                     "navigation.previous",
                     store::navigation::previous_bookmark,
+                ),
+                action(
+                    "navigation.recent_files",
+                    store::navigation::open_recent_files,
+                ),
+                action(
+                    "navigation.recent_changed_files",
+                    store::navigation::open_recent_changed_files,
                 ),
                 action(
                     "navigation.recent_locations",

@@ -16,6 +16,7 @@ struct Location {
 
 const SNIPPET_RADIUS: usize = 4;
 const RECENT_LOCATION_LIMIT: usize = 50;
+const RECENT_FILE_LIMIT: usize = 50;
 
 /// A code position captured for the Recent Locations switcher with a
 /// snapshot of up to four surrounding lines.
@@ -30,6 +31,14 @@ pub(crate) struct RecentLocation {
     pub seq: u64,
 }
 
+/// A file-level recent entry, deduplicated by full path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecentFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub location: String,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
     back: VecDeque<Location>,
@@ -42,6 +51,10 @@ pub(super) struct Navigation {
     lists_dirty: bool,
     lists_loaded_for: Option<PathBuf>,
     recent: VecDeque<PathBuf>,
+    /// Recently opened or focused files, deduplicated by path (most recent first).
+    recent_files: VecDeque<PathBuf>,
+    /// Recently edited files, deduplicated by path (most recent edit first).
+    recent_changed: VecDeque<PathBuf>,
     cycling: Vec<PathBuf>,
     last_edit: Option<Location>,
     recent_locations: VecDeque<RecentLocation>,
@@ -75,7 +88,12 @@ impl Navigation {
     /// Reconcile only after a successful rescan has added supplemental files.
     /// A new file at a previously removed path must not inherit its bookmarks.
     pub(super) fn retain_files<'a>(&mut self, files: impl Iterator<Item = &'a Path>) {
-        if self.marks.is_empty() && self.back.is_empty() && self.forward.is_empty() {
+        if self.marks.is_empty()
+            && self.back.is_empty()
+            && self.forward.is_empty()
+            && self.recent_files.is_empty()
+            && self.recent_changed.is_empty()
+        {
             return;
         }
         let paths: std::collections::HashSet<_> = files.collect();
@@ -87,6 +105,10 @@ impl Navigation {
         }
         self.recent_locations
             .retain(|location| paths.contains(location.path.as_path()));
+        self.recent_files
+            .retain(|path| paths.contains(path.as_path()));
+        self.recent_changed
+            .retain(|path| paths.contains(path.as_path()));
         self.back.retain(|p| paths.contains(p.path.as_path()));
         self.forward.retain(|p| paths.contains(p.path.as_path()));
     }
@@ -138,11 +160,35 @@ impl Navigation {
         self.recent_locations.truncate(RECENT_LOCATION_LIMIT);
     }
 
+    fn push_recent_file(list: &mut VecDeque<PathBuf>, path: &Path) {
+        list.retain(|item| item != path);
+        list.push_front(path.to_path_buf());
+        list.truncate(RECENT_FILE_LIMIT);
+    }
+
+    /// Record a file the user opened or focused. Re-visiting an already
+    /// recorded path only moves its single entry to the front.
+    pub(super) fn visit_file(&mut self, path: &Path) {
+        Self::push_recent_file(&mut self.recent_files, path);
+    }
+
+    /// Record an edit without adding another entry for each edited position.
+    pub(super) fn changed_file(&mut self, path: &Path) {
+        Self::push_recent_file(&mut self.recent_files, path);
+        Self::push_recent_file(&mut self.recent_changed, path);
+    }
+
+    fn dedup_paths(list: &mut VecDeque<PathBuf>) {
+        let mut seen = BTreeSet::new();
+        list.retain(|path| seen.insert(path.clone()));
+    }
+
     pub(super) fn visit_tab(&mut self, path: &Path) {
         self.cycling.clear();
         self.recent.retain(|item| item != path);
         self.recent.push_front(path.to_path_buf());
         self.recent.truncate(128);
+        self.visit_file(path);
     }
 
     pub(super) fn rename(&mut self, old: &Path, new: &Path) {
@@ -151,6 +197,17 @@ impl Navigation {
                 *path = new.to_path_buf();
             }
         }
+        for path in self
+            .recent_files
+            .iter_mut()
+            .chain(self.recent_changed.iter_mut())
+        {
+            if path == old {
+                *path = new.to_path_buf();
+            }
+        }
+        Self::dedup_paths(&mut self.recent_files);
+        Self::dedup_paths(&mut self.recent_changed);
         for p in self.back.iter_mut().chain(self.forward.iter_mut()) {
             if p.path == old {
                 p.path = new.to_path_buf();
@@ -588,6 +645,12 @@ pub(super) fn install(s: &mut IdeState, mut bookmarks: Vec<Bookmark>) {
     };
     sync_lists_from_marks(&mut nav);
     s.navigation = nav;
+    // Recent files belong to the project session and must not leak into the next one.
+    s.show_recent_files_modal = false;
+    s.recent_files_query.clear();
+    s.recent_files_changed_only = false;
+    s.recent_files_selected = 0;
+    s.recent_files_return_focus = Default::default();
 }
 
 /// Load persisted bookmarks for the current project root into state.
@@ -1315,6 +1378,162 @@ pub(crate) fn choose_recent_location(index: usize) -> bool {
     true
 }
 
+pub(crate) fn recent_files_open() -> bool {
+    state().with(|s| s.show_recent_files_modal)
+}
+fn open_recent_files_modal(changed_only: bool) {
+    let return_focus = crate::controls::viewport::InputFocus::capture();
+    state().update(|s| {
+        s.show_recent_files_modal = true;
+        s.recent_files_query.clear();
+        s.recent_files_changed_only = changed_only;
+        s.recent_files_selected = 0;
+        s.recent_files_return_focus = return_focus;
+    });
+}
+pub(crate) fn open_recent_files() {
+    open_recent_files_modal(false);
+}
+pub(crate) fn open_recent_changed_files() {
+    open_recent_files_modal(true);
+}
+fn hide_recent_files() -> Option<crate::controls::viewport::InputFocus> {
+    let focus = state().with_untracked(|s| {
+        s.show_recent_files_modal
+            .then_some(s.recent_files_return_focus)
+    });
+    state().update(|s| {
+        if s.show_recent_files_modal {
+            s.show_recent_files_modal = false;
+            s.recent_files_return_focus = Default::default();
+        }
+        s.recent_files_changed_only = false;
+    });
+    focus
+}
+fn restore_recent_files_focus(focus: crate::controls::viewport::InputFocus) {
+    crate::projects::after_render(move || {
+        if crate::modals::is_open() {
+            return;
+        }
+        if focus == crate::controls::viewport::InputFocus::None {
+            crate::plugins::EditorTarget::active().focus_source();
+        } else {
+            focus.restore();
+        }
+    });
+}
+pub(crate) fn close_recent_files() {
+    if let Some(focus) = hide_recent_files() {
+        restore_recent_files_focus(focus);
+    }
+}
+pub(crate) fn recent_files_query() -> String {
+    state().with(|s| s.recent_files_query.clone())
+}
+pub(crate) fn set_recent_files_query(value: String) {
+    state().update(|s| {
+        s.recent_files_query = value;
+        s.recent_files_selected = 0;
+    });
+}
+pub(crate) fn recent_files_changed_only() -> bool {
+    state().with(|s| s.recent_files_changed_only)
+}
+pub(crate) fn toggle_recent_files_changed_only() {
+    state().update(|s| {
+        s.recent_files_changed_only = !s.recent_files_changed_only;
+        s.recent_files_selected = 0;
+    });
+}
+
+fn recent_file_row(path: &Path) -> RecentFile {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file")
+        .to_owned();
+    let location = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+    RecentFile {
+        path: path.to_path_buf(),
+        name,
+        location,
+    }
+}
+
+pub(crate) fn recent_files() -> Vec<RecentFile> {
+    let query = recent_files_query().trim().to_lowercase();
+    state().with(|s| {
+        let changed_only = s.recent_files_changed_only;
+        let source = if changed_only {
+            &s.navigation.recent_changed
+        } else {
+            &s.navigation.recent_files
+        };
+        source
+            .iter()
+            .filter(|path| s.files.iter().any(|file| &file.full_path == *path))
+            .filter(|path| {
+                if query.is_empty() {
+                    return true;
+                }
+                let text = path.to_string_lossy();
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                crate::plugins::fuzzy_score(&query, &text).is_some()
+                    || crate::plugins::fuzzy_score(&query, name).is_some()
+            })
+            .map(|path| recent_file_row(path))
+            .collect()
+    })
+}
+
+pub(crate) fn recent_files_selected() -> usize {
+    state().with(|s| s.recent_files_selected)
+}
+pub(crate) fn move_recent_files_selection(delta: isize) {
+    let len = recent_files().len();
+    if len == 0 {
+        return;
+    }
+    state().update(|s| {
+        let current = s.recent_files_selected.min(len - 1) as isize;
+        let next = (current + delta).rem_euclid(len as isize) as usize;
+        s.recent_files_selected = next;
+    });
+}
+pub(crate) fn choose_recent_file(index: usize) -> bool {
+    let Some(file) = recent_files().get(index).cloned() else {
+        return false;
+    };
+    let return_focus = hide_recent_files();
+    let opened = match state().with(|s| {
+        s.files
+            .iter()
+            .position(|entry| entry.full_path == file.path)
+    }) {
+        Some(index) => {
+            if state().with(|s| s.open_tabs.contains(&index)) {
+                crate::editor::activate_open_tab(index);
+            } else {
+                crate::editor::activate_file(index);
+            }
+            true
+        }
+        None => super::try_open_diagnostic_location(file.path.clone(), 1, 1),
+    };
+    if !opened && let Some(focus) = return_focus {
+        restore_recent_files_focus(focus);
+    }
+    opened
+}
+
 pub(crate) fn can_last_edit() -> bool {
     state().with(|s| s.navigation.last_edit.is_some())
 }
@@ -1324,6 +1543,7 @@ pub(crate) fn last_edit() {
     }
 }
 pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
+    nav.changed_file(path);
     let equal = old
         .split('\n')
         .zip(new.split('\n'))
@@ -1382,6 +1602,55 @@ pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recent_files_dedupe_track_edits_rename_and_remove_missing_paths() {
+        let mut nav = Navigation::default();
+        let a = Path::new("pkgA/Index.ets");
+        let b = Path::new("pkgB/Index.ets");
+        let c = Path::new("C.ets");
+        let renamed = Path::new("pkgA/Renamed.ets");
+        let list = |paths: &VecDeque<PathBuf>| paths.iter().cloned().collect::<Vec<_>>();
+        for path in [a, b, c] {
+            nav.visit_file(path);
+        }
+        assert_eq!(
+            list(&nav.recent_files),
+            vec![c.to_path_buf(), b.to_path_buf(), a.to_path_buf()]
+        );
+        nav.changed_file(a);
+        edited(&mut nav, a, "one\ntwo", "one\nchanged");
+        nav.changed_file(a);
+        assert_eq!(
+            list(&nav.recent_files),
+            vec![a.to_path_buf(), c.to_path_buf(), b.to_path_buf()]
+        );
+        assert_eq!(list(&nav.recent_changed), vec![a.to_path_buf()]);
+        assert_eq!(nav.recent_files.len(), 3);
+        assert_eq!(nav.recent_changed.len(), 1);
+
+        nav.visit_file(renamed);
+        nav.changed_file(renamed);
+        nav.rename(a, renamed);
+        assert_eq!(
+            list(&nav.recent_files),
+            vec![renamed.to_path_buf(), c.to_path_buf(), b.to_path_buf()]
+        );
+        assert_eq!(list(&nav.recent_changed), vec![renamed.to_path_buf()]);
+        assert!(!nav.recent_files.iter().any(|path| path == a));
+
+        nav.retain_files([b, renamed].into_iter());
+        assert_eq!(
+            list(&nav.recent_files),
+            vec![renamed.to_path_buf(), b.to_path_buf()]
+        );
+        assert_eq!(list(&nav.recent_changed), vec![renamed.to_path_buf()]);
+
+        let mut only_recent = Navigation::default();
+        only_recent.visit_file(c);
+        only_recent.retain_files(std::iter::empty());
+        assert!(only_recent.recent_files.is_empty());
+    }
+
     #[test]
     fn navigation_requires_a_real_utf16_caret() {
         let text = "one\n📦abc\n";
@@ -1908,6 +2177,159 @@ mod tests {
         app.wait_for("Run Bookmark Lists Store Check")?;
         app.press("Run Bookmark Lists Store Check")?;
         app.wait_for("bookmark-lists-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn recent_files_reopen_closed_files_filter_changes_and_scope_to_project() -> Result<(), String>
+    {
+        use nsh_core::prelude::*;
+
+        #[component]
+        fn RecentFilesFlowHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            let done = signal(false);
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Recent Files Flow",
+                    move || {
+                        state().update(|s| *s = IdeState::default());
+                        super::super::seed_project_root(PathBuf::from("/samples/recent-files-956"));
+                        super::super::editor::seed_test_files(&[
+                            ("pkgA/Index.ets", "a1\na2\na3\na4\na5", false, false),
+                            ("pkgB/Index.ets", "b1\nb2\nb3", false, false),
+                            ("C.ets", "c1\nc2", false, false),
+                        ]);
+                        super::super::editor::select_file(0);
+                        super::super::update_active_content("a1\na2\nedit1\na4\na5".into());
+                        super::super::set_editor_cursor_pos(4, 1);
+                        super::super::update_active_content("a1\na2\nedit1\na4\nedit2".into());
+                        super::super::editor::select_file(1);
+                        super::super::editor::select_file(2);
+                        state().update(|s| s.files[0].dirty = false);
+                        super::super::editor::close_tab(0);
+                        assert_eq!(state().with(|s| s.open_tabs.clone()), vec![1, 2]);
+
+                        // A edited at two positions is still one file-level entry.
+                        let rows = recent_files();
+                        assert_eq!(
+                            rows.iter()
+                                .filter(|row| row.path == Path::new("pkgA/Index.ets"))
+                                .count(),
+                            1
+                        );
+                        assert!(rows.iter().any(|row| row.path == Path::new("C.ets")));
+
+                        // Duplicate basenames stay distinct and path search picks one.
+                        set_recent_files_query("pkgA".into());
+                        let filtered = recent_files();
+                        assert_eq!(filtered.len(), 1);
+                        assert_eq!(filtered[0].name, "Index.ets");
+                        assert_eq!(filtered[0].path, Path::new("pkgA/Index.ets"));
+                        assert!(choose_recent_file(0));
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+                        assert!(state().with(|s| s.open_tabs.contains(&0)));
+
+                        // Recently Changed Files excludes browse-only files.
+                        set_recent_files_query(String::new());
+                        open_recent_changed_files();
+                        assert!(recent_files_changed_only());
+                        assert_eq!(
+                            recent_files()
+                                .into_iter()
+                                .map(|row| row.path)
+                                .collect::<Vec<_>>(),
+                            vec![PathBuf::from("pkgA/Index.ets")]
+                        );
+                        close_recent_files();
+
+                        // Choosing a file open in another split focuses that
+                        // group instead of duplicating the tab.
+                        super::super::editor::split_and_move_tab(
+                            1,
+                            GroupId::PRIMARY,
+                            super::super::SplitDirection::Right,
+                        );
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+                        let primary_before = super::super::groups::group_tabs(GroupId::PRIMARY);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+                        set_recent_files_query("pkgB".into());
+                        let rows = recent_files();
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows[0].path, Path::new("pkgB/Index.ets"));
+                        assert!(choose_recent_file(0));
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            primary_before
+                        );
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+
+                        // Rename updates both lists once.
+                        set_recent_files_query(String::new());
+                        state().update(|s| {
+                            let old = PathBuf::from("pkgA/Index.ets");
+                            let new = PathBuf::from("pkgA/Main.ets");
+                            if let Some(file) = s.files.iter_mut().find(|f| f.full_path == old) {
+                                file.full_path = new.clone();
+                                file.path = "pkgA/Main.ets".into();
+                                file.display_name = "Main.ets".into();
+                            }
+                            s.navigation.rename(&old, &new);
+                        });
+                        assert_eq!(
+                            recent_files()
+                                .iter()
+                                .filter(|row| row.path == Path::new("pkgA/Main.ets"))
+                                .count(),
+                            1
+                        );
+                        assert!(
+                            !recent_files()
+                                .iter()
+                                .any(|row| row.path == Path::new("pkgA/Index.ets"))
+                        );
+
+                        // A removed file is pruned from both lists.
+                        state().update(|s| {
+                            let keep: Vec<PathBuf> = s
+                                .files
+                                .iter()
+                                .filter(|file| file.full_path != Path::new("pkgA/Main.ets"))
+                                .map(|file| file.full_path.clone())
+                                .collect();
+                            s.navigation.retain_files(keep.iter().map(PathBuf::as_path));
+                        });
+                        open_recent_changed_files();
+                        assert!(!recent_files().iter().any(|row| row.name == "Main.ets"));
+                        close_recent_files();
+
+                        // Project switch resets file history and a stale picker.
+                        open_recent_files();
+                        state().update(|s| install(s, Vec::new()));
+                        assert!(!recent_files_open());
+                        assert!(recent_files().is_empty());
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("recent-files-flow-ok")))
+        }
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentFilesFlowHarness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Recent Files Flow")?;
+        app.press("Run Recent Files Flow")?;
+        app.wait_for("recent-files-flow-ok")?;
         Ok(())
     }
 }

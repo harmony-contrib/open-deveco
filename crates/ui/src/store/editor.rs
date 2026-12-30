@@ -1303,6 +1303,7 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
         }
         let switched = prev_idx != Some(index);
         s.active_file_index = Some(index);
+        s.navigation.visit_file(&full_path);
         enforce_tab_limit(s, group);
         super::project::reveal_active_ancestors(s);
         if switched && record {
@@ -3183,6 +3184,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
             let group = s.groups.focused;
             s.join_group(idx, group);
             s.active_file_index = Some(idx);
+            s.navigation.visit_file(&file);
             super::navigation::request(s, line, column);
             if !raster {
                 record_disk_baseline(file.clone(), text.clone().into());

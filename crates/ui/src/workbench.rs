@@ -325,6 +325,8 @@ actions! {
         "appearance.zoom_out", "ctrl+alt+-", "ctrl+alt+-", || display::can_step(-1), || display::step(-1);
         "appearance.zoom_reset", "ctrl+alt+0", "ctrl+alt+0", || display::can_step(0), || display::step(0);
         "appearance.ui_font", "", "", always, store::open_preferences;
+        "navigation.recent_files", "mod+e", "", always, store::navigation::open_recent_files;
+        "navigation.recent_changed_files", "", "", always, store::navigation::open_recent_changed_files;
         "appearance.presentation_mode", "mod+alt+shift+p", "mod+alt+shift+p", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_mode;
         "appearance.zen_mode", "mod+alt+shift+z", "mod+alt+shift+z", || store::current_screen() == store::AppScreen::Workspace, store::toggle_zen_mode;
         "appearance.compact_mode", "", "", || store::current_screen() == store::AppScreen::Workspace, store::toggle_compact_mode;
