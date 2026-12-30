@@ -1,10 +1,12 @@
 mod profiles;
+mod scopes;
 use super::*;
 use crate::controls::{
     config_menu, config_menu_labelled, config_menu_with_test_id, menu_action, option_checkbox,
 };
 use crate::store::quality_settings as quality;
-use open_deveco_core::{IdePreferences, PullStrategy};
+use open_deveco_core::model::InspectionScope;
+use open_deveco_core::{IdePreferences, LintRuleInfo, LintRuleScope, PullStrategy};
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
     use SettingsPage::*;
@@ -70,6 +72,10 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "settings.inspections",
             "settings.inspections_disable_new",
             "settings.inspections_disable_new_hint",
+            "settings.inspection_scope_all",
+            "settings.inspection_scope_edit",
+            "settings.inspection_scope_remove",
+            "settings.inspection_scopes_title",
             "editor_options.profile",
             "editor_options.manage_profiles",
             "editor_options.copy_profile",
@@ -1395,11 +1401,22 @@ fn inspections() -> View {
         return view().w_full().child(project_required());
     }
     let rules = quality::inspections();
-    let panel = view().w_full().flex_col().gap_3().child(
-        text(tr("settings.inspections_desc"))
-            .text_size(px(12.5))
-            .text_color(|| theme().muted_foreground),
-    );
+    let scopes_open: Signal<bool> = signal(false);
+    let panel = view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(
+            text(tr("settings.inspections_desc"))
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(tr("settings.inspections_scope_desc"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        );
     if let Some(error) = rules.with_untracked(|d| d.error.clone()) {
         return panel.child(
             text(error)
@@ -1448,6 +1465,7 @@ fn inspections() -> View {
                 ),
         )
         .child(dynamic(move || {
+            let scope_defs = quality::scopes::current();
             let needle = filter.get().trim().to_lowercase();
             let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
             for (index, (group, code)) in codes.iter().enumerate() {
@@ -1486,13 +1504,14 @@ fn inspections() -> View {
                             .text_color(move || theme().foreground),
                     );
                 for (idx, code) in entries {
-                    card = card.child(inspection_rule(rules, idx, code));
+                    card = card.child(inspection_rule(rules, idx, code, &scope_defs, scopes_open));
                 }
                 container = container.child(card);
             }
             container.into_element()
         }))
         .child(profiles::policy(rules))
+        .child(scopes::dialog(scopes_open))
 }
 
 fn highlight_label(style: open_deveco_core::EditorHighlightStyle) -> SharedString {
@@ -1507,10 +1526,47 @@ fn highlight_label(style: open_deveco_core::EditorHighlightStyle) -> SharedStrin
     })()
 }
 
+fn selected_rule_severity(
+    rules: Signal<quality::Draft<Vec<LintRuleInfo>>>,
+    index: usize,
+) -> Option<open_deveco_core::DiagnosticSeverity> {
+    let selection = quality::scopes::selected(index);
+    rules.with(|d| {
+        let rule = d.value.get(index)?;
+        match selection {
+            quality::scopes::RuleScopeSelection::All => Some(rule.severity),
+            quality::scopes::RuleScopeSelection::Patterns(files) => Some(
+                rule.scopes
+                    .iter()
+                    .find(|scope| scope.files == files)
+                    .map(|scope| {
+                        if scope.enabled {
+                            scope.severity
+                        } else {
+                            rule.severity
+                        }
+                    })
+                    .unwrap_or(rule.severity),
+            ),
+        }
+    })
+}
+
+fn rule_scope_label(index: usize) -> SharedString {
+    match quality::scopes::selected(index) {
+        quality::scopes::RuleScopeSelection::All => tr("settings.inspection_scope_all")(),
+        quality::scopes::RuleScopeSelection::Patterns(files) => {
+            scopes::scope_menu_label(&quality::scopes::current(), &files)
+        }
+    }
+}
+
 fn inspection_rule(
-    rules: Signal<quality::Draft<Vec<open_deveco_core::LintRuleInfo>>>,
+    rules: Signal<quality::Draft<Vec<LintRuleInfo>>>,
     index: usize,
     code: &str,
+    scope_defs: &[InspectionScope],
+    scopes_open: Signal<bool>,
 ) -> View {
     use open_deveco_core::DiagnosticSeverity::*;
     use open_deveco_core::EditorHighlightStyle;
@@ -1520,12 +1576,86 @@ fn inspection_rule(
         (Information, "interaction.info"),
         (Hint, "settings.inspection_hint"),
     ];
-    let current = move || rules.with(|d| d.value.get(index).map(|r| r.severity));
     let rule_code: SharedString = code.to_owned().into();
     let checkbox_code = rule_code.clone();
     let severity_code = rule_code.clone();
     let highlight_code = rule_code.clone();
     let highlight = computed(move || quality::highlight_style(&highlight_code));
+    let rule_scopes = rules.with_untracked(|d| {
+        d.value
+            .get(index)
+            .map(|rule| rule.scopes.clone())
+            .unwrap_or_default()
+    });
+    let choices = scopes::scope_choices(scope_defs, &rule_scopes);
+    let mut scope_items: Vec<AnyElement> = Vec::new();
+    scope_items.push(
+        crate::controls::icon_menu_radio_action(
+            move || quality::scopes::selected(index) == quality::scopes::RuleScopeSelection::All,
+            tr("settings.inspection_scope_all"),
+            move || quality::scopes::select(index, quality::scopes::RuleScopeSelection::All),
+        )
+        .into_element(),
+    );
+    for (files, label) in choices {
+        let checked_files = files.clone();
+        scope_items.push(
+            crate::controls::icon_menu_radio_action(
+                move || {
+                    quality::scopes::selected(index)
+                        == quality::scopes::RuleScopeSelection::Patterns(checked_files.clone())
+                },
+                move || label.clone(),
+                move || {
+                    quality::scopes::select(
+                        index,
+                        quality::scopes::RuleScopeSelection::Patterns(files.clone()),
+                    )
+                },
+            )
+            .into_element(),
+        );
+    }
+    scope_items.push(crate::controls::menu_divider().into_element());
+    scope_items.push(
+        crate::controls::menu_action(tr("settings.inspection_scope_edit"), move || {
+            scopes::open_dialog(scopes_open);
+        })
+        .into_element(),
+    );
+    scope_items.push(
+        crate::controls::menu_action(tr("settings.inspection_scope_manage"), move || {
+            scopes::open_dialog(scopes_open);
+        })
+        .into_element(),
+    );
+    scope_items.push(
+        crate::controls::menu_action(tr("settings.inspection_scope_remove"), move || {
+            let quality::scopes::RuleScopeSelection::Patterns(files) =
+                quality::scopes::selected(index)
+            else {
+                return;
+            };
+            rules.update(|d| {
+                if let Some(rule) = d.value.get_mut(index) {
+                    rule.scopes.retain(|scope| scope.files != files);
+                }
+            });
+        })
+        .disabled(move || {
+            let quality::scopes::RuleScopeSelection::Patterns(files) =
+                quality::scopes::selected(index)
+            else {
+                return true;
+            };
+            rules.with(|d| {
+                d.value
+                    .get(index)
+                    .is_none_or(|rule| !rule.scopes.iter().any(|scope| scope.files == files))
+            })
+        })
+        .into_element(),
+    );
     view()
         .w_full()
         .flex_row()
@@ -1537,7 +1667,9 @@ fn inspection_rule(
             if highlight.get() != EditorHighlightStyle::Default
                 || rules.with(|d| {
                     d.value.get(index).is_some_and(|r| {
-                        r.enabled != r.default_enabled || r.severity != r.default_severity
+                        r.enabled != r.default_enabled
+                            || r.severity != r.default_severity
+                            || !r.scopes.is_empty()
                     })
                 })
             {
@@ -1562,40 +1694,99 @@ fn inspection_rule(
                     },
                 )),
         )
-        .child(config_menu(
-            Lucide::TriangleExclamationPoint,
-            move || {
-                let severity = current();
-                levels
-                    .into_iter()
-                    .find(|(level, _)| Some(*level) == severity)
-                    .map(|(_, key)| tr(key)())
-                    .unwrap_or_default()
-            },
-            || px(155.),
-            levels
-                .into_iter()
-                .map(move |(level, key)| {
-                    let code = severity_code.clone();
-                    crate::controls::icon_menu_radio_action(
-                        move || current() == Some(level),
-                        tr(key),
-                        move || {
-                            rules.update(|d| {
-                                if let Some(rule) = d.value.get_mut(index) {
-                                    rule.severity = level;
-                                    rule.enabled = true;
-                                }
-                            });
-                            // Changing severity returns editor rendering to
-                            // follow the rule's new diagnostic level.
-                            quality::set_highlight_style(&code, EditorHighlightStyle::Default);
-                        },
-                    )
-                    .into_element()
-                })
-                .collect(),
-        ))
+        .child(
+            view()
+                .flex_col()
+                .items_start()
+                .child(
+                    text(tr("settings.inspection_scope_label"))
+                        .text_size(px(10.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(config_menu_with_test_id(
+                    Lucide::ListFilter,
+                    move || rule_scope_label(index),
+                    || px(150.),
+                    Some("inspection.scope"),
+                    scope_items,
+                )),
+        )
+        .child(
+            view()
+                .flex_col()
+                .items_start()
+                .child(
+                    text(tr("settings.inspection_severity_label"))
+                        .text_size(px(10.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(config_menu_with_test_id(
+                    Lucide::TriangleExclamationPoint,
+                    move || {
+                        let severity = selected_rule_severity(rules, index);
+                        levels
+                            .into_iter()
+                            .find(|(level, _)| Some(*level) == severity)
+                            .map(|(_, key)| tr(key)())
+                            .unwrap_or_default()
+                    },
+                    || px(155.),
+                    Some("inspection.severity"),
+                    levels
+                        .into_iter()
+                        .map(move |(level, key)| {
+                            let severity_code = severity_code.clone();
+                            crate::controls::icon_menu_radio_action(
+                                move || selected_rule_severity(rules, index) == Some(level),
+                                tr(key),
+                                move || {
+                                    let selection = quality::scopes::selected(index);
+                                    let definitions = quality::scopes::current();
+                                    rules.update(|d| {
+                                        if let Some(rule) = d.value.get_mut(index) {
+                                            match selection {
+                                                quality::scopes::RuleScopeSelection::All => {
+                                                    rule.severity = level;
+                                                    rule.enabled = true;
+                                                }
+                                                quality::scopes::RuleScopeSelection::Patterns(
+                                                    files,
+                                                ) => {
+                                                    if let Some(scope) = rule
+                                                        .scopes
+                                                        .iter_mut()
+                                                        .find(|s| s.files == files)
+                                                    {
+                                                        scope.severity = level;
+                                                        scope.enabled = true;
+                                                    } else {
+                                                        rule.scopes.push(LintRuleScope {
+                                                            files,
+                                                            enabled: true,
+                                                            severity: level,
+                                                        });
+                                                    }
+                                                    quality::scopes::sort_rule_scopes(
+                                                        rule,
+                                                        &definitions,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    });
+                                    // Changing severity returns editor rendering to
+                                    // follow the rule's new diagnostic level.
+                                    quality::set_highlight_style(
+                                        &severity_code,
+                                        EditorHighlightStyle::Default,
+                                    );
+                                },
+                            )
+                            .into_element()
+                        })
+                        .collect(),
+                )),
+        )
         .child(config_menu_labelled(
             Lucide::Highlighter,
             move || highlight_label(highlight.get()),
@@ -1640,8 +1831,16 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::{app_services, set_app_services};
     use nsh_testing::Headless;
-    use open_deveco_core::{DiagnosticSeverity, LintRuleInfo};
+    use open_deveco_core::{
+        AppServices, CoreResult, Diagnostic, DiagnosticSeverity, LanguageId, LintRuleInfo,
+        LspService,
+    };
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
 
     #[component]
     fn QualityFixture() -> impl IntoElement {
@@ -1705,6 +1904,7 @@ mod tests {
                                         severity: DiagnosticSeverity::Warning,
                                         default_enabled: true,
                                         default_severity: DiagnosticSeverity::Warning,
+                                        scopes: Vec::new(),
                                     }];
                                 });
                             }
@@ -1969,6 +2169,106 @@ mod tests {
         ui.wait_for_gone("Whole file", std::time::Duration::from_secs(2))?;
         ui.press("Reformat code")?;
         assert!(!ui.screen().enabled(scope)?);
+        Ok(())
+    }
+
+    struct RecordingPolicy(Arc<Mutex<Vec<LintRuleInfo>>>);
+
+    impl LspService for RecordingPolicy {
+        fn name(&self) -> &'static str {
+            "inspection scope fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn load_lint_rules(&self, _: &Path) -> CoreResult<Vec<LintRuleInfo>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save_lint_rules(&self, root: &Path, rules: &[LintRuleInfo]) -> CoreResult<PathBuf> {
+            *self.0.lock().unwrap() = rules.to_vec();
+            Ok(root.join("code-linter.json5"))
+        }
+    }
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    #[test]
+    fn inspection_scope_override_apply_remove_and_cancel_follow_the_draft() -> Result<(), String> {
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let initial = vec![LintRuleInfo {
+            code: "arkts-no-var".into(),
+            group: "ArkTS".into(),
+            enabled: true,
+            severity: DiagnosticSeverity::Warning,
+            default_enabled: true,
+            default_severity: DiagnosticSeverity::Warning,
+            scopes: Vec::new(),
+        }];
+        let state = Arc::new(Mutex::new(initial));
+        set_app_services(AppServices {
+            lsp: Arc::new(RecordingPolicy(state.clone())),
+            ..old
+        });
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("In All Scopes")?;
+
+        ui.press("In All Scopes")?;
+        ui.press("Edit Scopes Order…")?;
+        ui.wait_for("Scopes Order")?;
+        ui.press("Add Scope")?;
+        ui.wait_for("id:inspection.scope.name.0")?;
+        ui.type_text("id:inspection.scope.name.0", "Tests")?;
+        ui.type_text("id:inspection.scope.pattern.0", "tests/**")?;
+        ui.press("id:inspection.scope.confirm")?;
+        ui.wait_for_gone(
+            "id:inspection.scope.name.0",
+            std::time::Duration::from_secs(2),
+        )?;
+
+        ui.press("In All Scopes")?;
+        ui.press("Tests")?;
+        ui.wait_for("Warning")?;
+        ui.press("Warning")?;
+        ui.press("Error")?;
+        ui.wait_for("Error")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("Saved")?;
+        let saved = state.lock().unwrap().clone();
+        assert_eq!(saved[0].scopes.len(), 1);
+        assert_eq!(saved[0].scopes[0].files, ["tests/**"]);
+        assert_eq!(saved[0].scopes[0].severity, DiagnosticSeverity::Error);
+
+        ui.press("Tests")?;
+        ui.press("Remove Scope Override")?;
+        ui.wait_for("Warning")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("Saved")?;
+        let removed = state.lock().unwrap().clone();
+        assert!(removed[0].scopes.is_empty());
+        assert_eq!(removed[0].severity, DiagnosticSeverity::Warning);
+
+        ui.press("Warning")?;
+        ui.press("Error")?;
+        ui.wait_for("Error")?;
+        ui.press("Discard edits")?;
+        ui.wait_for("Saved")?;
+        let cancelled = state.lock().unwrap().clone();
+        assert!(cancelled[0].scopes.is_empty());
         Ok(())
     }
 }

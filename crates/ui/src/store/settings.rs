@@ -2088,6 +2088,11 @@ pub(crate) fn merge_preferences(
         &incoming.inspection_highlighting,
     );
     merge_map(
+        &mut draft.inspection_scopes,
+        &base.inspection_scopes,
+        &incoming.inspection_scopes,
+    );
+    merge_map(
         &mut draft.save_actions,
         &base.save_actions,
         &incoming.save_actions,
@@ -2177,6 +2182,7 @@ fn effective_latest_preferences(
         find_history,
         inspection_profiles,
         inspection_highlighting,
+        inspection_scopes,
         breadcrumbs,
         breadcrumb_members,
         save_actions,

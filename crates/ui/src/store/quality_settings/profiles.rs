@@ -38,9 +38,21 @@ fn capture(rules: &[LintRuleInfo], disable_new: bool) -> InspectionOverrides {
     rules
         .iter()
         .filter(|r| {
-            disable_new || r.enabled != r.default_enabled || r.severity != r.default_severity
+            disable_new
+                || r.enabled != r.default_enabled
+                || r.severity != r.default_severity
+                || !r.scopes.is_empty()
         })
-        .map(|r| (r.code.clone(), (r.enabled, r.severity)))
+        .map(|r| {
+            (
+                r.code.clone(),
+                open_deveco_core::model::InspectionRuleOverride {
+                    enabled: r.enabled,
+                    severity: r.severity,
+                    scopes: r.scopes.clone(),
+                },
+            )
+        })
         .collect()
 }
 
@@ -91,7 +103,10 @@ pub(crate) fn honor_active_policy(rules: &mut [LintRuleInfo]) {
         if snapshot.contains_key(&rule.code) {
             continue;
         }
-        if rule.enabled == rule.default_enabled && rule.severity == rule.default_severity {
+        if rule.enabled == rule.default_enabled
+            && rule.severity == rule.default_severity
+            && rule.scopes.is_empty()
+        {
             rule.enabled = false;
             rule.severity = rule.default_severity;
         }
@@ -101,15 +116,18 @@ pub(crate) fn honor_active_policy(rules: &mut [LintRuleInfo]) {
 fn apply(rules: Rules, snapshot: InspectionOverrides, disable_new: bool) {
     rules.update(|draft| {
         for rule in &mut draft.value {
-            if let Some(&(enabled, severity)) = snapshot.get(&rule.code) {
-                rule.enabled = enabled;
-                rule.severity = severity;
+            if let Some(saved) = snapshot.get(&rule.code) {
+                rule.enabled = saved.enabled;
+                rule.severity = saved.severity;
+                rule.scopes = saved.scopes.clone();
             } else if disable_new {
                 rule.enabled = false;
                 rule.severity = rule.default_severity;
+                rule.scopes.clear();
             } else {
                 rule.enabled = rule.default_enabled;
                 rule.severity = rule.default_severity;
+                rule.scopes.clear();
             }
         }
     });
@@ -318,7 +336,14 @@ mod tests {
                     assert!(!name_available(" mobile "));
                     create(draft, "Native", true);
                     assert_eq!(current().active, InspectionProfile::Named("Native".into()));
-                    draft.update(|d| d.value[0].severity = Hint);
+                    draft.update(|d| {
+                        d.value[0].severity = Hint;
+                        d.value[0].scopes = vec![open_deveco_core::LintRuleScope {
+                            files: vec!["tests/**".into()],
+                            enabled: true,
+                            severity: Error,
+                        }];
+                    });
                     assert!(super::super::validate().is_ok());
                     let disk = || {
                         app_services()
@@ -327,24 +352,37 @@ mod tests {
                             .unwrap()[0]
                             .severity
                     };
+                    let disk_scopes = || {
+                        app_services()
+                            .lsp
+                            .load_lint_rules(&store::current_project_root())
+                            .unwrap()[0]
+                            .scopes
+                            .clone()
+                    };
                     assert_eq!(disk(), Error);
                     assert!(
                         persist_preferences(|| Err(CoreError::Internal("not persisted".into())))
                             .is_err()
                     );
                     assert_eq!(disk(), Error);
+                    assert!(disk_scopes().is_empty());
                     assert_eq!(draft.get_untracked().value[0].severity, Hint);
+                    assert_eq!(draft.get_untracked().value[0].scopes.len(), 1);
                     assert!(store::settings_page_modified(SettingsPage::Inspections));
                     store::apply_toolchain_draft();
                     assert_eq!(disk(), Hint);
+                    assert_eq!(disk_scopes().len(), 1);
                     assert!(!store::settings_page_modified(SettingsPage::Inspections));
                     store::close_settings_modal();
                     store::select_settings_page(SettingsPage::Inspections);
                     let draft = super::super::inspections();
                     assert_eq!(current().active, InspectionProfile::Named("Native".into()));
                     assert_eq!(draft.get_untracked().value[0].severity, Hint);
+                    assert_eq!(draft.get_untracked().value[0].scopes.len(), 1);
                     delete(draft);
                     assert_eq!(draft.get_untracked().value[0].severity, Error);
+                    assert!(draft.get_untracked().value[0].scopes.is_empty());
                     store::close_settings_modal();
                     store::select_settings_page(SettingsPage::Inspections);
                     assert_eq!(current().active, InspectionProfile::Named("Native".into()));
@@ -373,6 +411,7 @@ mod tests {
             default_severity: Warning,
             enabled: true,
             default_enabled: true,
+            scopes: Vec::new(),
         }];
         set_app_services(AppServices {
             lsp: Arc::new(Policy(Mutex::new(rules))),
@@ -405,6 +444,7 @@ mod tests {
             severity: Warning,
             default_enabled: true,
             default_severity: Warning,
+            scopes: Vec::new(),
         }
     }
 

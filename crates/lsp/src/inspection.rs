@@ -252,6 +252,7 @@ impl LspManager {
                     severity: default_severity,
                     default_enabled: rule.enabled,
                     default_severity,
+                    scopes: Vec::new(),
                 });
             }
         }
@@ -312,7 +313,8 @@ impl LspManager {
             let mut any_enabled = false;
             for rule in &cfg.rules {
                 let default_level = parse_severity(&rule.severity);
-                if let Some(level) = policy.plugin_rule_level(&rule.id, rule.enabled, default_level)
+                if let Some(level) =
+                    policy.plugin_rule_level_for(path, &rule.id, rule.enabled, default_level)
                 {
                     any_enabled = true;
                     enabled_rules.insert(rule.id.clone(), severity_tag(level).to_owned());
@@ -350,9 +352,12 @@ impl LspManager {
                     || parse_severity(&finding.severity),
                     |r| parse_severity(&r.severity),
                 );
-                let Some(severity) =
-                    policy.plugin_rule_level(&finding.code, default_enabled, default_level)
-                else {
+                let Some(severity) = policy.plugin_rule_level_for(
+                    path,
+                    &finding.code,
+                    default_enabled,
+                    default_level,
+                ) else {
                     continue;
                 };
                 let range = TextRange {

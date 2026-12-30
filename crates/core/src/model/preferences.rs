@@ -169,6 +169,9 @@ pub struct IdePreferences {
     /// diagnostic severity and never affect lint results or builds.
     #[serde(default)]
     pub inspection_highlighting: BTreeMap<String, EditorHighlightStyle>,
+    /// Named file scopes shared by inspection scope overrides for each workspace.
+    #[serde(default)]
+    pub inspection_scopes: BTreeMap<PathBuf, Vec<InspectionScope>>,
     pub customization: super::CustomizationPreferences,
     pub developer_tools: super::DeveloperToolPreferences,
     pub interface: InterfacePreferences,
@@ -250,6 +253,7 @@ impl Default for IdePreferences {
             find_history: BTreeMap::new(),
             inspection_profiles: BTreeMap::new(),
             inspection_highlighting: BTreeMap::new(),
+            inspection_scopes: BTreeMap::new(),
             customization: Default::default(),
             developer_tools: Default::default(),
             interface: InterfacePreferences::default(),

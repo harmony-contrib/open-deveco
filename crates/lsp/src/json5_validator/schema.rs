@@ -649,7 +649,21 @@ fn code_linter_schema() -> &'static Value {
             "ignore": {"type": "array", "items": {"type": "string"}, "description": "File glob patterns to ignore."},
             "ruleSet": {"type": "array", "items": {"type": "string", "pattern": "^(i18n|recommended|strict|performance|security|correctness|cross-device-app-dev|hw-stylistic|cppaudit|plugin:@(i18n|arkts|typescript-eslint|correctness|performance|security|cross-device-app-dev|hw-stylistic|cppaudit|compatibility|previewer|private)/[a-zA-Z0-9_.-]+)$"}, "description": "Preset rule sets."},
             "formatter": {"type":"object","properties":{"indentWidth":{"type":"integer","minimum":1},"quoteStyle":{"enum":["single","double"]},"trailingComma":{"enum":["all","es5","none"]},"semi":{"type":"boolean"},"lineWidth":{"type":"integer","minimum":1}}},
-            "rules": {"type": "object", "additionalProperties": {"type": ["string", "array", "integer", "boolean"]}, "description": "Per-rule severity overrides."}
+            "rules": {"type": "object", "additionalProperties": {"type": ["string", "array", "integer", "boolean"]}, "description": "Per-rule severity overrides."},
+            "overrides": {
+                "type": "array",
+                "description": "Rule overrides applied only to files matching each scope's glob patterns.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "required": ["files"],
+                    "properties": {
+                        "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Project-relative glob patterns for this scope."},
+                        "excluded": {"type": "array", "items": {"type": "string"}, "description": "Glob patterns excluded from this scope."},
+                        "rules": {"type": "object", "additionalProperties": {"type": ["string", "array", "integer", "boolean"]}, "description": "Per-rule severity overrides for this scope."}
+                    }
+                }
+            }
         }
     }"#).expect("valid built-in schema"))
 }

@@ -77,6 +77,27 @@ pub enum LintFormat {
     Junit,
 }
 
+/// A rule severity override that only applies to project-relative file globs.
+/// Entries come from the `overrides` array in `code-linter.json5` and keep
+/// declaration order: the first matching scope that overrides a rule wins.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LintRuleScope {
+    pub files: Vec<String>,
+    pub enabled: bool,
+    pub severity: DiagnosticSeverity,
+}
+
+impl Default for LintRuleScope {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            enabled: true,
+            severity: DiagnosticSeverity::Warning,
+        }
+    }
+}
+
 /// Configurable rule entry exposed from `code-linter.json5` for graphical Inspections settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintRuleInfo {
@@ -86,6 +107,8 @@ pub struct LintRuleInfo {
     pub severity: DiagnosticSeverity,
     pub default_enabled: bool,
     pub default_severity: DiagnosticSeverity,
+    /// File-scope overrides declared in `overrides`, in declaration order.
+    pub scopes: Vec<LintRuleScope>,
 }
 
 /// A noncompliant or compliant code sample from the rule reference.
@@ -127,9 +150,10 @@ impl LintRuleDocumentation {
 }
 
 /// 诊断严重级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiagnosticSeverity {
     Error,
+    #[default]
     Warning,
     Information,
     Hint,

@@ -131,7 +131,7 @@ pub(crate) fn inspect_with_rtl(
 impl Checker<'_> {
     fn abilities(&mut self) {
         use crate::json5_validator::locate::{Segment, scan_objects};
-        if self.policy.rule(Rule::Ability).is_none()
+        if self.policy.rule_for(self.path, Rule::Ability).is_none()
             || self.path.file_name().is_none_or(|f| f != "module.json5")
         {
             return;
@@ -191,7 +191,7 @@ impl Checker<'_> {
         message: &'static str,
         fix: Option<(&'static str, &'static str, bool)>,
     ) {
-        let Some(setting) = self.policy.rule(rule) else {
+        let Some(setting) = self.policy.rule_for(self.path, rule) else {
             return;
         };
         let (start, col) = self.position(span.start);
@@ -721,7 +721,7 @@ impl Checker<'_> {
         let keyword = Span::new(decl.span.start, decl.span.start + 3);
         match decl.kind {
             VariableDeclarationKind::Var => {
-                let new = if constant && self.policy.rule(Rule::Const).is_some() {
+                let new = if constant && self.policy.rule_for(self.path, Rule::Const).is_some() {
                     "const"
                 } else {
                     "let"

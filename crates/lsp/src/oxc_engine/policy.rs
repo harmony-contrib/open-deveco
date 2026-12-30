@@ -19,8 +19,18 @@ struct Config {
     ignore: Vec<String>,
     rule_set: Option<Vec<String>>,
     rules: BTreeMap<String, Value>,
+    overrides: Vec<OverrideConfig>,
     #[serde(alias = "format")]
     formatter: Option<Style>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct OverrideConfig {
+    files: Vec<String>,
+    #[serde(alias = "excludedFiles")]
+    excluded: Vec<String>,
+    rules: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -235,6 +245,27 @@ pub(crate) struct Setting {
 }
 
 #[derive(Clone)]
+struct ScopedRules {
+    files: GlobSet,
+    excluded: GlobSet,
+    files_raw: Vec<String>,
+    /// Present keys were explicitly set by this override; `None` disables the rule.
+    rules: BTreeMap<Rule, Option<Setting>>,
+    external: BTreeMap<String, Option<Level>>,
+}
+
+impl ScopedRules {
+    fn matches(&self, relative: &Path) -> bool {
+        self.files.is_match(relative) && !self.excluded.is_match(relative)
+    }
+}
+
+type ParsedScopedRules = (
+    BTreeMap<Rule, Option<Setting>>,
+    BTreeMap<String, Option<Level>>,
+);
+
+#[derive(Clone)]
 pub(crate) struct Policy {
     root: PathBuf,
     pub configured: bool,
@@ -243,6 +274,7 @@ pub(crate) struct Policy {
     ignore: GlobSet,
     settings: BTreeMap<Rule, Setting>,
     external: BTreeMap<String, Option<Level>>,
+    overrides: Vec<ScopedRules>,
     style: Option<Style>,
 }
 
@@ -318,6 +350,7 @@ impl Default for Policy {
                 )
             }))
             .collect(),
+            overrides: Vec::new(),
             style: None,
         }
     }
@@ -402,6 +435,20 @@ impl Policy {
             }
             Self::override_rule(&mut settings, rule, &code, &value)?;
         }
+        let mut overrides = Vec::with_capacity(cfg.overrides.len());
+        for item in cfg.overrides {
+            if item.files.is_empty() || item.files.iter().any(|f| f.trim().is_empty()) {
+                return Err(invalid("override files must contain at least one glob"));
+            }
+            let (rules, overrides_external) = Self::parse_scoped_rules(item.rules)?;
+            overrides.push(ScopedRules {
+                files: patterns(item.files.clone())?,
+                excluded: patterns(item.excluded)?,
+                files_raw: item.files,
+                rules,
+                external: overrides_external,
+            });
+        }
         if let Some(style) = &cfg.formatter {
             style.options(true)?;
         }
@@ -413,8 +460,53 @@ impl Policy {
             ignore: patterns(cfg.ignore)?,
             settings,
             style: cfg.formatter,
+            overrides,
             external,
         })
+    }
+
+    fn parse_scoped_rules(mut input: BTreeMap<String, Value>) -> CoreResult<ParsedScopedRules> {
+        let mut rules = BTreeMap::new();
+        let mut external = BTreeMap::new();
+        for code in ["arkts-no-any-unknown", "@arkts/no-any-unknown"] {
+            if let Some(value) = input.remove(code) {
+                for rule in [Rule::Any, Rule::Unknown] {
+                    Self::set_scoped_rule(&mut rules, rule, code, &value)?;
+                }
+            }
+        }
+        if let Some(value) = input.remove("@i18n/*") {
+            for (rule, setting) in Rule::preset(Group::I18n) {
+                Self::set_scoped_rule(&mut rules, rule, &setting.code, &value)?;
+            }
+        }
+        for (code, value) in input {
+            let Some(rule) = Rule::parse(&code) else {
+                if let Ok(level) = severity(&value) {
+                    external.insert(code, level);
+                }
+                continue;
+            };
+            Self::set_scoped_rule(&mut rules, rule, &code, &value)?;
+        }
+        Ok((rules, external))
+    }
+
+    fn set_scoped_rule(
+        rules: &mut BTreeMap<Rule, Option<Setting>>,
+        rule: Rule,
+        code: &str,
+        value: &Value,
+    ) -> CoreResult<()> {
+        let level = severity(value)?;
+        rules.insert(
+            rule,
+            level.map(|level| Setting {
+                code: code.into(),
+                level,
+            }),
+        );
+        Ok(())
     }
 
     fn override_rule(
@@ -437,17 +529,48 @@ impl Policy {
         Ok(())
     }
 
-    pub(crate) fn external_level(&self, code: &str, original: Level) -> Option<Level> {
+    fn relative<'a>(&self, path: &'a Path) -> &'a Path {
+        path.strip_prefix(&self.root).unwrap_or(path)
+    }
+
+    fn external_from(map: &BTreeMap<String, Option<Level>>, code: &str) -> Option<Option<Level>> {
+        map.get(canonical_code(code))
+            .copied()
+            .or_else(|| map.get(code).copied())
+    }
+
+    pub(crate) fn external_level_for(
+        &self,
+        path: &Path,
+        code: &str,
+        original: Level,
+    ) -> Option<Level> {
         if !self.configured {
             return Some(original);
         }
-        let code = canonical_code(code);
-        if let Some(rule) = Rule::parse(code) {
-            self.rule(rule).map(|setting| setting.level)
+        let canonical = canonical_code(code);
+        let relative = self.relative(path);
+        if let Some(rule) = Rule::parse(canonical) {
+            for scope in &self.overrides {
+                if scope.matches(relative)
+                    && let Some(value) = scope.rules.get(&rule)
+                {
+                    return value.as_ref().map(|setting| setting.level);
+                }
+            }
+            self.settings.get(&rule).map(|setting| setting.level)
         } else {
-            self.external.get(code).copied().unwrap_or(Some(original))
+            for scope in &self.overrides {
+                if scope.matches(relative)
+                    && let Some(value) = Self::external_from(&scope.external, code)
+                {
+                    return value;
+                }
+            }
+            Self::external_from(&self.external, code).unwrap_or(Some(original))
         }
     }
+
     pub(crate) fn limited(&self, groups: &[String]) -> Self {
         let mut selected = self.clone();
         selected.settings.retain(|rule, _| {
@@ -455,16 +578,42 @@ impl Policy {
                 .iter()
                 .any(|(group, id, ..)| id == rule && groups.iter().any(|g| g == group.label()))
         });
+        for scope in &mut selected.overrides {
+            scope.rules.retain(|rule, _| {
+                Rule::catalog()
+                    .iter()
+                    .any(|(group, id, ..)| id == rule && groups.iter().any(|g| g == group.label()))
+            });
+        }
         selected
     }
     pub(crate) fn enabled(&self, code: &str) -> bool {
-        Rule::parse(canonical_code(code)).is_some_and(|rule| self.rule(rule).is_some())
+        let Some(rule) = Rule::parse(canonical_code(code)) else {
+            return false;
+        };
+        self.settings.contains_key(&rule)
+            || self
+                .overrides
+                .iter()
+                .any(|scope| scope.rules.get(&rule).is_some_and(Option::is_some))
     }
     pub(crate) fn rule(&self, id: Rule) -> Option<&Setting> {
         self.settings.get(&id)
     }
+    /// Resolve a built-in rule after applying matching file-scope overrides.
+    pub(crate) fn rule_for(&self, path: &Path, id: Rule) -> Option<&Setting> {
+        let relative = self.relative(path);
+        for scope in &self.overrides {
+            if scope.matches(relative)
+                && let Some(value) = scope.rules.get(&id)
+            {
+                return value.as_ref();
+            }
+        }
+        self.settings.get(&id)
+    }
     pub(crate) fn accepts(&self, path: &Path) -> bool {
-        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let relative = self.relative(path);
         (self.files.is_empty() || self.files.is_match(relative))
             && !relative.ancestors().any(|p| self.excluded(p))
     }
@@ -499,6 +648,55 @@ impl Policy {
         self.rules_info_with_plugins(&[])
     }
 
+    fn builtin_scopes(&self, rule: Rule, fallback: Level) -> Vec<open_deveco_core::LintRuleScope> {
+        self.overrides
+            .iter()
+            .filter_map(|scope| {
+                scope
+                    .rules
+                    .get(&rule)
+                    .map(|value| open_deveco_core::LintRuleScope {
+                        files: scope.files_raw.clone(),
+                        enabled: value.is_some(),
+                        severity: value.as_ref().map_or(fallback, |setting| setting.level),
+                    })
+            })
+            .collect()
+    }
+
+    fn external_scopes(&self, code: &str, fallback: Level) -> Vec<open_deveco_core::LintRuleScope> {
+        self.overrides
+            .iter()
+            .filter_map(|scope| {
+                Self::external_from(&scope.external, code).map(|value| {
+                    open_deveco_core::LintRuleScope {
+                        files: scope.files_raw.clone(),
+                        enabled: value.is_some(),
+                        severity: value.unwrap_or(fallback),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Scope overrides parsed for the given rule code, used when saving diffs.
+    pub(crate) fn scopes_for_code(&self, code: &str) -> Vec<open_deveco_core::LintRuleScope> {
+        if let Some(rule) = Rule::parse(code) {
+            let defaults = Policy::default();
+            let fallback = self
+                .settings
+                .get(&rule)
+                .or_else(|| defaults.settings.get(&rule))
+                .map_or(Level::Warning, |setting| setting.level);
+            self.builtin_scopes(rule, fallback)
+        } else {
+            let fallback = Self::external_from(&self.external, code)
+                .flatten()
+                .unwrap_or(Level::Warning);
+            self.external_scopes(code, fallback)
+        }
+    }
+
     pub(crate) fn rules_info_with_plugins(
         &self,
         plugin_rules: &[open_deveco_core::LintRuleInfo],
@@ -509,13 +707,15 @@ impl Policy {
             .map(|&(group, rule, code, fallback_level)| {
                 let current = self.settings.get(&rule);
                 let default = defaults.settings.get(&rule);
+                let severity = current.map_or(fallback_level, |s| s.level);
                 open_deveco_core::LintRuleInfo {
                     code: code.to_owned(),
                     group: group.label().to_owned(),
                     enabled: current.is_some(),
-                    severity: current.map_or(fallback_level, |s| s.level),
+                    severity,
                     default_enabled: default.is_some(),
                     default_severity: default.map_or(fallback_level, |s| s.level),
+                    scopes: self.builtin_scopes(rule, severity),
                 }
             })
             .collect();
@@ -523,34 +723,38 @@ impl Policy {
             if Rule::parse(&rule.code).is_some() {
                 continue;
             }
-            let effective = self
-                .external
-                .get(canonical_code(&rule.code))
-                .copied()
-                .or_else(|| self.external.get(&rule.code).copied())
+            let effective = Self::external_from(&self.external, &rule.code)
                 .unwrap_or_else(|| rule.default_enabled.then_some(rule.default_severity));
+            let severity = effective.unwrap_or(rule.default_severity);
             items.push(open_deveco_core::LintRuleInfo {
                 code: rule.code.clone(),
                 group: rule.group.clone(),
                 enabled: effective.is_some(),
-                severity: effective.unwrap_or(rule.default_severity),
+                severity,
                 default_enabled: rule.default_enabled,
                 default_severity: rule.default_severity,
+                scopes: self.external_scopes(&rule.code, severity),
             });
         }
         items
     }
 
-    pub(crate) fn plugin_rule_level(
+    pub(crate) fn plugin_rule_level_for(
         &self,
+        path: &Path,
         code: &str,
         default_enabled: bool,
         default_level: Level,
     ) -> Option<Level> {
-        self.external
-            .get(canonical_code(code))
-            .copied()
-            .or_else(|| self.external.get(code).copied())
+        let relative = self.relative(path);
+        for scope in &self.overrides {
+            if scope.matches(relative)
+                && let Some(value) = Self::external_from(&scope.external, code)
+            {
+                return value;
+            }
+        }
+        Self::external_from(&self.external, code)
             .unwrap_or_else(|| default_enabled.then_some(default_level))
     }
 }
@@ -570,6 +774,253 @@ pub(crate) fn canonical_code(code: &str) -> &str {
     code.strip_prefix("eslint(")
         .and_then(|id| id.strip_suffix(')'))
         .unwrap_or(code)
+}
+
+fn level_name(enabled: bool, severity: Level) -> &'static str {
+    if !enabled {
+        return "off";
+    }
+    match severity {
+        Level::Error => "error",
+        Level::Warning => "warn",
+        Level::Information => "info",
+        Level::Hint => "hint",
+    }
+}
+
+fn same_rule_key(key: &str, code: &str) -> bool {
+    match (Rule::parse(key), Rule::parse(code)) {
+        (Some(a), Some(b)) => a == b,
+        _ => canonical_code(key) == canonical_code(code),
+    }
+}
+
+fn override_files(entry: &Value) -> Option<Vec<String>> {
+    entry
+        .get("files")?
+        .as_array()?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn same_scope_state(
+    a: &open_deveco_core::LintRuleScope,
+    b: &open_deveco_core::LintRuleScope,
+) -> bool {
+    a.files == b.files && a.enabled == b.enabled && (!a.enabled || a.severity == b.severity)
+}
+
+fn ensure_overrides(after: &mut Value) -> CoreResult<&mut Vec<Value>> {
+    let obj = after
+        .as_object_mut()
+        .ok_or_else(|| invalid("root value must be an object"))?;
+    obj.entry("overrides")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| invalid("overrides must be an array"))
+}
+
+fn remove_override_rule(after: &mut Value, code: &str, files: &[String]) -> CoreResult<()> {
+    let Some(obj) = after.as_object_mut() else {
+        return Err(invalid("root value must be an object"));
+    };
+    let Some(overrides) = obj.get_mut("overrides") else {
+        return Ok(());
+    };
+    let overrides = overrides
+        .as_array_mut()
+        .ok_or_else(|| invalid("overrides must be an array"))?;
+    let mut removed = false;
+    for entry in overrides.iter_mut() {
+        if override_files(entry).as_deref() != Some(files) {
+            continue;
+        }
+        if let Some(rules) = entry.get_mut("rules").and_then(Value::as_object_mut) {
+            let keys: Vec<String> = rules
+                .keys()
+                .filter(|key| same_rule_key(key, code))
+                .cloned()
+                .collect();
+            for key in keys {
+                rules.remove(&key);
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        overrides.retain(|entry| {
+            let Some(map) = entry.as_object() else {
+                return true;
+            };
+            let only_owned_keys = map
+                .keys()
+                .all(|key| matches!(key.as_str(), "files" | "rules"));
+            let empty_rules = map
+                .get("rules")
+                .and_then(Value::as_object)
+                .is_none_or(|rules| rules.is_empty());
+            !(only_owned_keys && empty_rules)
+        });
+    }
+    Ok(())
+}
+
+fn set_override_rule(
+    after: &mut Value,
+    code: &str,
+    scope: &open_deveco_core::LintRuleScope,
+) -> CoreResult<()> {
+    let level = level_name(scope.enabled, scope.severity);
+    let overrides = ensure_overrides(after)?;
+    let target = overrides
+        .iter()
+        .position(|entry| override_files(entry).as_deref() == Some(scope.files.as_slice()));
+    let target = match target {
+        Some(index) => index,
+        None => {
+            overrides.push(serde_json::json!({
+                "files": scope.files.clone(),
+                "rules": {},
+            }));
+            overrides.len() - 1
+        }
+    };
+    let entry = overrides[target]
+        .as_object_mut()
+        .ok_or_else(|| invalid("override entry must be an object"))?;
+    let rules = entry
+        .entry("rules")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+        .ok_or_else(|| invalid("override rules must be an object"))?;
+    let key = rules
+        .keys()
+        .find(|key| same_rule_key(key, code))
+        .cloned()
+        .unwrap_or_else(|| code.to_owned());
+    let value = Value::String(level.into());
+    if let Some(existing) = rules.get_mut(&key) {
+        if let Some(options) = existing.as_array_mut() {
+            if let Some(first) = options.first_mut() {
+                *first = value;
+            } else {
+                options.push(value);
+            }
+        } else {
+            *existing = value;
+        }
+    } else {
+        rules.insert(key, value);
+    }
+    // Keep a unique setting when duplicate override blocks target the same files.
+    let duplicates: Vec<usize> = overrides
+        .iter()
+        .enumerate()
+        .filter(|(index, entry)| {
+            *index != target && override_files(entry).as_deref() == Some(scope.files.as_slice())
+        })
+        .map(|(index, _)| index)
+        .collect();
+    for index in duplicates {
+        if let Some(rules) = overrides[index]
+            .get_mut("rules")
+            .and_then(Value::as_object_mut)
+        {
+            let keys: Vec<String> = rules
+                .keys()
+                .filter(|key| same_rule_key(key, code))
+                .cloned()
+                .collect();
+            for key in keys {
+                rules.remove(&key);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reorder_overrides(
+    after: &mut Value,
+    rules: &[open_deveco_core::LintRuleInfo],
+) -> CoreResult<()> {
+    let mut nodes: Vec<Vec<String>> = Vec::new();
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for rule in rules {
+        let mut indices = Vec::with_capacity(rule.scopes.len());
+        for scope in &rule.scopes {
+            let index = match nodes.iter().position(|node| *node == scope.files) {
+                Some(index) => index,
+                None => {
+                    nodes.push(scope.files.clone());
+                    nodes.len() - 1
+                }
+            };
+            indices.push(index);
+        }
+        for pair in indices.windows(2) {
+            if pair[0] != pair[1] {
+                edges.push((pair[0], pair[1]));
+            }
+        }
+    }
+    if nodes.is_empty() || edges.is_empty() {
+        return Ok(());
+    }
+    let Some(overrides) = after.get_mut("overrides").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let mut positions = vec![usize::MAX; nodes.len()];
+    let mut known: Vec<(usize, usize)> = Vec::new();
+    for (position, entry) in overrides.iter().enumerate() {
+        if let Some(files) = override_files(entry)
+            && let Some(node) = nodes.iter().position(|node| *node == files)
+        {
+            positions[node] = positions[node].min(position);
+            known.push((position, node));
+        }
+    }
+    let mut indegree = vec![0usize; nodes.len()];
+    for &(_, to) in &edges {
+        indegree[to] += 1;
+    }
+    let mut used = vec![false; nodes.len()];
+    let mut order = Vec::with_capacity(nodes.len());
+    while order.len() < nodes.len() {
+        let Some(next) = (0..nodes.len())
+            .filter(|&index| !used[index] && indegree[index] == 0)
+            .min_by_key(|&index| (positions[index], index))
+        else {
+            // Inconsistent per-rule orders keep the current configuration order.
+            return Ok(());
+        };
+        used[next] = true;
+        order.push(next);
+        for &(from, to) in &edges {
+            if from == next {
+                indegree[to] = indegree[to].saturating_sub(1);
+            }
+        }
+    }
+    let current: Vec<usize> = known.iter().map(|(_, node)| *node).collect();
+    let mut sorted = known.clone();
+    sorted.sort_by_key(|(_, node)| {
+        order
+            .iter()
+            .position(|item| item == node)
+            .unwrap_or(usize::MAX)
+    });
+    if sorted.iter().map(|(_, node)| *node).eq(current) {
+        return Ok(());
+    }
+    let entries: Vec<Value> = sorted
+        .iter()
+        .map(|(position, _)| overrides[*position].clone())
+        .collect();
+    for ((position, _), entry) in known.into_iter().zip(entries) {
+        overrides[position] = entry;
+    }
+    Ok(())
 }
 
 pub(crate) fn save_rules(
@@ -596,73 +1047,93 @@ pub(crate) fn save_rules(
     };
     let before: Value = json5::from_str(&raw).map_err(invalid)?;
     let mut after = before.clone();
-    let obj = after
-        .as_object_mut()
-        .ok_or_else(|| invalid("root value must be an object"))?;
     for rule in rules {
-        let new = Value::String(
-            match rule.enabled.then_some(rule.severity) {
-                None => "off",
-                Some(Level::Error) => "error",
-                Some(Level::Warning) => "warn",
-                Some(Level::Information) => "info",
-                Some(Level::Hint) => "hint",
+        let new = Value::String(level_name(rule.enabled, rule.severity).into());
+        if let Some(id) = Rule::parse(&rule.code) {
+            let existing = baseline.rule(id);
+            if existing.map(|s| s.level) != rule.enabled.then_some(rule.severity) {
+                let obj = after
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("root value must be an object"))?;
+                let map = obj
+                    .entry("rules")
+                    .or_insert_with(|| Value::Object(Default::default()))
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("rules must be an object"))?;
+                // Keep aliases, extra options, unrelated settings and their comments.
+                // The combined Any/Unknown spelling belongs to Any; a narrower
+                // Unknown setting needs its own key.
+                let key = existing
+                    .map(|s| s.code.as_ref())
+                    .filter(|k| Rule::parse(k) == Some(id) && map.contains_key(*k))
+                    .or_else(|| {
+                        map.keys()
+                            .rev()
+                            .find(|k| Rule::parse(k) == Some(id))
+                            .map(String::as_str)
+                    })
+                    .unwrap_or(&rule.code)
+                    .to_owned();
+                if let Some(Value::Array(options)) = map.get_mut(&key)
+                    && let Some(level) = options.first_mut()
+                {
+                    *level = new;
+                } else {
+                    map.insert(key, new);
+                }
             }
-            .into(),
-        );
-        let Some(id) = Rule::parse(&rule.code) else {
+        } else {
             if !valid_custom_rule_code(&rule.code) {
                 return Err(invalid(format!("unknown rule {}", rule.code)));
             }
-            let current =
-                baseline.plugin_rule_level(&rule.code, rule.default_enabled, rule.default_severity);
-            if current == rule.enabled.then_some(rule.severity) {
-                continue;
+            let current = Policy::external_from(&baseline.external, &rule.code)
+                .unwrap_or_else(|| rule.default_enabled.then_some(rule.default_severity));
+            if current != rule.enabled.then_some(rule.severity) {
+                let obj = after
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("root value must be an object"))?;
+                let map = obj
+                    .entry("rules")
+                    .or_insert_with(|| Value::Object(Default::default()))
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("rules must be an object"))?;
+                if let Some(Value::Array(options)) = map.get_mut(&rule.code)
+                    && let Some(level) = options.first_mut()
+                {
+                    *level = new;
+                } else {
+                    map.insert(rule.code.clone(), new);
+                }
             }
-            let map = obj
-                .entry("rules")
-                .or_insert_with(|| Value::Object(Default::default()))
-                .as_object_mut()
-                .ok_or_else(|| invalid("rules must be an object"))?;
-            if let Some(Value::Array(options)) = map.get_mut(&rule.code)
-                && let Some(level) = options.first_mut()
+        }
+        for scope in &rule.scopes {
+            if scope.files.is_empty() || scope.files.iter().any(|pattern| pattern.trim().is_empty())
             {
-                *level = new;
-            } else {
-                map.insert(rule.code.clone(), new);
+                return Err(invalid("override files must contain at least one glob"));
             }
-            continue;
-        };
-        let existing = baseline.rule(id);
-        if existing.map(|s| s.level) == rule.enabled.then_some(rule.severity) {
-            continue;
         }
-        let map = obj
-            .entry("rules")
-            .or_insert_with(|| Value::Object(Default::default()))
-            .as_object_mut()
-            .ok_or_else(|| invalid("rules must be an object"))?;
-        // Keep aliases, extra options, unrelated settings and their comments.
-        // The combined Any/Unknown spelling belongs to Any; a narrower
-        // Unknown setting needs its own key.
-        let key = existing
-            .map(|s| s.code.as_ref())
-            .filter(|k| Rule::parse(k) == Some(id) && map.contains_key(*k))
-            .or_else(|| {
-                map.keys()
-                    .rev()
-                    .find(|k| Rule::parse(k) == Some(id))
-                    .map(String::as_str)
-            })
-            .unwrap_or(&rule.code)
-            .to_owned();
-        if let Some(Value::Array(options)) = map.get_mut(&key)
-            && let Some(level) = options.first_mut()
-        {
-            *level = new;
-        } else {
-            map.insert(key, new);
+        let previous = baseline.scopes_for_code(&rule.code);
+        for old in &previous {
+            if !rule.scopes.iter().any(|scope| scope.files == old.files) {
+                remove_override_rule(&mut after, &rule.code, &old.files)?;
+            }
         }
+        for scope in &rule.scopes {
+            let unchanged = previous.iter().any(|old| same_scope_state(old, scope));
+            if !unchanged {
+                set_override_rule(&mut after, &rule.code, scope)?;
+            }
+        }
+    }
+    reorder_overrides(&mut after, rules)?;
+    if before.get("overrides").is_none()
+        && after
+            .get("overrides")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && let Some(obj) = after.as_object_mut()
+    {
+        obj.remove("overrides");
     }
     if before == after && metadata.is_some() {
         return Ok(path);
@@ -795,6 +1266,99 @@ mod tests {
             map.get("arkts-no-any-unknown").and_then(Value::as_str),
             Some("error")
         );
+    }
+
+    #[test]
+    fn scoped_overrides_preserve_options_and_remove_empty_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("code-linter.json5");
+        fs::write(
+            &path,
+            r#"{
+                rules: {"arkts-no-var": ["warn", {allow: ["foo"]}]},
+                overrides: [{
+                    files: ["tests/**"],
+                    excluded: ["tests/fixtures/**"],
+                    rules: {"arkts-no-var": ["error", {keep: true}], "no-debugger": "off"},
+                }, {
+                    files: ["src/**"],
+                    rules: {"arkts-no-var": "error"},
+                }],
+            }"#,
+        )
+        .unwrap();
+        let cache = PolicyCache::default();
+        let mut rules = cache.load(root).unwrap().rules_info();
+        let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+        assert_eq!(rule.scopes.len(), 2);
+        rule.scopes[0].severity = Level::Information;
+        save_rules(root, &rules).unwrap();
+        let raw: Value = json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["overrides"][0]["rules"]["arkts-no-var"][0], "info");
+        assert_eq!(
+            raw["overrides"][0]["rules"]["arkts-no-var"][1]["keep"],
+            true
+        );
+        assert_eq!(raw["overrides"][0]["excluded"][0], "tests/fixtures/**");
+        assert_eq!(raw["overrides"][0]["rules"]["no-debugger"], "off");
+
+        let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+        rule.scopes.clear();
+        save_rules(root, &rules).unwrap();
+        let raw: Value = json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let overrides = raw["overrides"].as_array().unwrap();
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0]["files"][0], "tests/**");
+        assert_eq!(overrides[0]["rules"]["no-debugger"], "off");
+        assert!(overrides[0]["rules"].get("arkts-no-var").is_none());
+        assert_eq!(raw["rules"]["arkts-no-var"][1]["allow"][0], "foo");
+        let loaded = cache.load(root).unwrap();
+        let rule = loaded
+            .rules_info()
+            .into_iter()
+            .find(|r| r.code == "arkts-no-var")
+            .unwrap();
+        assert!(rule.scopes.is_empty());
+        assert_eq!(rule.severity, Level::Warning);
+    }
+
+    #[test]
+    fn invalid_scope_overrides_are_rejected_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("code-linter.json5");
+        fs::write(&path, "{rules: {'arkts-no-var': 'warn'}}").unwrap();
+        let mut rules = PolicyCache::default().load(root).unwrap().rules_info();
+        let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+        rule.scopes.push(open_deveco_core::LintRuleScope {
+            files: Vec::new(),
+            enabled: true,
+            severity: Level::Error,
+        });
+        assert!(save_rules(root, &rules).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{rules: {'arkts-no-var': 'warn'}}"
+        );
+        fs::write(
+            &path,
+            "{overrides: [{files: [], rules: {'arkts-no-var': 'error'}}]}",
+        )
+        .unwrap();
+        assert!(Policy::parse(root, &fs::read_to_string(&path).unwrap()).is_err());
+        fs::write(
+            &path,
+            "{overrides: [{files: ['[bad'], rules: {'arkts-no-var': 'error'}}]}",
+        )
+        .unwrap();
+        assert!(Policy::parse(root, &fs::read_to_string(&path).unwrap()).is_err());
+        fs::write(
+            &path,
+            "{overrides: [{files: ['tests/**'], rules: {'arkts-no-var': 'oops'}}]}",
+        )
+        .unwrap();
+        assert!(Policy::parse(root, &fs::read_to_string(&path).unwrap()).is_err());
     }
 
     #[test]
