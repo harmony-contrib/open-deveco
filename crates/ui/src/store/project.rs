@@ -3283,10 +3283,12 @@ mod tests {
             modified_ms: None,
         })
         .collect::<Vec<_>>();
+        let catalog = open_deveco_core::plugin::Catalog::default();
         let (tree, files, _) = assemble_tree_filtered(
             std::slice::from_ref(&root),
             &[root.join("entry")],
             &open_deveco_core::IdePreferences::default(),
+            &catalog,
             |_| Ok(items.clone()),
         )
         .unwrap();
