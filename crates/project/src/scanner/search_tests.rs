@@ -839,3 +839,67 @@ fn anchored_replacements_skip_the_bom_and_keep_each_line_separator() {
         raw.replace("foo", "id-").as_bytes()
     );
 }
+
+#[test]
+fn buffer_snapshot_overrides_disk_across_unsaved_undo_save_and_roots() {
+    let (_dir, p, root) = fixture();
+    let path = root.join("entry/Index.ets");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let disk = "base line\nDiskOnlyLine\n";
+    let unsaved = "base line\nconst emoji = '🌳'; UniqueUnsaved\n";
+    fs::write(&path, disk).unwrap();
+    let options = |query: &str| Options {
+        query: query.into(),
+        ..Default::default()
+    };
+    let search = |query: &str, buffer: Option<&str>| {
+        let buffers = buffer
+            .map(|content| std::collections::BTreeMap::from([(path.clone(), content.to_owned())]))
+            .unwrap_or_default();
+        p.search_workspace_buffers(&root, &options(query), &buffers)
+            .unwrap()
+    };
+
+    let hits = search("UniqueUnsaved", Some(unsaved));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].line, 2);
+    assert_eq!(
+        hits[0].column,
+        "const emoji = '🌳'; ".encode_utf16().count() as u32 + 1
+    );
+    assert_eq!(hits[0].preview, "const emoji = '🌳'; UniqueUnsaved");
+    // A line deleted in memory no longer matches even though disk retains it.
+    assert_eq!(
+        p.search_workspace(&root, &options("DiskOnlyLine"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(search("DiskOnlyLine", Some(unsaved)).is_empty());
+    // Undo restores the disk content without writing anything.
+    assert_eq!(search("DiskOnlyLine", Some(disk)).len(), 1);
+    assert!(search("UniqueUnsaved", Some(disk)).is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+    // Saving publishes the edited text to disk; clean buffers resolve to disk.
+    fs::write(&path, unsaved).unwrap();
+    assert!(search("DiskOnlyLine", None).is_empty());
+    let hits = search("UniqueUnsaved", None);
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].line, hits[0].column), (2, 21));
+    // A dirty buffer from another root cannot override this workspace.
+    let other_root = root.parent().unwrap().join("other");
+    let other_path = other_root.join("entry/Index.ets");
+    fs::create_dir_all(other_path.parent().unwrap()).unwrap();
+    fs::write(&other_path, "OtherDisk\n").unwrap();
+    let buffers = std::collections::BTreeMap::from([(path.clone(), unsaved.to_owned())]);
+    let other = p
+        .search_workspace_buffers(&other_root, &options("OtherDisk"), &buffers)
+        .unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].full_path, other_path);
+    assert!(
+        p.search_workspace_buffers(&other_root, &options("UniqueUnsaved"), &buffers)
+            .unwrap()
+            .is_empty()
+    );
+}
