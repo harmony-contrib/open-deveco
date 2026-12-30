@@ -77,10 +77,11 @@ pub mod whitescan;
 #[cfg(feature = "ide")]
 pub use model::{
     ApplicationAgentPreferences, ArchivedRelease, ArkOptions, Bookmark, BreadcrumbPosition,
-    BreadcrumbSymbol, ExternalNativeOptions, IdePreferences, ModuleBuildOptions, NativeLibOptions,
-    NotificationPreferences, Obfuscation, ProgrammingAgentPreferences, ProjectOpening,
-    ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
-    SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
+    BreadcrumbSymbol, ExternalNativeOptions, IdePreferences, InspectionRuleOverride,
+    InspectionScope, ModuleBuildOptions, NativeLibOptions, NotificationPreferences, Obfuscation,
+    ProgrammingAgentPreferences, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
+    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, StructureSymbol,
+    StructureTarget, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{BOOKMARK_MNEMONICS, bookmark_mnemonic};
@@ -183,14 +184,14 @@ pub use model::{
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LaunchJsonImport, LayeredIconRequest, LayeredIconResult,
     LensAction, LinkedEditingRanges, LintChange, LintFormat, LintRuleDocumentation,
-    LintRuleExample, LintRuleInfo, LiveTemplateItem, LiveTemplateVariables, LocalHistoryEntry,
-    LocationLink, LogRecordLevel, MediaKind, MediaPreview, ModuleInfo, ModuleKind,
-    ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewKitConfig,
-    NewModuleConfig, NewNapiConfig, NewPageConfig, NewProjectConfig, NewStartupTaskConfig,
-    NewWorkerConfig, OhpmCategory, OhpmCategoryCatalog, OhpmDepScope, OhpmModuleDeps,
-    OhpmOperation, OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight, PostfixExpansion,
-    PostfixTemplate, PreviewComponentSummary, PreviewDebugTarget, PreviewDevice,
+    LintRuleExample, LintRuleInfo, LintRuleScope, LiveTemplateItem, LiveTemplateVariables,
+    LocalHistoryEntry, LocationLink, LogRecordLevel, MediaKind, MediaPreview, ModuleInfo,
+    ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig,
+    NewKitConfig, NewModuleConfig, NewNapiConfig, NewPageConfig, NewProjectConfig,
+    NewStartupTaskConfig, NewWorkerConfig, OhpmCategory, OhpmCategoryCatalog, OhpmDepScope,
+    OhpmModuleDeps, OhpmOperation, OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme,
+    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight,
+    PostfixExpansion, PostfixTemplate, PreviewComponentSummary, PreviewDebugTarget, PreviewDevice,
     PreviewDeviceProfile, PreviewEntryProblem, PreviewFailure, PreviewFailureKind, PreviewFrame,
     PreviewInputEvent, PreviewNode, PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest,
     PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate, PreviewVariant, ProductInfo,

@@ -78,9 +78,9 @@ pub use lsp::{
     CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, DocLink, DocMetadata,
     DocumentHighlight, DocumentationInfo, FileEdit, FoldingRange, HighlightKind, HoverInfo,
     InlayHint, LanguageId, LensAction, LinkedEditingRanges, LintChange, LintFormat,
-    LintRuleDocumentation, LintRuleExample, LintRuleInfo, LocationLink, ParameterInfo,
-    PluginHighlight, QuickDefinition, SaveActions, SemanticToken, SignatureHelp, SignatureInfo,
-    StructureSymbol, SysCapDiagnostic, TextEdit, TextPosition, TextRange, TypeInfo,
+    LintRuleDocumentation, LintRuleExample, LintRuleInfo, LintRuleScope, LocationLink,
+    ParameterInfo, PluginHighlight, QuickDefinition, SaveActions, SemanticToken, SignatureHelp,
+    SignatureInfo, StructureSymbol, SysCapDiagnostic, TextEdit, TextPosition, TextRange, TypeInfo,
     WatchedFileChange, WatchedFileKind, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{

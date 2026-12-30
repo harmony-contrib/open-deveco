@@ -1490,7 +1490,7 @@ impl LspService for LspManager {
                         Some(&|row| {
                             row.code.as_deref().is_none_or(|id| {
                                 directives.allows(row.line.saturating_sub(1), id)
-                                    && p.external_level(id, row.severity).is_some()
+                                    && p.external_level_for(path, id, row.severity).is_some()
                             })
                         }),
                     )?;

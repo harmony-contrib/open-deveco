@@ -5,6 +5,7 @@ use nsh_core::prelude::*;
 use open_deveco_core::{CopyrightSettings, CoreResult, EditorHighlightStyle, LintRuleInfo};
 use std::path::PathBuf;
 pub(crate) mod profiles;
+pub(crate) mod scopes;
 pub(crate) use profiles::{merge_profiles, persist_preferences};
 
 #[derive(Default, Clone, PartialEq)]
@@ -192,6 +193,7 @@ pub(crate) fn begin() {
 pub(crate) fn cancel() {
     local::<Draft<Editor>>().set(Draft::default());
     local::<Draft<Vec<LintRuleInfo>>>().set(Draft::default());
+    scopes::reset_selection();
     environment().set(Environment::default());
     if highlighting_changed() {
         super::state().update(|s| {
@@ -207,6 +209,7 @@ pub(crate) fn changed(page: SettingsPage) -> bool {
             local::<Draft<Vec<LintRuleInfo>>>().with(Draft::changed)
                 || profiles::changed()
                 || highlighting_changed()
+                || scopes::changed()
         }
         SettingsPage::Terminal => environment().with(Environment::changed),
         _ => false,
@@ -234,7 +237,7 @@ pub(crate) fn validate() -> Result<(), String> {
     }
     local::<Draft<Editor>>().with_untracked(validate_root)?;
     local::<Draft<Vec<LintRuleInfo>>>().with_untracked(|draft| {
-        if profiles::changed()
+        if (profiles::changed() || scopes::changed())
             && (super::current_screen() != AppScreen::Workspace
                 || draft.root.as_ref() != Some(&super::current_project_root()))
         {
@@ -342,6 +345,7 @@ mod tests {
                 severity: DiagnosticSeverity::Hint,
                 default_severity: DiagnosticSeverity::Warning,
                 default_enabled: true,
+                scopes: Vec::new(),
             });
         });
         assert!(validate().is_ok());

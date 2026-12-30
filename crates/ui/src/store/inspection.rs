@@ -513,6 +513,7 @@ mod tests {
                 severity: DiagnosticSeverity::Warning,
                 default_enabled: true,
                 default_severity: DiagnosticSeverity::Warning,
+                scopes: Vec::new(),
             })
             .collect())
         }

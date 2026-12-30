@@ -203,7 +203,7 @@ fn tags(page: SettingsPage) -> &'static str {
         Clangd => "clangd index mode background open files disabled c/c++ 索引 模式 索引模式",
         MemorySettings => "memory settings heap xmx xms hvigor daemon ide 内存 堆 記憶體 память",
         Inspections => {
-            "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 检查 规则 程式碼檢查 檢查 規則 инспекции проверки"
+            "inspections linter rules scope scopes file scope overrides code-linter arkts c++ i18n security performance 代码检查 检查 规则 作用域 范围 程式碼檢查 檢查 規則 作用域 инспекции проверки область"
         }
         Plugins => "plugins wasm install permissions 插件 权限 權限 外掛程式 плагины",
         PluginConfig => {

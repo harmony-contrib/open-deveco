@@ -170,7 +170,7 @@ pub(crate) fn filter_external(rows: &mut Vec<Diagnostic>, policy: &Policy, comme
         if !comments.allows(row.line.saturating_sub(1), id) {
             return false;
         }
-        let Some(severity) = policy.external_level(id, row.severity) else {
+        let Some(severity) = policy.external_level_for(&row.file, id, row.severity) else {
             return false;
         };
         row.severity = severity;

@@ -279,6 +279,134 @@ fn explicit_overrides_work_without_presets_and_do_not_generate_disabled_fixes() 
 }
 
 #[test]
+fn file_scope_overrides_change_diagnostics_and_removal_restores_the_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = "var scoped = 1;\n";
+    let src_file = root.join("src/main.ets");
+    let tests_file = root.join("tests/main.ets");
+    for file in [&src_file, &tests_file] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+    fs::write(
+        root.join("code-linter.json5"),
+        "{ruleSet:['recommended'],rules:{'arkts-no-var':'warn'},overrides:[{files:['tests/**'],rules:{'arkts-no-var':'error'}}]}",
+    )
+    .unwrap();
+    let lsp = LspManager::in_process();
+    lsp.configure_workspace(root, &Default::default());
+    let first = |file: &Path| {
+        let rows = lsp.lint_document(file, source).unwrap();
+        let row = rows
+            .iter()
+            .find(|d| d.code.as_deref() == Some("arkts-no-var"))
+            .unwrap_or_else(|| panic!("missing diagnostic for {}: {rows:?}", file.display()));
+        row.severity
+    };
+    assert_eq!(first(&src_file), DiagnosticSeverity::Warning);
+    assert_eq!(first(&tests_file), DiagnosticSeverity::Error);
+    let workspace = lsp.lint_workspace(root).unwrap();
+    let severity_at = |file: &Path| {
+        workspace
+            .iter()
+            .find(|d| d.file == file && d.code.as_deref() == Some("arkts-no-var"))
+            .map(|d| d.severity)
+    };
+    assert_eq!(severity_at(&src_file), Some(DiagnosticSeverity::Warning));
+    assert_eq!(severity_at(&tests_file), Some(DiagnosticSeverity::Error));
+
+    let mut rules = lsp.load_lint_rules(root).unwrap();
+    let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+    assert_eq!(rule.scopes.len(), 1);
+    assert_eq!(rule.scopes[0].files, ["tests/**"]);
+    assert_eq!(rule.scopes[0].severity, DiagnosticSeverity::Error);
+    rule.scopes.clear();
+    lsp.save_lint_rules(root, &rules).unwrap();
+    let reloaded = lsp.load_lint_rules(root).unwrap();
+    let rule = reloaded.iter().find(|r| r.code == "arkts-no-var").unwrap();
+    assert!(rule.scopes.is_empty());
+    assert_eq!(rule.severity, DiagnosticSeverity::Warning);
+    assert_eq!(first(&src_file), DiagnosticSeverity::Warning);
+    assert_eq!(first(&tests_file), DiagnosticSeverity::Warning);
+    assert_eq!(
+        lsp.lint_document(&tests_file, source)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("arkts-no-var"))
+            .unwrap()
+            .severity,
+        DiagnosticSeverity::Warning
+    );
+}
+
+#[test]
+fn scope_overrides_resolve_conflicts_first_match_and_inherit_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let files = [
+        ("tests/unit.ets", "tests/**"),
+        ("src/unit.ets", "src/**"),
+        ("tests/generated/unit.ets", "tests/generated/**"),
+    ];
+    for (relative, _) in files {
+        let file = root.join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "var x = 1;\n").unwrap();
+    }
+    fs::write(
+        root.join("code-linter.json5"),
+        r#"{
+            ruleSet: ['recommended'],
+            rules: {'arkts-no-var': 'warn'},
+            overrides: [
+                {files: ['tests/**'], rules: {'arkts-no-var': 'error'}},
+                {files: ['tests/generated/**'], rules: {'arkts-no-var': 'hint'}},
+            ],
+        }"#,
+    )
+    .unwrap();
+    let lsp = LspManager::in_process();
+    lsp.configure_workspace(root, &Default::default());
+    let severity = |name: &str| {
+        lsp.lint_document(&root.join(name), "var x = 1;\n")
+            .unwrap()
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("arkts-no-var"))
+            .unwrap()
+            .severity
+    };
+    // `tests/generated` matches both scopes; the first scope in the list wins.
+    assert_eq!(
+        severity("tests/generated/unit.ets"),
+        DiagnosticSeverity::Error
+    );
+    assert_eq!(severity("tests/unit.ets"), DiagnosticSeverity::Error);
+    assert_eq!(severity("src/unit.ets"), DiagnosticSeverity::Warning);
+
+    let mut rules = lsp.load_lint_rules(root).unwrap();
+    let rule = rules.iter_mut().find(|r| r.code == "arkts-no-var").unwrap();
+    assert_eq!(rule.scopes.len(), 2);
+    assert_eq!(rule.scopes[0].files, ["tests/**"]);
+    assert_eq!(rule.scopes[1].files, ["tests/generated/**"]);
+    let config = fs::read_to_string(root.join("code-linter.json5")).unwrap();
+    assert!(config.contains("tests/**"));
+    // Add a new scope override and update an existing one; unrelated entries survive.
+    rule.scopes[0].severity = DiagnosticSeverity::Information;
+    rule.scopes.push(open_deveco_core::LintRuleScope {
+        files: vec!["src/**".into()],
+        enabled: true,
+        severity: DiagnosticSeverity::Hint,
+    });
+    lsp.save_lint_rules(root, &rules).unwrap();
+    let reloaded = lsp.load_lint_rules(root).unwrap();
+    let rule = reloaded.iter().find(|r| r.code == "arkts-no-var").unwrap();
+    assert_eq!(rule.scopes.len(), 3);
+    assert_eq!(severity("tests/unit.ets"), DiagnosticSeverity::Information);
+    assert_eq!(severity("src/unit.ets"), DiagnosticSeverity::Hint);
+}
+
+#[test]
 fn combined_arkts_type_rule_respects_more_specific_overrides() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("Types.ets");

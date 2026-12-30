@@ -361,7 +361,86 @@ pub enum InspectionProfile {
     Named(String),
 }
 
-pub type InspectionOverrides = BTreeMap<String, (bool, crate::DiagnosticSeverity)>;
+/// Named project-relative glob scope used by inspection rule overrides.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectionScope {
+    pub name: String,
+    /// Glob patterns relative to the workspace root, in priority order.
+    pub patterns: Vec<String>,
+}
+
+/// One rule's state inside an inactive inspection profile. Scoped overrides
+/// travel with the rule so switching profiles does not lose file-scope settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    from = "InspectionRuleOverrideRepr",
+    into = "InspectionRuleOverrideRepr"
+)]
+pub struct InspectionRuleOverride {
+    pub enabled: bool,
+    pub severity: crate::DiagnosticSeverity,
+    pub scopes: Vec<crate::LintRuleScope>,
+}
+
+impl Default for InspectionRuleOverride {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            severity: crate::DiagnosticSeverity::Warning,
+            scopes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum InspectionRuleOverrideRepr {
+    Legacy((bool, crate::DiagnosticSeverity)),
+    Full {
+        enabled: bool,
+        severity: crate::DiagnosticSeverity,
+        #[serde(default)]
+        scopes: Vec<crate::LintRuleScope>,
+    },
+}
+
+impl From<InspectionRuleOverrideRepr> for InspectionRuleOverride {
+    fn from(value: InspectionRuleOverrideRepr) -> Self {
+        match value {
+            InspectionRuleOverrideRepr::Legacy((enabled, severity)) => Self {
+                enabled,
+                severity,
+                scopes: Vec::new(),
+            },
+            InspectionRuleOverrideRepr::Full {
+                enabled,
+                severity,
+                scopes,
+            } => Self {
+                enabled,
+                severity,
+                scopes,
+            },
+        }
+    }
+}
+
+impl From<InspectionRuleOverride> for InspectionRuleOverrideRepr {
+    fn from(value: InspectionRuleOverride) -> Self {
+        if value.scopes.is_empty() {
+            Self::Legacy((value.enabled, value.severity))
+        } else {
+            Self::Full {
+                enabled: value.enabled,
+                severity: value.severity,
+                scopes: value.scopes,
+            }
+        }
+    }
+}
+
+pub type InspectionOverrides = BTreeMap<String, InspectionRuleOverride>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -436,10 +515,10 @@ mod inspection_profile_tests {
         }"#;
         let mut profiles: InspectionProfiles = serde_json::from_str(json).unwrap();
         assert_eq!(profiles.active, InspectionProfile::Named("Mobile".into()));
-        assert_eq!(
-            profiles.named["Mobile"]["arkts-no-var"],
-            (true, crate::DiagnosticSeverity::Error)
-        );
+        let saved = &profiles.named["Mobile"]["arkts-no-var"];
+        assert!(saved.enabled);
+        assert_eq!(saved.severity, crate::DiagnosticSeverity::Error);
+        assert!(saved.scopes.is_empty());
         assert!(!profiles.disable_new_rules(&InspectionProfile::Project));
         assert!(!profiles.disable_new_rules(&InspectionProfile::Default));
         assert!(!profiles.disable_new_rules(&InspectionProfile::Named("Mobile".into())));
