@@ -6682,11 +6682,12 @@ clangd:
 
 memory:
   ide: "IDE"
+  ide_unavailable: "原生桌面宿主不使用 IDE 的 -Xms/-Xmx 堆参数，因此无法在此配置 IDE 堆内存上限。已保存的数值仅为兼容旧配置而保留。"
   hvigor: "Hvigor"
   daemon: "Hvigor 守护进程"
   xms: "初始堆 (-Xms)"
   xmx: "最大堆 (-Xmx)"
-  hint: "IDE、Hvigor 与构建守护进程的堆内存上限，单位为 MB。"
+  hint: "Hvigor 与 Hvigor 守护进程的堆内存上限，单位为 MB。"
 
 editorconfig:
   enabled: "启用 EditorConfig 支持"

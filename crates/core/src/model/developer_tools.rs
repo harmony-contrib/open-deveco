@@ -59,7 +59,11 @@ pub enum ClangdIndexMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemorySettings {
+    /// Legacy IDE heap values retained for configuration compatibility. The
+    /// native desktop host has no runtime heap-limit control, so Settings does
+    /// not edit or apply these values.
     pub ide_xms_mb: u32,
+    /// See [`Self::ide_xms_mb`].
     pub ide_xmx_mb: u32,
     pub hvigor_xms_mb: u32,
     pub hvigor_xmx_mb: u32,
@@ -114,17 +118,23 @@ impl Default for GraphicsProfilerPreferences {
 }
 
 impl MemorySettings {
-    /// Every heap size stays within a sane range and starts no higher than its maximum.
+    /// Every stored heap size stays within a sane range and starts no higher
+    /// than its maximum, including legacy IDE values.
     pub fn valid(&self) -> bool {
-        let pairs = [
-            (self.ide_xms_mb, self.ide_xmx_mb),
-            (self.hvigor_xms_mb, self.hvigor_xmx_mb),
-            (self.daemon_xms_mb, self.daemon_xmx_mb),
-        ];
-        pairs.into_iter().all(|(min, max)| {
-            (16..=65536).contains(&min) && (16..=65536).contains(&max) && min <= max
-        })
+        valid_heap_pair(self.ide_xms_mb, self.ide_xmx_mb) && self.valid_editable()
     }
+
+    /// Heap limits exposed in Settings stay within range with `-Xms <= -Xmx`.
+    /// Legacy IDE heap fields are not editable on the native host and must not
+    /// block saving unrelated build-tool limits.
+    pub fn valid_editable(&self) -> bool {
+        valid_heap_pair(self.hvigor_xms_mb, self.hvigor_xmx_mb)
+            && valid_heap_pair(self.daemon_xms_mb, self.daemon_xmx_mb)
+    }
+}
+
+fn valid_heap_pair(min: u32, max: u32) -> bool {
+    (16..=65536).contains(&min) && (16..=65536).contains(&max) && min <= max
 }
 
 impl GraphicsProfilerPreferences {
@@ -371,6 +381,38 @@ mod trust_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: DeveloperToolPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, prefs);
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_ide_heap_values_round_trip_without_blocking_editable_limits() {
+        let mut legacy: MemorySettings = serde_json::from_str(
+            r#"{"ide_xms_mb":512,"ide_xmx_mb":4096,"hvigor_xms_mb":256,"hvigor_xmx_mb":2048}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.ide_xms_mb, 512);
+        assert_eq!(legacy.ide_xmx_mb, 4096);
+        assert_eq!(legacy.hvigor_xmx_mb, 2048);
+        assert_eq!(legacy.daemon_xmx_mb, 1536);
+        let restored: MemorySettings =
+            serde_json::from_str(&serde_json::to_string(&legacy).unwrap()).unwrap();
+        assert_eq!(restored, legacy);
+
+        legacy.ide_xms_mb = 0;
+        legacy.ide_xmx_mb = 0;
+        assert!(!legacy.valid());
+        assert!(legacy.valid_editable());
+
+        legacy.hvigor_xms_mb = 2048;
+        legacy.hvigor_xmx_mb = 1024;
+        assert!(!legacy.valid_editable());
+
+        let missing: MemorySettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing, MemorySettings::default());
     }
 }
 
