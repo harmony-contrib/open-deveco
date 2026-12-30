@@ -489,6 +489,8 @@ run_config:
   compound_failed: "複合設定「%{name}」已停止，因為「%{child}」失敗：%{error}"
   compound_stopped: "複合設定「%{name}」已停止"
   compound_no_debug: "複合設定不支援除錯"
+  hvigor_no_debug: "Hvigor 工作設定不支援除錯"
+  plugin_no_debug: "外掛程式設定不支援除錯"
   add_step: "新增步驟"
   step_build: "建置"
   step_external: "外部工具"

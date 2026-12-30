@@ -489,6 +489,8 @@ run_config:
   compound_failed: "Compound configuration '%{name}' stopped because '%{child}' failed: %{error}"
   compound_stopped: "Compound configuration '%{name}' stopped"
   compound_no_debug: "Compound configurations cannot be debugged"
+  hvigor_no_debug: "Hvigor task configurations cannot be debugged"
+  plugin_no_debug: "Plugin configurations cannot be debugged"
   add_step: "Add Step"
   step_build: "Build"
   step_external: "External Tool"

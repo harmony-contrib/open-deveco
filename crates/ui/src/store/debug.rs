@@ -269,16 +269,26 @@ pub(crate) fn select_debug_engine(native: bool) {
 }
 
 pub fn trigger_debug() {
-    deploy(true);
-}
-
-pub(super) fn deploy(debug: bool) {
     let config = state().with_untracked(|s| configurations::active(s).clone());
-    let _ = deploy_config(config, debug);
+    let _ = dispatch_debug(config);
 }
 
-/// Start one configuration without mutating or persisting the active runner.
-pub(super) fn deploy_config(config: RunConfiguration, debug: bool) -> Result<(), String> {
+fn reject_debug(key: &'static str) -> Result<(), String> {
+    let message = nsh_core::t!(key).to_string();
+    notices::post_in(
+        notices::NotificationGroup::Debug,
+        notices::Level::Warning,
+        message.clone(),
+        Some(notices::Action::Output),
+    );
+    state().update(|s| {
+        s.status_message = StatusText::Custom(message.clone().into());
+        push_log(s, message.clone());
+    });
+    Err(message)
+}
+
+fn dispatch_debug(config: RunConfiguration) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();
         return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
@@ -293,19 +303,60 @@ pub(super) fn deploy_config(config: RunConfiguration, debug: bool) -> Result<(),
     if build_busy() || run_output::stopping() {
         return Err(nsh_core::t!("run_anything.busy").to_string());
     }
-    if config.kind == open_deveco_core::RunConfigurationKind::Compound {
-        let message = nsh_core::t!("run_config.compound_no_debug").to_string();
-        notices::post_in(
-            notices::NotificationGroup::Debug,
-            notices::Level::Warning,
-            message.clone(),
-            Some(notices::Action::Output),
-        );
-        state().update(|s| {
-            s.status_message = StatusText::Custom(message.clone().into());
-            push_log(s, message.clone());
-        });
-        return Err(message);
+    if config.kind != RunConfigurationKind::Plugin
+        && let Some(key) = configurations::debug_config_disabled_reason(&config)
+    {
+        return reject_debug(key);
+    }
+    if !sessions::can_launch() {
+        return Err(nsh_core::t!("run_tabs.debug_conflict").to_string());
+    }
+    match config.kind {
+        RunConfigurationKind::Attach => {
+            crate::windows::attach::open();
+            Ok(())
+        }
+        RunConfigurationKind::LocalTest | RunConfigurationKind::OhosTest => {
+            super::testing::debug_all_for(&config)
+        }
+        RunConfigurationKind::App | RunConfigurationKind::Native => deploy_app_config(config, true),
+        RunConfigurationKind::Plugin => super::build::trigger_plugin_execution(&config, true),
+        RunConfigurationKind::Compound | RunConfigurationKind::HvigorTask => {
+            unreachable!("debug-disabled configurations are rejected before dispatch")
+        }
+    }
+}
+
+pub(super) fn deploy(debug: bool) {
+    let config = state().with_untracked(|s| configurations::active(s).clone());
+    let _ = deploy_config(config, debug);
+}
+
+/// Start one configuration without mutating or persisting the active runner.
+pub(super) fn deploy_config(config: RunConfiguration, debug: bool) -> Result<(), String> {
+    if debug {
+        return dispatch_debug(config);
+    }
+    deploy_app_config(config, false)
+}
+
+fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String> {
+    if super::trust::safe_mode_active() {
+        super::trust::report_blocked();
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
+    }
+    if crate::companion::needs_node() {
+        return Err(nsh_core::t!("run_anything.node_required").to_string());
+    }
+    if super::arkui_x::running() {
+        set_status_custom(nsh_core::t!("cross.stop_first"));
+        return Err(nsh_core::t!("cross.stop_first").to_string());
+    }
+    if build_busy() || run_output::stopping() {
+        return Err(nsh_core::t!("run_anything.busy").to_string());
+    }
+    if config.kind == RunConfigurationKind::Compound {
+        return reject_debug("run_config.compound_no_debug");
     }
     if debug && !sessions::can_launch() {
         return Err(nsh_core::t!("run_tabs.debug_conflict").to_string());

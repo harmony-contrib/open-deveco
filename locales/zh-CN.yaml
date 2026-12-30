@@ -489,6 +489,8 @@ run_config:
   compound_failed: "复合配置“%{name}”已停止，因为“%{child}”失败：%{error}"
   compound_stopped: "复合配置“%{name}”已停止"
   compound_no_debug: "复合配置不支持调试"
+  hvigor_no_debug: "Hvigor 任务配置不支持调试"
+  plugin_no_debug: "插件配置不支持调试"
   add_step: "添加步骤"
   step_build: "构建"
   step_external: "外部工具"

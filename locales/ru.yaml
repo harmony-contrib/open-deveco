@@ -489,6 +489,8 @@ run_config:
   compound_failed: "Составная конфигурация «%{name}» остановлена: «%{child}» завершилась с ошибкой: %{error}"
   compound_stopped: "Составная конфигурация «%{name}» остановлена"
   compound_no_debug: "Составные конфигурации нельзя отлаживать"
+  hvigor_no_debug: "Задачи Hvigor нельзя отлаживать"
+  plugin_no_debug: "Конфигурации плагинов нельзя отлаживать"
   add_step: "Добавить шаг"
   step_build: "Сборка"
   step_external: "Внешний инструмент"
