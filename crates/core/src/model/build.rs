@@ -239,7 +239,12 @@ pub struct RunConfiguration {
     pub lldb_log_packets: bool,
     pub lldb_port: u16,
     pub environment: Vec<(String, String)>,
+    /// Show the Run/Debug output tool window when the configuration starts.
     pub activate_output: bool,
+    /// Move keyboard focus to the Run/Debug output tool window when it starts.
+    /// Focusing an output window also shows it while `activate_output` is off,
+    /// matching DevEco Studio's independent Activate/Focus tool window options.
+    pub focus_output: bool,
     pub sync_before_build: bool,
     pub clean_before_build: bool,
     pub before_launch: Vec<BeforeLaunchStep>,
@@ -310,6 +315,7 @@ impl Default for RunConfiguration {
             lldb_port: 1234,
             environment: Vec::new(),
             activate_output: true,
+            focus_output: false,
             sync_before_build: false,
             clean_before_build: false,
             before_launch: Vec::new(),
@@ -381,11 +387,14 @@ mod run_config_tests {
         assert_eq!(parsed.kind, RunConfigurationKind::App);
         assert!(parsed.before_launch.is_empty());
         assert!(!parsed.pinned);
+        assert!(parsed.activate_output);
+        assert!(!parsed.focus_output);
 
         let mut cfg = RunConfiguration {
             name: "compound".into(),
             kind: RunConfigurationKind::Compound,
             pinned: true,
+            focus_output: true,
             compound_targets: vec!["entry".into(), "feature".into()],
             before_launch: vec![
                 BeforeLaunchStep::SyncProject,
@@ -406,6 +415,7 @@ mod run_config_tests {
         let decoded: RunConfiguration = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, cfg);
         assert!(decoded.pinned);
+        assert!(decoded.focus_output);
         cfg.name.clear();
         assert!(
             RunConfigurations {

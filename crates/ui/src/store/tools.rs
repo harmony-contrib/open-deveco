@@ -264,7 +264,7 @@ mod external_tests {
             activate_stderr: true,
         };
         state().update(|s| {
-            build_output::begin(s, Some(Rerun::Sync), true);
+            build_output::begin(s, Some(Rerun::Sync), OutputActivation::Show);
             push_log(s, "before");
             external_output(s, policy, "Hidden", "failed", "", "private");
         });
@@ -303,7 +303,7 @@ mod external_tests {
         policy.activate_stderr = false;
         state().update(|s| {
             s.output.finish(true, false, None);
-            build_output::begin(s, None, true);
+            build_output::begin(s, None, OutputActivation::Show);
             push_log(s, "compiling");
             external_output(s, policy, "Inspect", "ok", "", "warning");
         });

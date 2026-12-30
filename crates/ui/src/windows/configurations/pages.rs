@@ -319,6 +319,42 @@ fn step_label(step: &open_deveco_core::BeforeLaunchStep) -> String {
     }
 }
 
+fn output_activation() -> View {
+    let checked = |value: bool| {
+        if value {
+            nsh_core::Checked::True
+        } else {
+            nsh_core::Checked::False
+        }
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(
+            state_checkbox(
+                tr("run_config.activate"),
+                move || checked(profiles::draft().config.activate_output),
+                || false,
+                |value| profiles::update(|d| d.config.activate_output = value),
+            )
+            .test_id("run_config.activate"),
+        )
+        .child(
+            state_checkbox(
+                tr("run_config.focus"),
+                move || checked(profiles::draft().config.focus_output),
+                || false,
+                |value| profiles::update(|d| d.config.focus_output = value),
+            )
+            .test_id("run_config.focus"),
+        )
+        .child(when(
+            || !profiles::draft().config.activate_output,
+            || hint("run_config.focus_hint"),
+        ))
+}
+
 fn before_launch_pipeline() -> View {
     use open_deveco_core::BeforeLaunchStep;
     form()
@@ -327,7 +363,7 @@ fn before_launch_pipeline() -> View {
                 .child(indented(check!("sync_first", sync_before_build)))
                 .child(indented(check!("clean_first", clean_before_build)))
         }))
-        .child(indented(check!("activate", activate_output)))
+        .child(indented(output_activation()))
         .child(dynamic(|| {
             let steps = profiles::draft().config.before_launch;
             let len = steps.len();

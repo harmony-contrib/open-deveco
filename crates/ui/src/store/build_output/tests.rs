@@ -10,11 +10,15 @@ fn Harness() -> impl IntoElement {
     crate::plugins::initialize();
     seed_plugin_editor();
     state().update(|s| {
-        begin(s, Some(Rerun::Sync), true);
+        begin(s, Some(Rerun::Sync), OutputActivation::Show);
         push_log(s, "Synced packages");
         s.output.finish(true, false, None);
         let request = configurations::request(s, open_deveco_core::BuildTask::Rebuild);
-        begin(s, Some(Rerun::Task(Arc::new(request))), true);
+        begin(
+            s,
+            Some(Rerun::Task(Arc::new(request))),
+            OutputActivation::Show,
+        );
         let report = BuildReport {
             task_timings: vec![
                 BuildTaskTiming {
@@ -272,11 +276,15 @@ fn FixMenuHarness() -> impl IntoElement {
     crate::plugins::initialize();
     seed_plugin_editor();
     state().update(|s| {
-        begin(s, Some(Rerun::Sync), true);
+        begin(s, Some(Rerun::Sync), OutputActivation::Show);
         push_log(s, "Synced packages");
         s.output.finish(true, false, None);
         let request = configurations::request(s, open_deveco_core::BuildTask::Rebuild);
-        begin(s, Some(Rerun::Task(Arc::new(request))), true);
+        begin(
+            s,
+            Some(Rerun::Task(Arc::new(request))),
+            OutputActivation::Show,
+        );
         push_log(s, "ERROR active.ets:1:3 Message 0");
         let report = BuildReport {
             task_timings: vec![BuildTaskTiming {
@@ -346,7 +354,7 @@ fn SyncHarness() -> impl IntoElement {
         BuildSyncRepair, BuildSyncReport, BuildSyncStatus,
     };
     state().update(|s| {
-        begin(s, Some(Rerun::Sync), true);
+        begin(s, Some(Rerun::Sync), OutputActivation::Show);
         let profile = BuildSyncLocation {
             file: "build-profile.json5".into(),
             line: 12,
@@ -465,10 +473,10 @@ fn GroupedHarness() -> impl IntoElement {
     crate::plugins::initialize();
     seed_plugin_editor();
     state().update(|s| {
-        begin(s, Some(Rerun::Sync), true);
+        begin(s, Some(Rerun::Sync), OutputActivation::Show);
         push_log(s, "Synced packages");
         s.output.finish(true, false, None);
-        begin(s, None, true);
+        begin(s, None, OutputActivation::Show);
         s.output.finish(false, false, None);
     });
     crate::store::dock::Tool::Bottom(crate::store::BottomTab::BuildOutput)
@@ -556,9 +564,9 @@ fn SelectTabHarness() -> impl IntoElement {
     crate::plugins::initialize();
     seed_plugin_editor();
     state().update(|s| {
-        begin(s, Some(Rerun::Sync), true);
+        begin(s, Some(Rerun::Sync), OutputActivation::Show);
         s.output.finish(true, false, None);
-        begin(s, None, true);
+        begin(s, None, OutputActivation::Show);
         s.output.finish(false, false, None);
     });
     crate::store::dock::Tool::Bottom(crate::store::BottomTab::BuildOutput)

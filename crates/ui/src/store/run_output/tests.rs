@@ -29,6 +29,7 @@ struct Fixture {
     open_streams: Arc<AtomicUsize>,
     stop_entered: Mutex<Option<mpsc::Sender<()>>>,
     stop_release: Mutex<Option<mpsc::Receiver<()>>>,
+    launch_messages: Mutex<Vec<String>>,
 }
 impl DeviceService for Fixture {
     fn name(&self) -> &'static str {
@@ -51,6 +52,9 @@ impl DeviceService for Fixture {
     }
     fn resolve_pid(&self, _: &str, _: &str) -> CoreResult<Option<u32>> {
         Ok(Some(42))
+    }
+    fn drain_launch_messages(&self) -> Vec<String> {
+        std::mem::take(&mut *self.launch_messages.lock().unwrap())
     }
     fn supports_run_log(&self) -> bool {
         self.private_logs.load(Ordering::Relaxed)
@@ -782,5 +786,574 @@ fn launch_only_forwards_auto_webview_only_when_enabled_and_suppresses_hidden_mod
     ui.wait_for("[phone] Installed entry")?;
     ui.wait_for("Not launched")?;
     assert_eq!(service.launches.load(Ordering::Relaxed), 4);
+    Ok(())
+}
+
+#[component]
+fn FocusHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::projects::test_scope();
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            abilities: vec!["EntryAbility".into()],
+            targets: Vec::new(),
+            device_types: Vec::new(),
+        }];
+        s.devices = ["phone", "tablet"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                name: id.into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+            .collect();
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = Some(vec!["phone".into(), "tablet".into()]);
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+    let configure = move |activate: bool, focus: bool, multi: bool, device: &'static str| {
+        state().update(|s| {
+            let config = &mut s.profiles.items[0];
+            config.activate_output = activate;
+            config.focus_output = focus;
+            s.selected_device_id = Some(device.into());
+            s.run_devices = multi.then(|| vec!["phone".to_owned(), "tablet".to_owned()]);
+        });
+    };
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-show")
+                .on_press(move || {
+                    configure(true, false, true, "phone");
+                    trigger_run();
+                })
+                .child(text("Show without focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-focus")
+                .on_press(move || {
+                    configure(true, true, true, "phone");
+                    trigger_run();
+                })
+                .child(text("Show and focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-hidden")
+                .on_press(move || {
+                    configure(false, false, true, "phone");
+                    trigger_run();
+                })
+                .child(text("Keep hidden")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-hidden-focus")
+                .on_press(move || {
+                    configure(false, true, true, "phone");
+                    trigger_run();
+                })
+                .child(text("Hidden but focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-failed-show")
+                .on_press(move || {
+                    configure(true, false, false, "tablet");
+                    trigger_run();
+                })
+                .child(text("Failed without focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-launch-failed-focus")
+                .on_press(move || {
+                    configure(true, true, false, "tablet");
+                    trigger_run();
+                })
+                .child(text("Failed with focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-stop")
+                .on_press(|| stop_with_timeout(Duration::from_millis(300)))
+                .child(text("Stop focus run")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-consume")
+                .on_press(|| {
+                    if let Some((_, seq)) = crate::store::dock::focus_request() {
+                        crate::store::dock::clear_focus_request(seq);
+                    }
+                })
+                .child(text("Consume focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("focus-clear")
+                .on_press(|| {
+                    if let Some((_, seq)) = crate::store::dock::focus_request() {
+                        crate::store::dock::clear_focus_request(seq);
+                    }
+                    super::reset();
+                    state().update(|s| {
+                        s.hide_tool(crate::store::dock::Tool::Bottom(BottomTab::Run));
+                        s.hide_tool(crate::store::dock::Tool::Bottom(BottomTab::BuildOutput));
+                    });
+                })
+                .child(text("Reset focus run")),
+        )
+        .child(
+            text(|| {
+                let pending = crate::store::dock::focus_request()
+                    .map(|(tool, _)| tool.key())
+                    .unwrap_or("none");
+                format!(
+                    "focus-state run={} visible={} pending={} active={} can_stop={} busy={} stopping={}",
+                    super::tabs().len(),
+                    BottomTab::Run.visible(),
+                    pending,
+                    active_bottom_tab() == BottomTab::Run,
+                    can_stop(),
+                    build_busy(),
+                    stopping(),
+                )
+            })
+            .test_id("focus-state"),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::run_output::panel()),
+        )
+}
+
+#[test]
+fn output_activation_matrix_honors_focus_and_hidden_choices() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FocusHarness>());
+    cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:focus-launch-show")?;
+
+    ui.press("id:focus-launch-show")?;
+    ui.wait_until("show without focus", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run=2 visible=true pending=none") && line.contains("busy=false")
+        })
+    })?;
+
+    ui.press("id:focus-clear")?;
+    ui.wait_until("reset", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|line| line.contains("run=0 visible=false pending=none"))
+    })?;
+    ui.press("id:focus-launch-hidden")?;
+    ui.wait_until("hidden choice", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run=2 visible=false pending=none") && line.contains("busy=false")
+        })
+    })?;
+
+    ui.press("id:focus-clear")?;
+    ui.wait_until("reset", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|line| line.contains("run=0 visible=false pending=none"))
+    })?;
+    ui.press("id:focus-launch-focus")?;
+    ui.wait_until("show and focus", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run=2 visible=true pending=tabs.run") && line.contains("busy=false")
+        })
+    })?;
+
+    ui.press("id:focus-clear")?;
+    ui.wait_until("reset", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|line| line.contains("run=0 visible=false pending=none"))
+    })?;
+    ui.press("id:focus-launch-hidden-focus")?;
+    ui.wait_until(
+        "focus shows output even with activation off",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("run=2 visible=true pending=tabs.run") && line.contains("busy=false")
+            })
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn async_output_and_failures_do_not_repeatedly_steal_focus() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FocusHarness>());
+    cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:focus-launch-focus")?;
+
+    ui.press("id:focus-launch-focus")?;
+    ui.wait_until("focus requested once", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run=2 visible=true pending=tabs.run") && line.contains("busy=false")
+        })
+    })?;
+    ui.press("id:focus-consume")?;
+    ui.wait_until("focus consumed", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run=2 visible=true pending=none active=true")
+                && line.contains("busy=false")
+        })
+    })?;
+    service
+        .launch_messages
+        .lock()
+        .unwrap()
+        .push("org.example late output".into());
+    ui.wait_until(
+        "late output keeps editor focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|line| line.contains("late output"))
+                && screen.texts().iter().any(|line| {
+                    line.contains("run=2 visible=true pending=none active=true")
+                        && line.contains("busy=false")
+                })
+        },
+    )?;
+    ui.press("id:focus-stop")?;
+    ui.wait_until(
+        "cancel keeps focus stable",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("run=2 visible=true pending=none active=true can_stop=false")
+                    && line.contains("stopping=false")
+            })
+        },
+    )?;
+
+    ui.press("id:focus-clear")?;
+    ui.wait_until("reset before failure", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|line| line.contains("run=0 visible=false pending=none"))
+    })?;
+    ui.press("id:focus-launch-failed-show")?;
+    ui.wait_until(
+        "failure keeps editor focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|line| line.contains("launch denied"))
+                && screen.texts().iter().any(|line| {
+                    line.contains("run=1 visible=true pending=none") && line.contains("busy=false")
+                })
+        },
+    )?;
+
+    ui.press("id:focus-clear")?;
+    ui.wait_until(
+        "reset before focused failure",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|line| line.contains("run=0 visible=false pending=none"))
+        },
+    )?;
+    ui.press("id:focus-launch-failed-focus")?;
+    ui.wait_until(
+        "focused failure shows output",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|line| line.contains("launch denied"))
+                && screen.texts().iter().any(|line| {
+                    line.contains("run=1 visible=true pending=tabs.run")
+                        && line.contains("busy=false")
+                })
+        },
+    )?;
+    Ok(())
+}
+
+#[component]
+fn RunFocusKeyboardHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::projects::test_scope();
+    crate::projects::test_focus_scope();
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    crate::workbench::apply_keymap(Default::default());
+    crate::workbench::bind(false);
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            abilities: vec!["EntryAbility".into()],
+            targets: Vec::new(),
+            device_types: Vec::new(),
+        }];
+        s.devices = ["phone", "tablet"]
+            .into_iter()
+            .map(|id| DeviceInfo {
+                id: id.into(),
+                name: id.into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            })
+            .collect();
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = Some(vec!["phone".into(), "tablet".into()]);
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    let origin = element_ref();
+    let configure = move |focus: bool| {
+        state().update(|s| {
+            s.profiles.items[0].activate_output = true;
+            s.profiles.items[0].focus_output = focus;
+        });
+    };
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            text(|| {
+                format!(
+                    "run-focus-active={} active-tool={} stopping={} busy={}",
+                    can_stop() && active_bottom_tab() == BottomTab::Run,
+                    crate::store::dock::active_tool().map_or("none", |tool| tool.key()),
+                    stopping(),
+                    build_busy(),
+                )
+            })
+            .test_id("run-focus-status"),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::workspace::workspace_shell()),
+        )
+        .child(
+            crate::controls::text_field_with_ref(origin)
+                .test_id("run-focus-editor")
+                .auto_focus(true),
+        )
+        .child(
+            nsh_base::button()
+                .focusable(false)
+                .test_id("run-focus-editor-focus")
+                .on_press(move || origin.focus())
+                .child(text("Focus editor")),
+        )
+        .child(
+            nsh_base::button()
+                .focusable(false)
+                .test_id("run-focus-launch")
+                .on_press(move || {
+                    configure(false);
+                    trigger_run();
+                })
+                .child(text("Launch without focus")),
+        )
+        .child(
+            nsh_base::button()
+                .focusable(false)
+                .test_id("run-focus-launch-focused")
+                .on_press(move || {
+                    configure(true);
+                    trigger_run();
+                })
+                .child(text("Launch with focus")),
+        )
+        .child(
+            nsh_base::button()
+                .focusable(false)
+                .test_id("run-focus-stop")
+                .on_press(|| stop_with_timeout(Duration::from_millis(300)))
+                .child(text("Stop focused run")),
+        )
+}
+
+#[test]
+fn output_focus_moves_keyboard_focus_and_preserves_it_across_async_output_and_cancel()
+-> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RunFocusKeyboardHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(1280.), px(900.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:run-focus-editor")?;
+    ui.type_text("id:run-focus-editor", "a")?;
+    assert_eq!(ui.screen().input_text("id:run-focus-editor")?, Some("a"));
+
+    // Showing output without Focus tool window keeps keyboard focus in the editor.
+    ui.press("id:run-focus-launch")?;
+    ui.wait_until(
+        "run active without focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|line| line.contains("run-focus-active=true") && line.contains("busy=false"))
+        },
+    )?;
+    ui.press_key("b")?;
+    assert_eq!(ui.screen().input_text("id:run-focus-editor")?, Some("ab"));
+    ui.press("id:run-focus-stop")?;
+    ui.wait_until(
+        "cancel keeps editor focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("run-focus-active=false")
+                    && line.contains("stopping=false")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+    ui.press_key("c")?;
+    assert_eq!(ui.screen().input_text("id:run-focus-editor")?, Some("abc"));
+
+    // Focus tool window moves keyboard focus to the output window.
+    ui.press("id:run-focus-launch-focused")?;
+    ui.wait_until("output window focused", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run-focus-active=true")
+                && line.contains("active-tool=tabs.run")
+                && line.contains("busy=false")
+        })
+    })?;
+    ui.press_key("d")?;
+    assert_eq!(ui.screen().input_text("id:run-focus-editor")?, Some("abc"));
+
+    // Returning to the editor and appending async output must not steal focus back.
+    ui.press("id:run-focus-editor-focus")?;
+    ui.press_key("e")?;
+    assert_eq!(ui.screen().input_text("id:run-focus-editor")?, Some("abce"));
+    service
+        .launch_messages
+        .lock()
+        .unwrap()
+        .push("org.example late focus output".into());
+    ui.wait_until("late output arrived", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|line| line.contains("late focus output"))
+    })?;
+    ui.press_key("f")?;
+    assert_eq!(
+        ui.screen().input_text("id:run-focus-editor")?,
+        Some("abcef")
+    );
+
+    // Cancel while the output window owns focus keeps that focus instead of dropping it.
+    ui.press("id:run-focus-stop")?;
+    ui.wait_until("stop output run", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("run-focus-active=false")
+                && line.contains("stopping=false")
+                && line.contains("busy=false")
+        })
+    })?;
+    ui.press("id:run-focus-launch-focused")?;
+    ui.wait_until(
+        "output window focused again",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("run-focus-active=true")
+                    && line.contains("active-tool=tabs.run")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+    ui.press("id:run-focus-stop")?;
+    ui.wait_until(
+        "cancel preserves output focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("run-focus-active=false")
+                    && line.contains("active-tool=tabs.run")
+                    && line.contains("stopping=false")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+    ui.press_key("g")?;
+    assert_eq!(
+        ui.screen().input_text("id:run-focus-editor")?,
+        Some("abcef")
+    );
     Ok(())
 }

@@ -1693,6 +1693,19 @@ impl IdeState {
         }
         self.dock.show(t);
     }
+
+    /// Show or focus a tool window according to a run configuration's
+    /// Activate/Focus tool window policy.
+    pub(super) fn reveal_output(&mut self, t: impl Into<Tool>, activation: OutputActivation) {
+        if !activation.show() {
+            return;
+        }
+        let tool = t.into();
+        self.open_tool(tool);
+        if activation.focus() {
+            request_ui_focus(tool);
+        }
+    }
     pub(super) fn hide_tool(&mut self, t: Tool) {
         self.dock.open.retain(|v| *v != t);
         if let Some(pane) = self.dock.docked(t).and_then(side)

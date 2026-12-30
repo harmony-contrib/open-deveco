@@ -329,3 +329,199 @@ fn incremental_debug_logs_do_not_replay_the_rolling_window() {
     assert_eq!(logs.len(), 1000);
     assert_eq!(logs[0].as_str(), "1");
 }
+
+#[component]
+fn DebugFocusHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.devices = vec![DeviceInfo {
+            id: "phone".into(),
+            name: "phone".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        }];
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = None;
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration {
+                deployment: Deployment::LaunchOnly,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+    let configure = move |activate: bool, focus: bool| {
+        state().update(|s| {
+            s.profiles.items[0].activate_output = activate;
+            s.profiles.items[0].focus_output = focus;
+        });
+    };
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .test_id("debug-focus-launch-off")
+                .on_press(move || {
+                    configure(true, false);
+                    trigger_debug();
+                })
+                .child(text("Debug without focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("debug-focus-launch-on")
+                .on_press(move || {
+                    configure(true, true);
+                    trigger_debug();
+                })
+                .child(text("Debug with focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("debug-focus-launch-hidden")
+                .on_press(move || {
+                    configure(false, false);
+                    trigger_debug();
+                })
+                .child(text("Debug hidden")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("debug-focus-launch-hidden-focus")
+                .on_press(move || {
+                    configure(false, true);
+                    trigger_debug();
+                })
+                .child(text("Debug hidden focus")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("debug-focus-reset")
+                .on_press(|| {
+                    if let Some((_, seq)) = crate::store::dock::focus_request() {
+                        crate::store::dock::clear_focus_request(seq);
+                    }
+                    super::reset();
+                    state().update(|s| {
+                        s.hide_tool(crate::store::dock::Tool::Bottom(BottomTab::Debug));
+                        s.hide_tool(crate::store::dock::Tool::Bottom(BottomTab::BuildOutput));
+                    });
+                })
+                .child(text("Reset debug focus")),
+        )
+        .child(
+            text(|| {
+                let pending = crate::store::dock::focus_request()
+                    .map(|(tool, _)| tool.key())
+                    .unwrap_or("none");
+                format!(
+                    "debug-focus visible={} pending={} selected={} busy={}",
+                    BottomTab::Debug.visible(),
+                    pending,
+                    live_session_id().unwrap_or_default(),
+                    build_busy(),
+                )
+            })
+            .test_id("debug-focus-state"),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::debug::debug_panel()),
+        )
+}
+
+#[test]
+fn debug_output_activation_and_focus_match_run_configuration() -> Result<(), String> {
+    let previous = app_services();
+    let _restore = Restore(previous.clone());
+    let fixture = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        device: fixture.clone(),
+        dap: fixture.clone(),
+        ..previous
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DebugFocusHarness>());
+    cfg.viewport = nsh_engine::Size::new(px(1120.), px(780.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:debug-focus-launch-off")?;
+
+    ui.press("id:debug-focus-launch-off")?;
+    ui.wait_until(
+        "debug shown without focus",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("debug-focus visible=true pending=none")
+                    && line.contains("selected=phone-1")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+
+    ui.press("id:debug-focus-reset")?;
+    ui.wait_until("debug reset", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("debug-focus visible=false pending=none")
+                && line.contains("selected= busy=false")
+        })
+    })?;
+    ui.press("id:debug-focus-launch-on")?;
+    ui.wait_until(
+        "debug shown and focused",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("debug-focus visible=true pending=tabs.debug")
+                    && line.contains("selected=phone-2")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+
+    ui.press("id:debug-focus-reset")?;
+    ui.wait_until("debug reset", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("debug-focus visible=false pending=none")
+                && line.contains("selected= busy=false")
+        })
+    })?;
+    ui.press("id:debug-focus-launch-hidden")?;
+    ui.wait_until("debug keeps hidden", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("debug-focus visible=false pending=none")
+                && line.contains("selected=phone-3")
+                && line.contains("busy=false")
+        })
+    })?;
+
+    ui.press("id:debug-focus-reset")?;
+    ui.wait_until("debug reset", Duration::from_secs(3), |screen| {
+        screen.texts().iter().any(|line| {
+            line.contains("debug-focus visible=false pending=none")
+                && line.contains("selected= busy=false")
+        })
+    })?;
+    ui.press("id:debug-focus-launch-hidden-focus")?;
+    ui.wait_until(
+        "focused debug shows even with activation off",
+        Duration::from_secs(3),
+        |screen| {
+            screen.texts().iter().any(|line| {
+                line.contains("debug-focus visible=true pending=tabs.debug")
+                    && line.contains("selected=phone-4")
+                    && line.contains("busy=false")
+            })
+        },
+    )?;
+    Ok(())
+}

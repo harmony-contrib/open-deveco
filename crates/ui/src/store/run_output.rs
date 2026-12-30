@@ -113,7 +113,7 @@ impl Run {
 struct Batch {
     ids: Vec<u64>,
     events: mpsc::Receiver<Event>,
-    activate: bool,
+    output: OutputActivation,
     launch_only: bool,
 }
 
@@ -300,9 +300,7 @@ pub(super) fn rejected(s: &mut IdeState, config: &RunConfiguration, error: &str)
         sessions.closing = None;
         sessions.trim();
     });
-    if config.activate_output {
-        s.open_tool(BottomTab::Run);
-    }
+    s.reveal_output(BottomTab::Run, OutputActivation::from_config(config));
 }
 
 pub(super) fn begin(
@@ -310,7 +308,7 @@ pub(super) fn begin(
     name: &str,
     bundle: &str,
     ability: &str,
-    activate: bool,
+    activation: OutputActivation,
     launch_only: bool,
 ) -> mpsc::Sender<Event> {
     let (tx, rx) = mpsc::channel();
@@ -344,7 +342,7 @@ pub(super) fn begin(
         s.batch = Some(Batch {
             ids,
             events: rx,
-            activate,
+            output: activation,
             launch_only,
         });
     });
@@ -380,11 +378,14 @@ pub(super) fn poll(messages: Vec<String>, logs: &[HiLogEntry]) {
         return;
     }
     let service = app_services().device;
-    let activate = change(|s| {
-        let activate = !events.is_empty()
-            && s.batch
-                .as_mut()
-                .is_some_and(|batch| std::mem::take(&mut batch.activate));
+    let activation = change(|s| {
+        let activation = if events.is_empty() {
+            OutputActivation::Hidden
+        } else {
+            s.batch.as_mut().map_or(OutputActivation::Hidden, |batch| {
+                std::mem::take(&mut batch.output)
+            })
+        };
         for event in events {
             s.record(event, &service);
         }
@@ -420,10 +421,10 @@ pub(super) fn poll(messages: Vec<String>, logs: &[HiLogEntry]) {
             }
         }
         s.trim();
-        activate
+        activation
     });
-    if activate {
-        state().update(|s| s.open_tool(BottomTab::Run));
+    if activation.show() {
+        state().update(|s| s.reveal_output(BottomTab::Run, activation));
     }
 }
 
@@ -433,16 +434,16 @@ pub(super) fn launch_only() -> bool {
 
 pub(super) fn finish(message: Option<&str>) {
     let service = app_services().device;
-    let (stop, activate) = change(|s| {
+    let (stop, activation) = change(|s| {
         let mut stop = Vec::new();
         let Some(batch) = s.batch.as_ref() else {
-            return (stop, false);
+            return (stop, OutputActivation::Hidden);
         };
         for event in batch.events.try_iter().collect::<Vec<_>>() {
             s.record(event, &service);
         }
         let Some(batch) = s.batch.take() else {
-            return (stop, false);
+            return (stop, OutputActivation::Hidden);
         };
         for (index, id) in batch.ids.into_iter().enumerate() {
             let cross = s.cross == Some(id);
@@ -465,10 +466,15 @@ pub(super) fn finish(message: Option<&str>) {
             }
         }
         s.trim();
-        (stop, batch.activate && message.is_some())
+        let activation = if message.is_some() {
+            batch.output
+        } else {
+            OutputActivation::Hidden
+        };
+        (stop, activation)
     });
-    if activate {
-        state().update(|s| s.open_tool(BottomTab::Run));
+    if activation.show() {
+        state().update(|s| s.reveal_output(BottomTab::Run, activation));
     }
     for id in stop {
         process::stop(id, STOP_TIMEOUT);

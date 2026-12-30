@@ -534,18 +534,12 @@ pub(super) fn run(
     let token = job.token();
     let summary = label(config.target);
     let module = req.module_name.clone();
-    let _events = run_output::begin(
-        &config,
-        &config.name,
-        &summary,
-        &device_id,
-        config.activate_output,
-        false,
-    );
+    let output = OutputActivation::from_config(&config);
+    let _events = run_output::begin(&config, &config.name, &summary, &device_id, output, false);
     state().update(|s| {
         s.job = Some(job);
         s.reload = None;
-        build_output::begin(s, None, config.activate_output);
+        build_output::begin(s, None, output);
         s.status_message =
             StatusText::Custom(format!("{} {summary}", nsh_core::t!("status.building")).into());
     });

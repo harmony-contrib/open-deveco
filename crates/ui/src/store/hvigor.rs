@@ -257,7 +257,7 @@ fn start(
     let token = job.token();
     state().update(|s| {
         s.job = Some(job);
-        build_output::begin(s, Some(rerun), true);
+        build_output::begin(s, Some(rerun), OutputActivation::Show);
         s.status_message = StatusText::Key("status.build_progress");
     });
     crate::plugins::build_started("hvigor");

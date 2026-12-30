@@ -915,9 +915,13 @@ pub(crate) fn set_project_root_for_test(root: PathBuf) {
 #[cfg(test)]
 pub(crate) fn seed_build_and_sync_tabs_for_test() {
     state().update(|s| {
-        super::build_output::begin(s, Some(super::build_output::Rerun::Sync), false);
+        super::build_output::begin(
+            s,
+            Some(super::build_output::Rerun::Sync),
+            OutputActivation::Hidden,
+        );
         s.output.finish(true, false, None);
-        super::build_output::begin(s, None, false);
+        super::build_output::begin(s, None, OutputActivation::Hidden);
         s.output.finish(true, false, None);
     });
 }

@@ -129,6 +129,40 @@ pub(crate) use tools::{
     test_document_saved, tool_running,
 };
 
+/// How a run configuration presents its output tool window on launch.
+///
+/// DevEco separates "Activate tool window" (show) from "Focus tool window"
+/// (move keyboard focus). Focusing an output window also shows it, so the
+/// three effective outcomes are: stay hidden, show without stealing editor
+/// focus, or show and focus the output window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum OutputActivation {
+    #[default]
+    Hidden,
+    Show,
+    Focus,
+}
+
+impl OutputActivation {
+    pub(super) fn from_config(config: &open_deveco_core::RunConfiguration) -> Self {
+        if config.focus_output {
+            Self::Focus
+        } else if config.activate_output {
+            Self::Show
+        } else {
+            Self::Hidden
+        }
+    }
+
+    pub(super) fn show(self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    pub(super) fn focus(self) -> bool {
+        matches!(self, Self::Focus)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppScreen {
     Welcome,
@@ -725,6 +759,7 @@ pub(super) enum BuildJobKind {
         device_id: String,
         bundle_name: String,
         ability_name: String,
+        output: OutputActivation,
     },
 }
 

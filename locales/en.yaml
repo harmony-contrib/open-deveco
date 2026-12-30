@@ -423,6 +423,8 @@ run_config:
   sync_first: "Sync dependencies and check project"
   clean_first: "Clean before build"
   activate: "Activate tool window"
+  focus: "Focus tool window"
+  focus_hint: "When Activate tool window is off, Focus tool window still shows the output window and moves keyboard focus to it."
   build_settings: "Arkdown Build"
   hvigor_build: "Hvigor Build"
   sign_hint: "Installation requires a signed package. If unchecked, the product and build tool determine whether to sign."
