@@ -383,13 +383,11 @@ fn append_user_node_dirs(toolchain: &ToolchainSettings, path_dirs: &mut Vec<Path
     }
     #[cfg(windows)]
     {
-        for key in ["NVM_SYMLINK"] {
-            if let Some(dir) = std::env::var_os(key)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-            {
-                push_existing_dir(path_dirs, dir);
-            }
+        if let Some(dir) = std::env::var_os("NVM_SYMLINK")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            push_existing_dir(path_dirs, dir);
         }
         if let Some(appdata) = std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
