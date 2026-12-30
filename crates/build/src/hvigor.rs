@@ -59,6 +59,29 @@ fn valid(s: &str) -> bool {
         && s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
 }
 
+/// Append the heap limits supported by Hvigor: V8 old-space for the selected
+/// build mode and, for daemon builds, the JVM daemon maximum heap. Hvigor and
+/// its daemon do not expose an initial heap size.
+pub(super) fn memory_args(
+    memory: &open_deveco_core::model::MemorySettings,
+    daemon: bool,
+    args: &mut Vec<String>,
+) -> CoreResult<()> {
+    let max = if daemon {
+        memory.daemon_xmx_mb
+    } else {
+        memory.hvigor_xmx_mb
+    };
+    if !(16..=65536).contains(&max) {
+        return Err(invalid("Invalid Hvigor heap size"));
+    }
+    args.push(format!("--max-old-space-size={max}"));
+    if daemon {
+        args.extend(["--Xmx".to_owned(), max.to_string()]);
+    }
+    Ok(())
+}
+
 pub(super) fn args(
     req: &BuildRequest,
     module: Option<&(String, String)>,
@@ -441,6 +464,139 @@ esac"#).unwrap();
         }
         let log = fs::read_to_string(root.path().join("calls")).unwrap();
         assert_eq!(log.lines().count(), 4);
-        assert!(log.contains("--mode module -p module=chat@lite -p product=phone -p buildMode=debug --daemon greetAtlas"));
+        assert!(log.contains(
+            "--mode module -p module=chat@lite -p product=phone -p buildMode=debug --daemon --max-old-space-size=1536 --Xmx 1536 greetAtlas"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heap_settings_reach_normal_and_daemon_builds_and_restart_daemon() {
+        use open_deveco_core::model::MemorySettings;
+        use open_deveco_core::{BuildService, ToolchainSettings};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let wrapper = root.path().join("hvigorw");
+        fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> calls
+printf 'Xmx=%s\n' "${Xmx-}" >> env
+heap=$(printf '%s\n' "$*" | sed -n 's/.*--max-old-space-size=\([0-9][0-9]*\).*/\1/p')
+case " $* " in
+  *" --daemon "*)
+    if [ -f daemon-heap ]; then
+      old=$(cat daemon-heap)
+      if [ "$old" = "$heap" ]; then
+        echo "reuse $heap" >> daemon-log
+      else
+        echo "restart $old->$heap" >> daemon-log
+        echo "$heap" > daemon-heap
+      fi
+    else
+      echo "start $heap" >> daemon-log
+      echo "$heap" > daemon-heap
+    fi
+    ;;
+esac
+mkdir -p entry/build/default/outputs/default
+echo hap > entry/build/default/outputs/default/entry-default-unsigned.hap
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let runner = BuildRunner::new();
+        let mut req = BuildRequest {
+            workspace_root: root.path().to_owned(),
+            module_name: "entry".into(),
+            target_name: "default".into(),
+            product_name: "default".into(),
+            target: Some(BuildTarget::Hap),
+            toolchain: ToolchainSettings {
+                hvigorw_path: Some(wrapper.display().to_string()),
+                build_backend: open_deveco_core::BuildBackend::Hvigor,
+                disable_hvigor_daemon: true,
+                ..Default::default()
+            },
+            memory: MemorySettings {
+                hvigor_xmx_mb: 2048,
+                daemon_xmx_mb: 3072,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let last_call = || {
+            fs::read_to_string(root.path().join("calls"))
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let daemon_log = || fs::read_to_string(root.path().join("daemon-log")).unwrap_or_default();
+        let last_env = || {
+            fs::read_to_string(root.path().join("env"))
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned()
+        };
+
+        // Hvigor hashes child execArgv into the daemon identity, so a changed
+        // --max-old-space-size starts a new daemon while equal values reuse it.
+        assert!(runner.run_build(&req).unwrap().success);
+        let call = last_call();
+        assert!(call.contains("--no-daemon"), "{call}");
+        assert!(call.contains("--max-old-space-size=2048"), "{call}");
+        assert!(!call.contains("--Xmx") && !call.contains("-Xms"), "{call}");
+        assert!(!last_env().starts_with("Xmx=2048") && !last_env().starts_with("Xmx=2560"));
+
+        req.memory.hvigor_xmx_mb = 2560;
+        assert!(runner.run_build(&req).unwrap().success);
+        let call = last_call();
+        assert!(call.contains("--max-old-space-size=2560"), "{call}");
+
+        req.toolchain.disable_hvigor_daemon = false;
+        assert!(runner.run_build(&req).unwrap().success);
+        let call = last_call();
+        assert!(call.contains("--daemon"), "{call}");
+        assert!(call.contains("--max-old-space-size=3072"), "{call}");
+        assert!(call.contains("--Xmx 3072"), "{call}");
+        assert_eq!(last_env(), "Xmx=3072");
+        assert_eq!(daemon_log(), "start 3072\n");
+
+        assert!(runner.run_build(&req).unwrap().success);
+        assert_eq!(last_env(), "Xmx=3072");
+        assert_eq!(daemon_log(), "start 3072\nreuse 3072\n");
+
+        req.memory.hvigor_xmx_mb = 3584;
+        assert!(runner.run_build(&req).unwrap().success);
+        assert!(
+            last_call().contains("--max-old-space-size=3072"),
+            "{}",
+            last_call()
+        );
+        assert_eq!(daemon_log(), "start 3072\nreuse 3072\nreuse 3072\n");
+
+        req.memory.daemon_xmx_mb = 4096;
+        assert!(runner.run_build(&req).unwrap().success);
+        let call = last_call();
+        assert!(call.contains("--max-old-space-size=4096"), "{call}");
+        assert!(call.contains("--Xmx 4096"), "{call}");
+        assert_eq!(last_env(), "Xmx=4096");
+        assert_eq!(
+            daemon_log(),
+            "start 3072\nreuse 3072\nreuse 3072\nrestart 3072->4096\n"
+        );
+
+        req.toolchain.disable_hvigor_daemon = true;
+        assert!(runner.run_build(&req).unwrap().success);
+        let call = last_call();
+        assert!(call.contains("--no-daemon"), "{call}");
+        assert!(call.contains("--max-old-space-size=3584"), "{call}");
+        assert!(!call.contains("--Xmx"), "{call}");
+        assert!(!last_env().starts_with("Xmx=3584") && !last_env().starts_with("Xmx=4096"));
     }
 }

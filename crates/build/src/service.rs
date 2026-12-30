@@ -80,6 +80,14 @@ impl BuildRunner {
             }
             let (mut extra_env, extra_path_dirs) = toolchain_env_and_paths(tools);
             crate::runner::extend_environment(&mut extra_env, environment)?;
+            // Hvigor reads the JVM daemon limit from Xmx for daemon children.
+            if let Some(xmx) = args
+                .windows(2)
+                .find(|pair| pair[0] == "--Xmx")
+                .map(|pair| pair[1].clone())
+            {
+                extra_env.push(("Xmx".to_owned(), xmx));
+            }
             let watching = args.ends_with(&["--action".to_owned(), "hot-reload-build".to_owned()]);
             let initial_compile_only =
                 args.ends_with(&["--action".into(), "hot-reload-compile".into()]);
@@ -251,7 +259,21 @@ impl BuildService for BuildRunner {
         tools: &ToolchainSettings,
         plans: &[open_deveco_core::ReleasePlan],
     ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
-        self.publish_local(root, tools, plans)
+        self.publish_local(
+            root,
+            tools,
+            plans,
+            &open_deveco_core::model::MemorySettings::default(),
+        )
+    }
+    fn release_with_memory(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        plans: &[open_deveco_core::ReleasePlan],
+        memory: &open_deveco_core::model::MemorySettings,
+    ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
+        self.publish_local(root, tools, plans, memory)
     }
     fn apply_whitescan_rules(
         &self,

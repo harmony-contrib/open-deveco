@@ -2525,6 +2525,16 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<Vec<crate::ReleaseArchive>> {
         Err(crate::CoreError::NotImplemented("Release"))
     }
+    /// Release with heap limits from the current developer preferences.
+    fn release_with_memory(
+        &self,
+        root: &Path,
+        tools: &crate::ToolchainSettings,
+        plans: &[crate::ReleasePlan],
+        _memory: &crate::model::MemorySettings,
+    ) -> CoreResult<Vec<crate::ReleaseArchive>> {
+        self.release(root, tools, plans)
+    }
     /// Merge selected WhiteScan trusted entries into one module's primary
     /// ArkGuard rule file for the selected release mode. Comments and
     /// unrelated directives remain untouched.

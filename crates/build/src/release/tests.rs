@@ -52,7 +52,9 @@ fn only_builds_release_and_rejects_extra_cli_arguments() {
         build_mode: "release".into(),
         modules: vec![module(ModuleKind::Entry, "entry")],
     };
-    let args = arguments(&plan).unwrap().remove(0);
+    let args = arguments(&plan, &MemorySettings::default())
+        .unwrap()
+        .remove(0);
     assert!(args.ends_with(&[
         "--no-incremental".into(),
         "--no-daemon".into(),
@@ -158,20 +160,20 @@ fn library_only_projects_build_the_selected_mode_without_an_app() {
             module(ModuleKind::Hsp, "shared"),
         ],
     };
-    let tasks = arguments(&plan).unwrap();
+    let tasks = arguments(&plan, &MemorySettings::default()).unwrap();
     assert_eq!(tasks.len(), 2);
     assert_eq!(tasks[0].last().unwrap(), "assembleHar");
     assert_eq!(tasks[1].last().unwrap(), "assembleHsp");
     assert!(tasks[0].contains(&"module=ui@mobile".to_string()));
     assert!(tasks[1].contains(&"buildMode=production".to_string()));
     plan.modules.push(module(ModuleKind::Entry, "entry"));
-    let tasks = arguments(&plan).unwrap();
+    let tasks = arguments(&plan, &MemorySettings::default()).unwrap();
     assert_eq!(tasks.len(), 2);
     assert_eq!(tasks[0].last().unwrap(), "assembleApp");
     assert_eq!(tasks[1].last().unwrap(), "assembleHar");
     for mode in ["debug", "--release", "x -p debug=true"] {
         plan.build_mode = mode.into();
-        assert!(arguments(&plan).is_err());
+        assert!(arguments(&plan, &MemorySettings::default()).is_err());
     }
 }
 

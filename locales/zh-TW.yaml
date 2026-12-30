@@ -6687,6 +6687,8 @@ memory:
   daemon: "Hvigor 常駐程序"
   xms: "初始堆積 (-Xms)"
   xmx: "最大堆積 (-Xmx)"
+  xms_unavailable: "Hvigor 及其常駐程序不支援初始堆積，這些值已停用，不會傳入建置程序。"
+  restart_hint: "常駐程序堆積大小在下一次啟動 Hvigor 常駐程序時生效；一般建置使用 Hvigor 堆積大小。"
   hint: "Hvigor 與 Hvigor 常駐程序的堆積上限，單位為 MB。"
 
 editorconfig:

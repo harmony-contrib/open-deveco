@@ -522,6 +522,9 @@ pub struct BuildRequest {
     pub debug_line: bool,
     pub black_coverage: bool,
     pub binxo: bool,
+    /// Heap limits applied to Hvigor build processes. Normal builds use the
+    /// Hvigor maximum heap; daemon builds use the daemon maximum heap.
+    pub memory: crate::model::MemorySettings,
 }
 
 /// 同步或构建流水线执行结果报告。
