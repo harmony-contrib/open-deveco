@@ -3211,6 +3211,11 @@ pub(crate) fn has_pending_jump() -> bool {
     state().with(|s| s.pending_jump.is_some())
 }
 
+#[cfg(test)]
+pub(crate) fn pending_jump_target() -> Option<(u32, u32)> {
+    state().with(|s| s.pending_jump)
+}
+
 pub fn take_pending_jump() -> Option<(u32, u32)> {
     state().with_untracked(|s| s.pending_jump).inspect(|_| {
         state().update(|s| s.pending_jump = None);

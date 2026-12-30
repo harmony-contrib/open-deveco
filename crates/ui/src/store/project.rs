@@ -399,6 +399,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     let Some((folder, rest)) = paths.split_first() else {
         return;
     };
+    pending_documents().update(|p| {
+        p.active = false;
+        p.requests.clear();
+    });
     let services = app_services();
     let project = match services.project.detect_project(folder) {
         Ok(info) => info,
@@ -715,6 +719,39 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
 #[derive(Default)]
 struct ProjectLoadGen(u64);
 
+/// Explicit document opens survive one project load and replay once the
+/// restored session has populated the file table and tabs.
+#[derive(Clone, Default)]
+struct PendingDocuments {
+    generation: u64,
+    active: bool,
+    requests: Vec<(PathBuf, u32)>,
+}
+
+fn pending_documents() -> Signal<PendingDocuments> {
+    crate::projects::local::<PendingDocuments>()
+}
+
+/// Open explicit `file:line` requests. During an asynchronous project load
+/// they wait for this window's restore stage so session restoration cannot
+/// replace them; resolved paths and lines are replayed in request order.
+pub(crate) fn request_open_locations(files: Vec<(PathBuf, u32)>) {
+    if files.is_empty() {
+        return;
+    }
+    let pending = pending_documents();
+    if pending.with_untracked(|p| p.active) {
+        pending.update(|p| p.requests.extend(files));
+        return;
+    }
+    if state().with_untracked(|s| s.screen != AppScreen::Workspace) {
+        return;
+    }
+    for (file, line) in files {
+        open_diagnostic_location(file, line, 1);
+    }
+}
+
 enum LoadFailure {
     OpenProject(String),
     ScanProject(String),
@@ -784,6 +821,11 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
     let gen_sig = crate::projects::local::<ProjectLoadGen>();
     let generation = gen_sig.with_untracked(|g| g.0.wrapping_add(1));
     gen_sig.set(ProjectLoadGen(generation));
+    pending_documents().set(PendingDocuments {
+        generation,
+        active: true,
+        requests: Vec::new(),
+    });
 
     let services = app_services();
     let catalog = services.plugins.catalog();
@@ -1072,6 +1114,10 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 for stage in batch {
                     match stage {
                         LoadStage::Failed(failure) => {
+                            pending_documents().update(|p| {
+                                p.active = false;
+                                p.requests.clear();
+                            });
                             let msg = match failure {
                                 LoadFailure::OpenProject(err) => {
                                     format!("{}: {err}", nsh_core::t!("status.err_open_project"))
@@ -1247,6 +1293,17 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 };
                                 push_log(s, formatted_log);
                             });
+                            let pending = pending_documents();
+                            if pending.with_untracked(|p| p.active && p.generation == generation) {
+                                let opens = pending.with_untracked(|p| p.requests.clone());
+                                pending.update(|p| {
+                                    p.active = false;
+                                    p.requests.clear();
+                                });
+                                for (file, line) in opens {
+                                    open_diagnostic_location(file, line, 1);
+                                }
+                            }
                             super::loading::editor_ready(
                                 nsh_core::t!("loading.indexing_project"),
                                 Some(85),
