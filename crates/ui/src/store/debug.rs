@@ -102,7 +102,16 @@ fn debug_config(
     bundle_name: String,
     mode: DebuggerType,
 ) -> DebugSessionConfig {
-    let profile = configurations::active(s);
+    debug_config_for(s, configurations::active(s), device_id, bundle_name, mode)
+}
+
+fn debug_config_for(
+    s: &IdeState,
+    profile: &RunConfiguration,
+    device_id: String,
+    bundle_name: String,
+    mode: DebuggerType,
+) -> DebugSessionConfig {
     DebugSessionConfig {
         device_id,
         bundle_name,
@@ -264,36 +273,56 @@ pub fn trigger_debug() {
 }
 
 pub(super) fn deploy(debug: bool) {
+    let config = state().with_untracked(|s| configurations::active(s).clone());
+    let _ = deploy_config(config, debug);
+}
+
+/// Start one configuration without mutating or persisting the active runner.
+pub(super) fn deploy_config(config: RunConfiguration, debug: bool) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();
-        return;
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
     }
     if crate::companion::needs_node() {
-        return;
+        return Err(nsh_core::t!("run_anything.node_required").to_string());
     }
     if super::arkui_x::running() {
         set_status_custom(nsh_core::t!("cross.stop_first"));
-        return;
+        return Err(nsh_core::t!("cross.stop_first").to_string());
     }
-    if build_busy() || run_output::stopping() || (debug && !sessions::can_launch()) {
-        return;
+    if build_busy() || run_output::stopping() {
+        return Err(nsh_core::t!("run_anything.busy").to_string());
+    }
+    if config.kind == open_deveco_core::RunConfigurationKind::Compound {
+        let message = nsh_core::t!("run_config.compound_no_debug").to_string();
+        notices::post_in(
+            notices::NotificationGroup::Debug,
+            notices::Level::Warning,
+            message.clone(),
+            Some(notices::Action::Output),
+        );
+        state().update(|s| {
+            s.status_message = StatusText::Custom(message.clone().into());
+            push_log(s, message.clone());
+        });
+        return Err(message);
+    }
+    if debug && !sessions::can_launch() {
+        return Err(nsh_core::t!("run_tabs.debug_conflict").to_string());
     }
     let services = app_services();
-    let (req, config, device_id, bundle_name) = state().with(|s| {
+    let (req, device_id, bundle_name) = state().with(|s| {
         (
-            configurations::request(s, BuildTask::Build),
-            configurations::active(s).clone(),
+            configurations::request_for(s, &config, BuildTask::Build),
             s.selected_device_id.clone().unwrap_or_default(),
-            configurations::active_bundle(s),
+            configurations::active_bundle_for(s, &config),
         )
     });
     if config.kind == open_deveco_core::RunConfigurationKind::Plugin {
-        super::build::trigger_plugin_execution(&config, debug);
-        return;
+        return super::build::trigger_plugin_execution(&config, debug);
     }
     if let BuildTarget::ArkUiX(target) = config.target {
-        super::arkui_x::run(req, config, target, debug);
-        return;
+        return super::arkui_x::run(req, config, target, debug);
     }
     let ability_name = if config.specified_ability {
         config.ability_name.clone()
@@ -338,13 +367,20 @@ pub(super) fn deploy(debug: bool) {
                 run_output::rejected(s, &config, &nsh_core::t!(key));
             }
         });
-        return;
+        return Err(nsh_core::t!(key).to_string());
     }
-    let mut settings =
-        state().with(|s| debug_config(s, device_id.clone(), bundle_name.clone(), config.debugger));
+    let mut settings = state().with(|s| {
+        debug_config_for(
+            s,
+            &config,
+            device_id.clone(),
+            bundle_name.clone(),
+            config.debugger,
+        )
+    });
     settings.ability_name = Some(ability_name.clone());
     let requests = if install {
-        match state().with(configurations::deployment_requests) {
+        match state().with(|s| configurations::deployment_requests_for(s, &config)) {
             Ok(reqs) => reqs,
             Err(error) => {
                 notices::post_in(
@@ -356,12 +392,12 @@ pub(super) fn deploy(debug: bool) {
                 state().update(|s| {
                     s.status_message = StatusText::DebugNotice(error.clone().into());
                     if debug {
-                        push_log(s, error);
+                        push_log(s, error.clone());
                     } else {
                         run_output::rejected(s, &config, &error);
                     }
                 });
-                return;
+                return Err(error);
             }
         }
     } else {
@@ -376,8 +412,8 @@ pub(super) fn deploy(debug: bool) {
             message.clone(),
             None,
         );
-        set_status_custom(message);
-        return;
+        set_status_custom(message.clone());
+        return Err(message.to_string());
     }
     let reloadable = targets.len() == 1
         && launch
@@ -393,6 +429,7 @@ pub(super) fn deploy(debug: bool) {
     let operation = if debug { "debug" } else { "run" };
     let events = (!debug).then(|| {
         run_output::begin(
+            &config,
             &config.name,
             &bundle_name,
             &ability_name,
@@ -709,6 +746,7 @@ pub(super) fn deploy(debug: bool) {
             log::warn!("Stopping a detached debug session: {error}");
         }
     });
+    Ok(())
 }
 
 fn normalized_instruction_address(raw: &str) -> Option<String> {

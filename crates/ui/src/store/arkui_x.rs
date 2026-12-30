@@ -484,10 +484,10 @@ pub(super) fn run(
     config: RunConfiguration,
     target: ArkUiXTarget,
     debug: bool,
-) {
+) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();
-        return;
+        return Err(nsh_core::t!("trust.safe_mode_blocked").to_string());
     }
     let key = (
         req.workspace_root.clone(),
@@ -521,9 +521,11 @@ pub(super) fn run(
             s.status_message = StatusText::Custom(message.clone().into());
             run_output::rejected(s, &config, &message);
         });
-        return;
+        return Err(message);
     }
-    let Some(device_id) = device else { return };
+    let Some(device_id) = device else {
+        return Err(nsh_core::t!("cross.no_devices").to_string());
+    };
     if target == ArkUiXTarget::IosDevice {
         req.sign = true;
     }
@@ -533,6 +535,7 @@ pub(super) fn run(
     let summary = label(config.target);
     let module = req.module_name.clone();
     let _events = run_output::begin(
+        &config,
         &config.name,
         &summary,
         &device_id,
@@ -577,6 +580,7 @@ pub(super) fn run(
             debug_session: None,
         });
     });
+    Ok(())
 }
 
 enum StreamEvent {
@@ -686,7 +690,7 @@ pub(super) fn poll() {
     });
     if let Some(result) = done {
         stream().set(None);
-        let message = match result {
+        let message = match &result {
             Ok(()) => nsh_core::t!("debugger.stopped"),
             Err(e) => {
                 notices::post(
@@ -694,9 +698,13 @@ pub(super) fn poll() {
                     e.clone(),
                     Some(notices::Action::ArkUiX),
                 );
-                e
+                e.clone()
             }
         };
+        super::compound::record_outcome(match result {
+            Ok(()) => super::compound::ChildOutcome::Finished,
+            Err(e) => super::compound::ChildOutcome::Failed(e),
+        });
         lines.push(message.clone());
         set_status_custom(message);
     }

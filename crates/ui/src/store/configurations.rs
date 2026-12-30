@@ -240,21 +240,28 @@ pub(crate) fn cloud_test_request(
     })
 }
 
-fn product(s: &IdeState) -> Option<&open_deveco_core::ProductSigning> {
+fn product<'a>(
+    s: &'a IdeState,
+    config: &RunConfiguration,
+) -> Option<&'a open_deveco_core::ProductSigning> {
     s.signing_products
         .iter()
-        .find(|p| p.name == active(s).product_name)
+        .find(|p| p.name == config.product_name)
 }
 
 pub(super) fn active_bundle(s: &IdeState) -> String {
-    product(s)
+    active_bundle_for(s, active(s))
+}
+
+pub(super) fn active_bundle_for(s: &IdeState, config: &RunConfiguration) -> String {
+    product(s, config)
         .filter(|p| !p.bundle.is_empty())
         .map(|p| p.bundle.clone())
         .or_else(|| {
             s.project
                 .products
                 .iter()
-                .find(|p| p.name == active(s).product_name)?
+                .find(|p| p.name == config.product_name)?
                 .bundle_name
                 .clone()
         })
@@ -326,7 +333,10 @@ pub(crate) fn apply_signing(settings: &open_deveco_core::SigningSettings) {
 }
 
 pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
-    let c = active(s);
+    request_for(s, active(s), task)
+}
+
+pub(super) fn request_for(s: &IdeState, c: &RunConfiguration, task: BuildTask) -> BuildRequest {
     let backend = c.build_backend.unwrap_or(s.toolchain.build_backend);
     let native = !matches!(c.target, BuildTarget::ArkUiX(_));
     BuildRequest {
@@ -344,7 +354,7 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         build_mode: c.build_mode.clone(),
         sign: c.sign
             || (!matches!(c.target, BuildTarget::ArkUiX(_))
-                && product(s).is_some_and(|p| p.sign_on_build)),
+                && product(s, c).is_some_and(|p| p.sign_on_build)),
         extra_args: {
             let mut args = c.extra_args.clone();
             if native && backend == open_deveco_core::BuildBackend::Hvigor {
@@ -1662,9 +1672,16 @@ pub(crate) fn deployable_modules() -> Vec<String> {
 /// Resolve the explicit selections and local shared-library graph before
 /// starting any build. A module must belong to the selected product.
 pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, String> {
-    let c = active(s);
-    let mut base = request(
+    deployment_requests_for(s, active(s))
+}
+
+pub(super) fn deployment_requests_for(
+    s: &IdeState,
+    c: &RunConfiguration,
+) -> Result<Vec<BuildRequest>, String> {
+    let mut base = request_for(
         s,
+        c,
         if c.clean_before_build {
             BuildTask::Rebuild
         } else {

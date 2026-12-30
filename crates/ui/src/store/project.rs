@@ -637,6 +637,7 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
             s.reload = None;
             s.hvigor = None;
             s.hvigor_pending = None;
+            s.compound.clear();
             s.watches = watches;
             s.compact_pane = None;
             s.dock = Default::default();
@@ -2271,6 +2272,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.profile_delete_confirm = None;
         s.job = None;
         s.reload = None;
+        s.compound.clear();
         s.ohpm_modules.clear();
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;

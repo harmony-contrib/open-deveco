@@ -746,27 +746,13 @@ pub fn trigger_run() {
             crate::windows::attach::open();
         }
         open_deveco_core::RunConfigurationKind::Compound => {
-            if let Some(first) = active.compound_targets.first().cloned() {
-                let mut found = false;
-                let mut idx = None;
-                state().with_untracked(|s| {
-                    idx = s.profiles.items.iter().position(|c| c.name == first);
-                });
-                if let Some(i) = idx {
-                    found = true;
-                    configurations::choose(i);
-                    super::debug::deploy(false);
-                }
-                if !found {
-                    super::debug::deploy(false);
-                }
-            } else {
-                super::debug::deploy(false);
-            }
+            let _ = super::compound::start(&active);
         }
         open_deveco_core::RunConfigurationKind::App
         | open_deveco_core::RunConfigurationKind::Native => super::debug::deploy(false),
-        open_deveco_core::RunConfigurationKind::Plugin => trigger_plugin_execution(&active, false),
+        open_deveco_core::RunConfigurationKind::Plugin => {
+            let _ = trigger_plugin_execution(&active, false);
+        }
     }
 }
 
@@ -948,9 +934,12 @@ fn execute_external_tool_step(
     }
 }
 
-pub(super) fn trigger_plugin_execution(active: &open_deveco_core::RunConfiguration, debug: bool) {
+pub(super) fn trigger_plugin_execution(
+    active: &open_deveco_core::RunConfiguration,
+    debug: bool,
+) -> Result<(), String> {
     if build_busy() || run_output::conflicting_busy() {
-        return;
+        return Err(nsh_core::t!("run_anything.busy").to_string());
     }
     let services = app_services();
     if debug {
@@ -968,7 +957,7 @@ pub(super) fn trigger_plugin_execution(active: &open_deveco_core::RunConfigurati
                 push_log(s, format!("[plugin] {reason}"));
                 run_output::rejected(s, active, &reason);
             });
-            return;
+            return Err(reason);
         }
     }
     let root = current_project_root();
@@ -995,6 +984,7 @@ pub(super) fn trigger_plugin_execution(active: &open_deveco_core::RunConfigurati
             ),
         );
         let channel = run_output::begin(
+            &cfg,
             &cfg.name,
             &cfg.module_name,
             &cfg.plugin_type,
@@ -1082,6 +1072,7 @@ pub(super) fn trigger_plugin_execution(active: &open_deveco_core::RunConfigurati
             debug_session: None,
         });
     });
+    Ok(())
 }
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
@@ -1148,6 +1139,16 @@ pub fn poll_runtime_streams() {
         .as_ref()
         .filter(|_| running && !cancelled)
         .and_then(super::arkui_x::deployment);
+    if let Some(outcome) = finished.as_ref()
+        && let Some(result) = super::compound::outcome_from_job(outcome, cancelled)
+    {
+        super::compound::record_outcome(result);
+    }
+    if disconnected {
+        super::compound::record_outcome(super::compound::ChildOutcome::Failed(
+            nsh_core::t!("status.task_lost").to_string(),
+        ));
+    }
     let run_message = finished.as_ref().filter(|_| running).and_then(|outcome| {
         if cancelled {
             Some(nsh_core::t!("status.task_stopped"))
@@ -1295,6 +1296,7 @@ pub fn poll_runtime_streams() {
         && finished.is_none()
         && ohpm_op_result.is_none()
         && !debug_changed
+        && !super::compound::is_active()
     {
         return;
     }
@@ -1678,6 +1680,7 @@ pub fn poll_runtime_streams() {
     if let Some(root) = follow_up_cpp {
         super::native::configure_after_create(&root);
     }
+    super::compound::tick();
 }
 
 pub fn trigger_preview() {
