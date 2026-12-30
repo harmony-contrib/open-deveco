@@ -78,12 +78,40 @@ pub(crate) fn open_delete(name: &str, path: PathBuf) {
 }
 
 pub(crate) fn refresh() {
-    let files = app_services().project.list_scratch_files();
-    state().update(|s| match files {
-        Ok(files) => s.scratches = files,
-        Err(error) => log::warn!("Failed to list scratch files: {error}"),
-    });
-    super::tree_view::refresh_revision();
+    let files = app_services()
+        .project
+        .list_scratch_files()
+        .map_err(|e| e.to_string());
+    apply_refresh(files);
+}
+
+/// Non-blocking scratch listing used during async project opening.
+pub(crate) fn refresh_async() {
+    let project = app_services().project;
+    crate::plugins::background_task(
+        move |_| project.list_scratch_files().map_err(|e| e.to_string()),
+        apply_refresh,
+    );
+}
+
+fn apply_refresh(files: Result<Vec<ScratchFile>, String>) {
+    let changed = match files {
+        Ok(files) => {
+            if state().with_untracked(|s| s.scratches == files) {
+                false
+            } else {
+                state().update(|s| s.scratches = files);
+                true
+            }
+        }
+        Err(error) => {
+            log::warn!("Failed to list scratch files: {error}");
+            false
+        }
+    };
+    if changed {
+        super::tree_view::refresh_revision();
+    }
 }
 
 pub(crate) fn list_entry(name: &str) -> Option<ScratchFile> {

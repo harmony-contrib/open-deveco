@@ -69,7 +69,7 @@ pub(crate) fn projects() -> Vec<NativeProject> {
 }
 
 pub(super) fn prepare(reload_cpp: bool) {
-    let (root, languages) = state().with(|s| {
+    let (root, languages) = state().with_untracked(|s| {
         (
             s.project.root.clone(),
             s.native_projects
@@ -81,6 +81,24 @@ pub(super) fn prepare(reload_cpp: bool) {
     app_services()
         .lsp
         .prepare_native(&root, &languages, reload_cpp);
+}
+
+/// Spawns native LSP preparation off the UI thread so starting clangd or
+/// rust-analyzer never stalls user interaction after opening a project.
+pub(super) fn prepare_async(reload_cpp: bool) {
+    let (root, languages) = state().with_untracked(|s| {
+        (
+            s.project.root.clone(),
+            s.native_projects
+                .iter()
+                .map(|p| p.language)
+                .collect::<Vec<_>>(),
+        )
+    });
+    let lsp = app_services().lsp;
+    std::thread::spawn(move || {
+        lsp.prepare_native(&root, &languages, reload_cpp);
+    });
 }
 
 enum Event {

@@ -1236,7 +1236,6 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                             }
                         });
                         super::loading::finish();
-                        tree_view::refresh_libraries();
                         if cleaned_breakpoints {
                             let root = current_project_root_untracked();
                             super::debug::persist_breakpoints_for(&root, &debug_breakpoints);
@@ -1245,12 +1244,19 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 &missing_breakpoint_files,
                             );
                         }
-                        super::scratch::refresh();
+                        super::scratch::refresh_async();
+                        super::sdk::refresh_sdk_installed_async();
+                        native::prepare_async(false);
+                        // Yield a frame so the newly populated workspace stays responsive
+                        // before kicking off secondary background indexing and discovery.
+                        nsh_core::element::timer(std::time::Duration::from_millis(50)).await;
+                        if gen_sig.with_untracked(|g| g.0 != generation) {
+                            return;
+                        }
+                        tree_view::refresh_libraries();
                         request_tree_members();
-                        native::prepare(false);
                         native::queue_configure(None);
                         super::lsp::update_plugin_inventory();
-                        super::sdk::refresh_sdk_installed();
                         super::testing::open();
                         done = true;
                     }
@@ -1260,7 +1266,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                 super::loading::finish();
                 return;
             }
-            nsh_core::element::timer(std::time::Duration::from_millis(24)).await;
+            nsh_core::element::timer(std::time::Duration::from_millis(40)).await;
         }
     });
 }
