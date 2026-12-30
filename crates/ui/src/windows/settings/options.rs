@@ -1427,6 +1427,10 @@ fn inspections() -> View {
     // Global search selects a settings page. Only the page's own filter
     // narrows its rules. Keep each row mounted while its values change.
     let filter = signal(String::new());
+    register_local_search(
+        move || filter.with_untracked(|value| !value.is_empty()),
+        move || filter.set(String::new()),
+    );
     let codes = rules.with_untracked(|d| {
         d.value
             .iter()

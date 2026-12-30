@@ -372,7 +372,7 @@ pub(crate) fn inline_input() -> Input {
 // selection and shortcuts so cancelling a command can restore the caret.
 pub(crate) fn inline_input_with_ref(field: ElementRef) -> Input {
     viewport::reveal_field(field);
-    input()
+    let input = input()
         .element_ref(&field)
         // Native text inputs consume editing keys before the workspace sees them.
         .on_key_press(|_: &str| crate::workbench::cancel_shift_tap())
@@ -380,7 +380,8 @@ pub(crate) fn inline_input_with_ref(field: ElementRef) -> Input {
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
         .text_size(px(12.5))
-        .text_color(move || theme().foreground)
+        .text_color(move || theme().foreground);
+    crate::modals::track_input_composition(input)
 }
 
 fn field_frame_shell() -> View {
