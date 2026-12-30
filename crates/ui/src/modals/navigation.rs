@@ -350,6 +350,179 @@ pub(crate) fn recent_locations_modal() -> impl IntoElement {
     )
 }
 
+fn recent_files_title() -> impl Fn() -> SharedString + Copy + 'static {
+    move || {
+        if store::navigation::recent_files_changed_only() {
+            tr("navigation.recent_changed_files")()
+        } else {
+            tr("navigation.recent_files")()
+        }
+    }
+}
+
+fn recent_file_row(index: usize, file: store::navigation::RecentFile) -> impl IntoElement {
+    let selected = move || store::navigation::recent_files_selected() == index;
+    view()
+        .test_id(&format!("recent-file-{index}"))
+        .role(AccessibilityRole::Option)
+        .accessibility_state(move || AccessibilityState {
+            selected: selected(),
+            ..Default::default()
+        })
+        .w_full()
+        .flex_col()
+        .gap_0p5()
+        .p_1p5()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(move || {
+            if selected() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
+        .style_when(selected, |s| s.bg(|| theme().accent))
+        .hover(|s| s.bg(|| theme().accent))
+        .on_press(move || {
+            store::navigation::choose_recent_file(index);
+        })
+        .child(
+            text(file.name)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(file.location)
+                .w_full()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+pub(crate) fn recent_files_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::navigation::close_recent_files);
+    popup_key("down", move || {
+        store::navigation::move_recent_files_selection(1)
+    });
+    popup_key("up", move || {
+        store::navigation::move_recent_files_selection(-1)
+    });
+    let choose = move || {
+        let index = store::navigation::recent_files_selected();
+        store::navigation::choose_recent_file(index);
+    };
+    modal_layer(
+        recent_files_title(),
+        145,
+        modal_shell(720.0)
+            .test_id("recent-files")
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        text(recent_files_title())
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().popover_foreground),
+                    )
+                    .child(
+                        option_checkbox(
+                            "navigation.recent_files_only_changed",
+                            store::navigation::recent_files_changed_only,
+                            move |checked| {
+                                if store::navigation::recent_files_changed_only() != checked {
+                                    store::navigation::toggle_recent_files_changed_only();
+                                }
+                            },
+                        )
+                        .test_id("recent-files-changed"),
+                    ),
+            )
+            .child(
+                text_field()
+                    .test_id("recent-files-search")
+                    .auto_focus(true)
+                    .w_full()
+                    .value(store::navigation::recent_files_query)
+                    .placeholder(tr_string("navigation.recent_files_placeholder"))
+                    .on_change(move |value: &str| {
+                        store::navigation::set_recent_files_query(value.to_owned())
+                    })
+                    .on_submit(move |_: &str| choose()),
+            )
+            .child(
+                scroll().w_full().max_h(px(420.)).child(
+                    view()
+                        .role(AccessibilityRole::Listbox)
+                        .w_full()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(dynamic(|| {
+                            let rows = store::navigation::recent_files();
+                            if rows.is_empty() {
+                                let filtering = !store::navigation::recent_files_query().is_empty()
+                                    || store::navigation::recent_files_changed_only();
+                                return view()
+                                    .child(
+                                        text(if filtering {
+                                            tr("navigation.recent_files_no_match")
+                                        } else {
+                                            tr("navigation.recent_files_empty")
+                                        })
+                                        .test_id("recent-files-empty")
+                                        .p_2()
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().muted_foreground),
+                                    )
+                                    .into_element();
+                            }
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_1p5()
+                                .children(
+                                    rows.into_iter()
+                                        .take(50)
+                                        .enumerate()
+                                        .map(|(index, file)| {
+                                            recent_file_row(index, file).into_element()
+                                        })
+                                        .collect::<Vec<_>>(),
+                                )
+                                .into_element()
+                        })),
+                ),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        text(tr("navigation.recent_files_hint"))
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        secondary_button(
+                            tr("modals.cancel"),
+                            store::navigation::close_recent_files,
+                        )
+                        .test_id("recent-files-cancel"),
+                    ),
+            ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +663,105 @@ mod tests {
         app.wait_for("id:recent-locations-empty")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:recent-locations", TIMEOUT)
+    }
+
+    #[component]
+    fn RecentFilesHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::projects::test_scope();
+        store::seed_project_root(std::path::PathBuf::from("/samples/recent-files-956"));
+        store::seed_test_files(&[
+            ("pkgA/Index.ets", "l1\nl2\nl3", false, false),
+            ("pkgB/Index.ets", "b1\nb2\nb3", false, false),
+            ("C.ets", "c1\nc2", false, false),
+        ]);
+        store::select_file(0);
+        store::update_active_content("l1\nedited\nl3".into());
+        store::set_editor_cursor_pos(3, 1);
+        store::update_active_content("l1\nedited\nedited2".into());
+        store::select_file(1);
+        store::select_file(2);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let probe = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::secondary_button("Recent Changed Action", || {
+                    (crate::workbench::action("navigation.recent_changed_files").run)()
+                })
+                .test_id("recent-changed-action"),
+            )
+            .child(
+                text_field()
+                    .test_id("recent-files-probe")
+                    .auto_focus(true)
+                    .value(move || probe.get())
+                    .on_change(move |value: &str| probe.set(value.to_owned())),
+            )
+            .child(text(move || format!("probe={}", probe.get())))
+            .child(text(|| {
+                let rows: Vec<_> = store::navigation::recent_files()
+                    .into_iter()
+                    .map(|file| file.path.display().to_string())
+                    .collect();
+                format!("rows={}", rows.join("|"))
+            }))
+            .child(when(
+                store::navigation::recent_files_open,
+                recent_files_modal,
+            ))
+    }
+
+    fn start_recent_files() -> Headless {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentFilesHarness>());
+        config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+        config.environment.os = Os::Linux;
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn recent_files_search_dedupe_changed_filter_and_escape_focus_return() -> Result<(), String> {
+        let mut app = start_recent_files();
+        app.wait_for("rows=C.ets|pkgB/Index.ets|pkgA/Index.ets")?;
+        app.wait_for("probe=")?;
+
+        // Escape closes the picker and returns focus to the text input.
+        app.press_key("mod+e")?;
+        app.wait_for("id:recent-files")?;
+        app.wait_for("id:recent-file-0")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:recent-files", TIMEOUT)?;
+        app.press_key("p")?;
+        app.wait_for("probe=p")?;
+
+        // Search matches the path and picks one of two duplicate basenames.
+        app.press_key("mod+e")?;
+        app.wait_for("id:recent-files")?;
+        app.type_text("id:recent-files-search", "pkgA/Index")?;
+        app.wait_for("rows=pkgA/Index.ets")?;
+        app.wait_for("id:recent-file-0")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:recent-files", TIMEOUT)?;
+
+        // The changed-only filter excludes browse-only files.
+        app.press_key("mod+e")?;
+        app.wait_for("id:recent-files")?;
+        app.press("id:recent-files-changed")?;
+        app.wait_for("rows=pkgA/Index.ets")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:recent-files", TIMEOUT)?;
+
+        // The Recently Changed Files action opens the picker already filtered.
+        app.press("id:recent-changed-action")?;
+        app.wait_for("id:recent-files")?;
+        app.wait_for("id:recent-files-changed")?;
+        app.wait_for("rows=pkgA/Index.ets")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:recent-files", TIMEOUT)
     }
 }

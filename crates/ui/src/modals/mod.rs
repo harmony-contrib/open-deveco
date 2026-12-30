@@ -13,6 +13,7 @@ pub(crate) fn is_open() -> bool {
         || crate::editor::navigation::is_open()
         || crate::store::navigation::mnemonic_open()
         || crate::store::navigation::recent_locations_open()
+        || crate::store::navigation::recent_files_open()
         || crate::editor::close::is_open()
         || crate::editor::pane::condition_open()
         || folders::is_open()
@@ -83,7 +84,7 @@ pub use templates::template_modal;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};
 pub use lsp::{actions_popup, symbol_field, workspace_symbol_modal};
-pub(crate) use navigation::{mnemonic_modal, recent_locations_modal};
+pub(crate) use navigation::{mnemonic_modal, recent_files_modal, recent_locations_modal};
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -865,6 +865,13 @@ impl IdeState {
         self.showing_actions = false;
         self.code_actions.clear();
         self.navigation.arriving = true;
+        if let Some(path) = self
+            .active_file_index
+            .and_then(|index| self.files.get(index))
+            .map(|file| file.full_path.clone())
+        {
+            self.navigation.visit_file(&path);
+        }
         super::project::reveal_active_ancestors(self);
     }
 }
