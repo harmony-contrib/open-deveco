@@ -529,6 +529,7 @@ fn mount(
         detached,
     }));
     let window = current_window();
+    let load_token = store::project_load_token();
     global::<Mounted>().update(|m| {
         m.0.insert(id, (owner, window.clone()));
     });
@@ -539,6 +540,7 @@ fn mount(
         }
     });
     let on_close_window = window.clone();
+    let close_token = load_token.clone();
     window.on_close_press(move |_| {
         if confirm_exit_enabled()
             && (id.0 == 0 || global::<Windows>().with_untracked(|s| s.windows.len() == 1))
@@ -546,9 +548,11 @@ fn mount(
             local::<ExitConfirm>().set(ExitConfirm(true));
             return;
         }
+        close_token.invalidate();
         finish_close(id, &on_close_window);
     });
     cleanup(move || {
+        load_token.invalidate();
         global::<Mounted>().update(|m| {
             m.0.remove(&id);
         });
