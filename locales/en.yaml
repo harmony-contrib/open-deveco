@@ -209,6 +209,7 @@ menu:
   fold: "Folding"
   bookmarks: "Bookmarks"
   last_edit: "Last Edit Location"
+  next_edit: "Next Edit Location"
   file_structure: "File Structure"
   analyze_stack_trace: "Analyze Stack Trace or Thread Dump…"
 toolbar:

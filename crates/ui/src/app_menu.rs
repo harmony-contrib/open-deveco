@@ -948,11 +948,8 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     "navigation.recent_locations",
                     store::navigation::open_recent_locations,
                 ),
-                action_if(
-                    store::navigation::can_last_edit(),
-                    "menu.last_edit",
-                    store::navigation::last_edit,
-                ),
+                registered_action("menu.last_edit"),
+                registered_action("menu.next_edit"),
                 registered_action("menu.file_structure"),
                 action_if(document, "source.implementation", || {
                     store::source::navigation::go(
@@ -1734,9 +1731,13 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             (
                 nsh_core::element::locale(),
                 crate::workbench::settings(),
-                store::navigation::can_back(),
-                store::navigation::can_forward(),
-                store::navigation::has_marks(),
+                (
+                    store::navigation::can_back(),
+                    store::navigation::can_forward(),
+                    store::navigation::can_last_edit(),
+                    store::navigation::can_next_edit(),
+                    store::navigation::has_marks(),
+                ),
                 workspace && store::can_reopen_tab(),
                 workspace && crate::editor::editing::available(),
                 workspace && crate::editor::editing::writable(),

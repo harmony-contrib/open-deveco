@@ -209,6 +209,7 @@ menu:
   fold: "Сворачивание кода"
   bookmarks: "Закладки"
   last_edit: "Последнее место правки"
+  next_edit: "Следующее место правки"
   file_structure: "Структура файла"
   analyze_stack_trace: "Анализ трассировки стека…"
 toolbar:
