@@ -253,3 +253,98 @@ fn harmony_product_uses_platform_extensions_without_changing_openharmony() {
         );
     }
 }
+
+#[test]
+fn build_profile_api_validation_handles_unified_versions_and_json_integers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lsp = manager(root, &root.join("sdk"));
+    let file = root.join("build-profile.json5");
+    for (compile, compatible, expected) in [
+        (
+            "'6.1.0(23)'",
+            "'6.1.1(24)'",
+            Some("Compatible API 24 exceeds compile API 23."),
+        ),
+        (
+            "'6.1.1(24)'",
+            "'26.0.0'",
+            Some("Compatible API 26 exceeds compile API 24."),
+        ),
+        (
+            "'26.0.0'",
+            "'27.0.0'",
+            Some("Compatible API 27 exceeds compile API 26."),
+        ),
+        ("'26.0.0'", "'6.1.1(24)'", None),
+        ("'26.0.0'", "'26.0.0'", None),
+        (
+            "23",
+            "24",
+            Some("Compatible API 24 exceeds compile API 23."),
+        ),
+        (
+            "26",
+            "27",
+            Some("Compatible API 27 exceeds compile API 26."),
+        ),
+        ("26", "24", None),
+    ] {
+        let text = format!(
+            "{{\n  app: {{\n    products: [\n      {{\n        name: 'default',\n        compileSdkVersion: {compile},\n        compatibleSdkVersion: {compatible}\n      }}\n    ]\n  }}\n}}"
+        );
+        let rows: Vec<_> = lsp
+            .lint_document(&file, &text)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.code.as_deref() == Some("ohos-sdk-version"))
+            .collect();
+        assert_eq!(
+            rows.len(),
+            usize::from(expected.is_some()),
+            "{compile}/{compatible}: {rows:?}"
+        );
+        if let Some(message) = expected {
+            assert_eq!(rows[0].line, 7, "{compile}/{compatible}");
+            assert_eq!(rows[0].message, message, "{compile}/{compatible}");
+        }
+    }
+}
+
+#[test]
+fn build_profile_api_validation_marks_the_originating_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lsp = manager(root, &root.join("sdk"));
+    let file = root.join("build-profile.json5");
+    let text = "\
+{
+  app: {
+    compileSdkVersion: '6.1.1(24)',
+    compatibleSdkVersion: '26.0.0',
+    products: [
+      { name: 'default' },
+      { name: 'inherited' },
+      { name: 'override', compileSdkVersion: '26.0.0' },
+      { name: 'legacy', compatibleSdkVersion: '6.1.1(24)' },
+      { name: 'bad', compatibleSdkVersion: '27.0.0' }
+    ]
+  }
+}";
+    let rows: Vec<_> = lsp
+        .lint_document(&file, text)
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.code.as_deref() == Some("ohos-sdk-version"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let app: Vec<_> = rows.iter().filter(|d| d.line == 4).collect();
+    assert_eq!(app.len(), 1, "{rows:?}");
+    assert_eq!(app[0].message, "Compatible API 26 exceeds compile API 24.");
+    let product: Vec<_> = rows.iter().filter(|d| d.line == 10).collect();
+    assert_eq!(product.len(), 1, "{rows:?}");
+    assert_eq!(
+        product[0].message,
+        "Compatible API 27 exceeds compile API 24."
+    );
+}
