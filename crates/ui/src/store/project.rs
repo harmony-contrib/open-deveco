@@ -582,6 +582,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             super::cpp::reset(s);
             s.analysis = Default::default();
             s.output = Default::default();
+            s.sync_error = None;
             s.reload = None;
             s.hvigor = None;
             s.hvigor_pending = None;
@@ -604,6 +605,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         super::navigation::install(s, bookmarks);
         s.formats = Default::default();
         s.config_changes.clear();
+        s.sync_error = None;
         s.cmake_changes.clear();
         s.banner_dismissed.clear();
         s.simplified_editors.clear();
@@ -977,6 +979,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
             super::cpp::reset(s);
             s.analysis = Default::default();
             s.output = Default::default();
+            s.sync_error = None;
             s.reload = None;
             s.hvigor = None;
             s.hvigor_pending = None;
@@ -1413,6 +1416,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
                                 super::navigation::install(s, bookmarks);
                                 s.formats = Default::default();
                                 s.config_changes.clear();
+                                s.sync_error = None;
                                 s.cmake_changes.clear();
                                 s.banner_dismissed.clear();
                                 s.simplified_editors.clear();
@@ -2180,6 +2184,9 @@ fn release_workspace_documents(services: &AppServices) {
     super::requests::cancel_all();
     super::source::reset();
     state().update(|s| {
+        // The failure banner belongs to the outgoing project and must not
+        // survive teardown, even when the screen has already returned to Welcome.
+        s.sync_error = None;
         if s.screen != AppScreen::Workspace {
             return;
         }
@@ -3423,6 +3430,193 @@ mod tests {
         .unwrap();
         app.wait_for("Leave workspace")?;
         app.press("Leave workspace")
+    }
+
+    const SYNC_FAILURE_DETAIL: &str = "entry: hvigor sync failed";
+
+    fn sync_probe_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("open-deveco-944-{name}"))
+    }
+
+    fn seed_sync_failure(root: &Path, detail: &str) {
+        crate::store::banners::seed_editor_document(
+            &root.join("Index.ets").display().to_string(),
+            "let value = 1;",
+        );
+        state().update(|s| s.sync_error = Some(detail.to_owned()));
+    }
+
+    fn seed_project_file(root: &Path) {
+        crate::store::banners::seed_editor_document(
+            &root.join("Index.ets").display().to_string(),
+            "let value = 2;",
+        );
+    }
+
+    fn sync_failure_actions() -> Vec<String> {
+        crate::store::banners::for_pane(GroupId::PRIMARY)
+            .banners
+            .into_iter()
+            .find(|banner| banner.provider == crate::editor::banner::BannerProvider::SyncFailed)
+            .map(|banner| banner.actions.into_iter().map(|action| action.id).collect())
+            .unwrap_or_default()
+    }
+
+    #[component]
+    fn SyncFailureBoundaryHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::bind(false);
+        let root_a = sync_probe_root("a");
+        let root_b = sync_probe_root("b");
+        let open_b = root_b.clone();
+        let open_b_direct = root_b.clone();
+        let open_b_file = root_b.clone();
+        let probe_a = root_a.clone();
+        let probe_b = root_b.clone();
+        let probe = move || {
+            let loading = super::loading::is_open();
+            let (screen, root, error) =
+                state().with(|s| (s.screen, s.project.root.clone(), s.sync_error.clone()));
+            let project = if root == probe_a {
+                "A"
+            } else if root == probe_b {
+                "B"
+            } else {
+                "other"
+            };
+            let actions = sync_failure_actions();
+            format!(
+                "sync-probe screen={screen:?};project={project};error={};loading={loading};actions={}",
+                if error.is_some() { "yes" } else { "no" },
+                if actions.is_empty() {
+                    "none".to_owned()
+                } else {
+                    actions.join(",")
+                }
+            )
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .p_1()
+                    .child(
+                        crate::controls::secondary_button("Load failing A", {
+                            let root = root_a.clone();
+                            move || {
+                                open_here(vec![root.clone()]);
+                                seed_sync_failure(&root, SYNC_FAILURE_DETAIL);
+                            }
+                        })
+                        .test_id("sync.load-a"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Open B", move || {
+                            open_here(vec![open_b_direct.clone()]);
+                            seed_project_file(&open_b_direct);
+                        })
+                        .test_id("sync.open-b"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Open B async", move || {
+                            open_project_async(vec![open_b.clone()]);
+                        })
+                        .test_id("sync.open-b-async"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Open B file", move || {
+                            seed_project_file(&open_b_file);
+                        })
+                        .test_id("sync.open-b-file"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Back to Welcome", back_to_welcome)
+                            .test_id("sync.welcome"),
+                    ),
+            )
+            .child(view().test_id("sync.probe").child(text(probe)))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
+    }
+
+    fn sync_boundary_app() -> Headless {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<SyncFailureBoundaryHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1000.), px(640.));
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn sync_failure_retry_stays_in_owning_project_and_clears_on_project_switch()
+    -> Result<(), String> {
+        let mut app = sync_boundary_app();
+        app.wait_for("id:sync.load-a")?;
+        app.press("id:sync.load-a")?;
+        app.wait_for("id:editor-banner.sync-failed")?;
+        app.wait_for("id:editor-banner.sync-failed.sync-retry")?;
+        app.wait_for("id:editor-banner.sync-failed.sync-logs")?;
+        app.wait_for(
+            "id:sync.probe >> text:/project=A;error=yes;loading=false;actions=sync-retry,sync-logs/",
+        )?;
+
+        // The owning project's retry action starts a new sync and clears the failure.
+        app.press("id:editor-banner.sync-failed.sync-retry")?;
+        app.wait_for_gone("id:editor-banner.sync-failed", Duration::from_secs(2))?;
+        app.wait_for("id:sync.probe >> text:/project=A;error=no;/")?;
+
+        // Re-arm the failure, then switch to project B in the same window.
+        app.press("id:sync.load-a")?;
+        app.wait_for("id:editor-banner.sync-failed")?;
+        app.press("id:sync.open-b")?;
+        app.wait_for("id:sync.probe >> text:/project=B;error=no;loading=false;actions=none/")?;
+        app.wait_for_gone("id:editor-banner.sync-failed", Duration::from_secs(2))?;
+        app.wait_for("id:sync.probe >> text:/project=B;error=no;loading=false;actions=none/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn async_project_switch_and_welcome_return_clear_previous_sync_failure() -> Result<(), String> {
+        let mut app = sync_boundary_app();
+        app.wait_for("id:sync.load-a")?;
+        app.press("id:sync.load-a")?;
+        app.wait_for("id:editor-banner.sync-failed")?;
+        app.press("id:sync.open-b-async")?;
+        app.wait_for(
+            "id:sync.probe >> text:/screen=Workspace;project=B;error=no;loading=false;actions=none/",
+        )?;
+        app.wait(Duration::from_millis(80))?;
+        app.wait_for_gone("id:editor-banner.sync-failed", Duration::from_secs(2))?;
+        app.press("id:sync.open-b-file")?;
+        app.wait_for("id:sync.probe >> text:/project=B;error=no;loading=false;actions=none/")?;
+
+        // Returning to Welcome clears the failure before B is opened again.
+        app.press("id:sync.load-a")?;
+        app.wait_for("id:editor-banner.sync-failed")?;
+        app.press("id:sync.welcome")?;
+        app.wait_for_gone("id:editor-banner.sync-failed", Duration::from_secs(2))?;
+        app.wait_for(
+            "id:sync.probe >> text:/screen=Welcome;project=A;error=no;loading=false;actions=none/",
+        )?;
+        app.press("id:sync.open-b-async")?;
+        app.wait_for(
+            "id:sync.probe >> text:/screen=Workspace;project=B;error=no;loading=false;actions=none/",
+        )?;
+        app.wait(Duration::from_millis(80))?;
+        app.press("id:sync.open-b-file")?;
+        app.wait_for_gone("id:editor-banner.sync-failed", Duration::from_secs(2))?;
+        Ok(())
     }
 
     #[test]
