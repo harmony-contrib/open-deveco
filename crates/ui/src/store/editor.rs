@@ -730,10 +730,18 @@ fn configured_language(path: &Path, prefs: &super::IdePreferences) -> Option<Lan
     language_from_setting(&name)
 }
 
+/// Resolve the language when preferences and the plugin catalog were already captured.
+pub(crate) fn language_for_prefs_with(
+    path: &Path,
+    prefs: &super::IdePreferences,
+    catalog: &open_deveco_core::plugin::Catalog,
+) -> LanguageId {
+    configured_language(path, prefs).unwrap_or_else(|| LanguageId::from_path(path, catalog))
+}
+
 /// Resolve the language when preferences were already borrowed from state.
 pub(crate) fn language_for_prefs(path: &Path, prefs: &super::IdePreferences) -> LanguageId {
-    configured_language(path, prefs)
-        .unwrap_or_else(|| LanguageId::from_path(path, &app_services().plugins.catalog()))
+    language_for_prefs_with(path, prefs, &app_services().plugins.catalog())
 }
 
 /// File Types associations take precedence over built-in/plugin detection.
