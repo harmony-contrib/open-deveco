@@ -3137,7 +3137,9 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
     let existing = indexed_file(&file);
     if let Some(idx) = existing {
         state().update(super::navigation::remember);
-        select(idx, false);
+        // Focus the group already showing the file instead of duplicating its
+        // tab into the focused split.
+        select_with(idx, false, true);
         state().update(|s| {
             if s.active_file_index == Some(idx) {
                 super::navigation::request(s, line, column);

@@ -209,6 +209,7 @@ menu:
   fold: "代码折叠"
   bookmarks: "书签"
   last_edit: "上次编辑位置"
+  next_edit: "下一个编辑位置"
   file_structure: "文件结构"
   analyze_stack_trace: "分析堆栈跟踪或线程转储…"
 toolbar:

@@ -4,6 +4,7 @@ use super::{GroupId, IdeState, state};
 use crate::services::app_services;
 use open_deveco_core::model::{BookmarkList, BookmarkListNameError, BookmarkWorkspaceLists};
 use open_deveco_core::{BOOKMARK_MNEMONICS, Bookmark, bookmark_mnemonic};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,17 @@ struct Location {
 const SNIPPET_RADIUS: usize = 4;
 const RECENT_LOCATION_LIMIT: usize = 50;
 const RECENT_FILE_LIMIT: usize = 50;
+const EDIT_HISTORY_LIMIT: usize = 128;
+
+/// The single-line range of the newest edit, used to coalesce consecutive
+/// typing without merging separate edits elsewhere on the same line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditTail {
+    path: PathBuf,
+    line: u32,
+    start_column: u32,
+    end_column: u32,
+}
 
 /// A code position captured for the Recent Locations switcher with a
 /// snapshot of up to four surrounding lines.
@@ -56,7 +68,9 @@ pub(super) struct Navigation {
     /// Recently edited files, deduplicated by path (most recent edit first).
     recent_changed: VecDeque<PathBuf>,
     cycling: Vec<PathBuf>,
-    last_edit: Option<Location>,
+    edit_history: VecDeque<Location>,
+    edit_cursor: usize,
+    edit_tail: Option<EditTail>,
     recent_locations: VecDeque<RecentLocation>,
     recent_seq: u64,
     dirty: bool,
@@ -93,6 +107,7 @@ impl Navigation {
             && self.forward.is_empty()
             && self.recent_files.is_empty()
             && self.recent_changed.is_empty()
+            && self.edit_history.is_empty()
         {
             return;
         }
@@ -111,6 +126,22 @@ impl Navigation {
             .retain(|path| paths.contains(path.as_path()));
         self.back.retain(|p| paths.contains(p.path.as_path()));
         self.forward.retain(|p| paths.contains(p.path.as_path()));
+        let retained_before = self
+            .edit_history
+            .iter()
+            .take(self.edit_cursor.min(self.edit_history.len()))
+            .filter(|location| paths.contains(location.path.as_path()))
+            .count();
+        self.edit_history
+            .retain(|location| paths.contains(location.path.as_path()));
+        self.edit_cursor = retained_before.min(self.edit_history.len());
+        if self
+            .edit_tail
+            .as_ref()
+            .is_some_and(|tail| !paths.contains(tail.path.as_path()))
+        {
+            self.edit_tail = None;
+        }
     }
 
     fn sort_marks(&mut self) {
@@ -184,11 +215,25 @@ impl Navigation {
     }
 
     pub(super) fn visit_tab(&mut self, path: &Path) {
+        self.edit_tail = None;
         self.cycling.clear();
         self.recent.retain(|item| item != path);
         self.recent.push_front(path.to_path_buf());
         self.recent.truncate(128);
         self.visit_file(path);
+    }
+
+    /// The next edit location in one direction and the cursor after visiting it.
+    fn edit_destination(&self, forward: bool) -> Option<(Location, usize)> {
+        let cursor = if forward {
+            self.edit_cursor.checked_add(1)?
+        } else {
+            self.edit_cursor.checked_sub(1)?
+        };
+        self.edit_history
+            .get(cursor)
+            .cloned()
+            .map(|location| (location, cursor))
     }
 
     pub(super) fn rename(&mut self, old: &Path, new: &Path) {
@@ -213,10 +258,15 @@ impl Navigation {
                 p.path = new.to_path_buf();
             }
         }
-        if let Some(edit) = self.last_edit.as_mut()
-            && edit.path == old
+        for edit in &mut self.edit_history {
+            if edit.path == old {
+                edit.path = new.to_path_buf();
+            }
+        }
+        if let Some(tail) = self.edit_tail.as_mut()
+            && tail.path == old
         {
-            edit.path = new.to_path_buf();
+            tail.path = new.to_path_buf();
         }
         let mut changed = false;
         for bookmark in &mut self.marks {
@@ -310,6 +360,7 @@ fn push(stack: &mut VecDeque<Location>, point: Location) {
     }
 }
 pub(super) fn remember(s: &mut IdeState) {
+    s.navigation.edit_tail = None;
     if let Some(point) = current(s) {
         push(&mut s.navigation.back, point);
         s.navigation.forward.clear();
@@ -420,6 +471,7 @@ pub(super) fn request(s: &mut IdeState, line: u32, column: u32) {
     if let Some(location) = location {
         s.navigation.record_recent(location);
     }
+    s.navigation.edit_tail = None;
     s.navigation.arriving = true;
     s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
     s.editor_cursor_line = line;
@@ -1535,31 +1587,139 @@ pub(crate) fn choose_recent_file(index: usize) -> bool {
 }
 
 pub(crate) fn can_last_edit() -> bool {
-    state().with(|s| s.navigation.last_edit.is_some())
+    state().with(|s| s.navigation.edit_cursor > 0)
 }
-pub(crate) fn last_edit() {
-    if let Some(loc) = state().with_untracked(|s| s.navigation.last_edit.clone()) {
-        super::open_diagnostic_location(loc.path, loc.line, loc.column);
+pub(crate) fn can_next_edit() -> bool {
+    state().with(|s| {
+        let nav = &s.navigation;
+        nav.edit_cursor + 1 < nav.edit_history.len()
+    })
+}
+fn navigate_edit(forward: bool) {
+    let Some((location, cursor)) =
+        state().with_untracked(|s| s.navigation.edit_destination(forward))
+    else {
+        return;
+    };
+    if super::try_open_diagnostic_location(location.path, location.line, location.column) {
+        state().update(|s| {
+            s.navigation.edit_cursor = cursor;
+            s.navigation.edit_tail = None;
+        });
     }
 }
+pub(crate) fn last_edit() {
+    navigate_edit(false);
+}
+pub(crate) fn next_edit() {
+    navigate_edit(true);
+}
+
+/// Normalize editor text to the LF/no-BOM representation used for caret
+/// positions while avoiding an allocation for already normalized buffers.
+fn display_text(text: &str) -> Cow<'_, str> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if body.contains('\r') {
+        Cow::Owned(body.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(body)
+    }
+}
+
+fn common_prefix_bytes(a: &str, b: &str) -> usize {
+    let mut bytes = 0;
+    for (left, right) in a.chars().zip(b.chars()) {
+        if left != right {
+            break;
+        }
+        bytes += left.len_utf8();
+    }
+    bytes
+}
+
+fn common_suffix_bytes(a: &str, b: &str) -> usize {
+    let mut bytes = 0;
+    for (left, right) in a.chars().rev().zip(b.chars().rev()) {
+        if left != right {
+            break;
+        }
+        bytes += left.len_utf8();
+    }
+    bytes
+}
+
+/// One-based line and UTF-16 caret column at a byte offset in `text`.
+fn text_position(text: &str, byte: usize) -> (u32, u32) {
+    let byte = byte.min(text.len());
+    let prefix = &text[..byte];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    let column = prefix[line_start..].encode_utf16().count() as u32 + 1;
+    (line, column)
+}
+
 pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
+    let old = display_text(old);
+    let new = display_text(new);
+    if old == new {
+        return;
+    }
     nav.changed_file(path);
-    let equal = old
-        .split('\n')
-        .zip(new.split('\n'))
-        .take_while(|(a, b)| a == b)
-        .count() as u32;
-    let line = equal.saturating_add(1);
-    nav.last_edit = Some(Location {
-        path: path.to_path_buf(),
-        line,
-        column: 1,
-    });
+    let old = old.as_ref();
+    let new = new.as_ref();
+    let prefix = common_prefix_bytes(old, new);
+    let suffix = common_suffix_bytes(&old[prefix..], &new[prefix..]);
+    let new_end = new.len() - suffix;
+    let (line, column) = text_position(new, prefix);
+    let (end_line, end_column) = text_position(new, new_end);
+    let coalesce = nav
+        .edit_tail
+        .as_ref()
+        .filter(|tail| {
+            nav.edit_cursor == nav.edit_history.len()
+                && tail.path == path
+                && tail.line == line
+                && line == end_line
+                && tail.start_column <= end_column.saturating_add(1)
+                && column <= tail.end_column.saturating_add(1)
+        })
+        .cloned();
+    if let Some(tail) = coalesce {
+        let start_column = tail.start_column.min(column);
+        let end_column = tail.end_column.max(end_column);
+        if let Some(last) = nav.edit_history.back_mut() {
+            last.path = path.to_path_buf();
+            last.line = line;
+            last.column = start_column;
+        }
+        nav.edit_tail = Some(EditTail {
+            path: path.to_path_buf(),
+            line,
+            start_column,
+            end_column,
+        });
+    } else {
+        if nav.edit_history.len() == EDIT_HISTORY_LIMIT {
+            nav.edit_history.pop_front();
+        }
+        nav.edit_history.push_back(Location {
+            path: path.to_path_buf(),
+            line,
+            column,
+        });
+        nav.edit_cursor = nav.edit_history.len();
+        nav.edit_tail = (line == end_line).then(|| EditTail {
+            path: path.to_path_buf(),
+            line,
+            start_column: column,
+            end_column,
+        });
+    }
     let (lines, target) = snippet(Some(new), line);
     nav.record_recent(RecentLocation {
         path: path.to_path_buf(),
         line,
-        column: 1,
+        column,
         changed: true,
         lines,
         target,
@@ -1568,6 +1728,11 @@ pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
     if !nav.marks.iter().any(|mark| mark.path == path) {
         return;
     }
+    let equal = old
+        .split('\n')
+        .zip(new.split('\n'))
+        .take_while(|(a, b)| a == b)
+        .count() as u32;
     let old_count = old.split('\n').count() as u32;
     let count = new.split('\n').count() as u32;
     if count == old_count {
@@ -2330,6 +2495,279 @@ mod tests {
         app.wait_for("Run Recent Files Flow")?;
         app.press("Run Recent Files Flow")?;
         app.wait_for("recent-files-flow-ok")?;
+        Ok(())
+    }
+
+    fn previous_edit(nav: &mut Navigation) -> Option<Location> {
+        let (location, cursor) = nav.edit_destination(false)?;
+        nav.edit_cursor = cursor;
+        nav.edit_tail = None;
+        Some(location)
+    }
+
+    fn next_edit_location(nav: &mut Navigation) -> Option<Location> {
+        let (location, cursor) = nav.edit_destination(true)?;
+        nav.edit_cursor = cursor;
+        nav.edit_tail = None;
+        Some(location)
+    }
+
+    #[test]
+    fn edit_history_records_columns_and_walks_both_directions() {
+        let mut nav = Navigation::default();
+        let a = Path::new("A.ets");
+        let b = Path::new("B.ets");
+        let c = Path::new("C.ets");
+        edited(&mut nav, a, "alpha\nbeta", "alpha\nbeXta");
+        edited(&mut nav, b, "one\ntwo", "one\ntwoY");
+        nav.visit_tab(c);
+        assert_eq!(nav.edit_history.len(), 2);
+        assert_eq!(
+            nav.edit_history[0],
+            Location {
+                path: a.into(),
+                line: 2,
+                column: 3,
+            }
+        );
+        assert_eq!(
+            nav.edit_history[1],
+            Location {
+                path: b.into(),
+                line: 2,
+                column: 4,
+            }
+        );
+        assert_eq!(previous_edit(&mut nav).unwrap().path, PathBuf::from(b));
+        assert_eq!(previous_edit(&mut nav).unwrap().path, PathBuf::from(a));
+        assert!(previous_edit(&mut nav).is_none());
+        assert_eq!(next_edit_location(&mut nav).unwrap().path, PathBuf::from(b));
+        assert!(next_edit_location(&mut nav).is_none());
+        assert_eq!(nav.edit_history.len(), 2);
+    }
+
+    #[test]
+    fn edit_columns_count_utf16_units_and_normalized_lines() {
+        let mut nav = Navigation::default();
+        let path = Path::new("A.ets");
+        edited(&mut nav, path, "📦中文ab", "📦中文Xab");
+        assert_eq!(
+            nav.edit_history.back().unwrap(),
+            &Location {
+                path: path.into(),
+                line: 1,
+                column: 5,
+            }
+        );
+        edited(&mut nav, path, "📦a\n中文b", "📦a\n中X文b");
+        assert_eq!(
+            nav.edit_history.back().unwrap(),
+            &Location {
+                path: path.into(),
+                line: 2,
+                column: 2,
+            }
+        );
+        let crlf = Path::new("C.ets");
+        edited(&mut nav, crlf, "\u{feff}a\r\nbc", "\u{feff}a\r\nbXc");
+        assert_eq!(
+            nav.edit_history.back().unwrap(),
+            &Location {
+                path: crlf.into(),
+                line: 2,
+                column: 2,
+            }
+        );
+        assert_eq!(nav.edit_history.len(), 3);
+    }
+
+    #[test]
+    fn consecutive_typing_coalesces_but_separate_or_browsed_edits_do_not() {
+        let mut nav = Navigation::default();
+        let path = Path::new("A.ets");
+        edited(&mut nav, path, "let x = ", "let x = a");
+        edited(&mut nav, path, "let x = a", "let x = ab");
+        edited(&mut nav, path, "let x = ab", "let x = abc");
+        assert_eq!(nav.edit_history.len(), 1);
+        assert_eq!(
+            nav.edit_history[0],
+            Location {
+                path: path.into(),
+                line: 1,
+                column: 9,
+            }
+        );
+        edited(&mut nav, path, "let x = abc", "Let x = abc");
+        assert_eq!(nav.edit_history.len(), 2);
+        assert_eq!(nav.edit_history[1].column, 1);
+        nav.visit_tab(path);
+        edited(&mut nav, path, "Let x = abc", "Let x = abcd");
+        assert_eq!(nav.edit_history.len(), 3);
+        assert_eq!(nav.edit_history[2].column, 12);
+    }
+
+    #[test]
+    fn undo_merges_at_the_changed_column_and_keeps_history_stable() {
+        let mut nav = Navigation::default();
+        let path = Path::new("A.ets");
+        edited(&mut nav, path, "one\ntwo\nthree", "one\ntwoX\nthree");
+        edited(&mut nav, path, "one\ntwoX\nthree", "one\ntwo\nthree");
+        assert_eq!(nav.edit_history.len(), 1);
+        assert_eq!(
+            nav.edit_history[0],
+            Location {
+                path: path.into(),
+                line: 2,
+                column: 4,
+            }
+        );
+        edited(&mut nav, path, "one\ntwo\nthree", "one\nXtwo\nthree");
+        edited(&mut nav, path, "one\nXtwo\nthree", "one\ntwo\nthree");
+        assert_eq!(nav.edit_history.len(), 2);
+        assert_eq!(
+            nav.edit_history[1],
+            Location {
+                path: path.into(),
+                line: 2,
+                column: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn edit_history_is_bounded_and_oldest_entries_drop() {
+        let mut nav = Navigation::default();
+        for index in 0..EDIT_HISTORY_LIMIT + 10 {
+            let path = PathBuf::from(format!("F{index}.ets"));
+            edited(&mut nav, &path, "a", "b");
+        }
+        assert_eq!(nav.edit_history.len(), EDIT_HISTORY_LIMIT);
+        assert_eq!(nav.edit_cursor, EDIT_HISTORY_LIMIT);
+        assert_eq!(
+            nav.edit_history.front().unwrap().path,
+            PathBuf::from("F10.ets")
+        );
+        let mut steps = 0;
+        while previous_edit(&mut nav).is_some() {
+            steps += 1;
+        }
+        assert_eq!(steps, EDIT_HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn rename_and_rescan_update_edit_history_paths() {
+        let mut nav = Navigation::default();
+        let a = Path::new("A.ets");
+        let b = Path::new("B.ets");
+        let renamed = Path::new("Renamed.ets");
+        edited(&mut nav, a, "a", "b");
+        edited(&mut nav, a, "b", "c");
+        assert_eq!(nav.edit_history.len(), 1);
+        nav.rename(a, renamed);
+        assert_eq!(nav.edit_history[0].path, PathBuf::from(renamed));
+        edited(&mut nav, renamed, "c", "d");
+        assert_eq!(nav.edit_history.len(), 1);
+        assert_eq!(nav.edit_history[0].path, PathBuf::from(renamed));
+        edited(&mut nav, b, "x", "y");
+        assert_eq!(nav.edit_history.len(), 2);
+        nav.retain_files([renamed].into_iter());
+        assert_eq!(nav.edit_history.len(), 1);
+        assert_eq!(nav.edit_history[0].path, PathBuf::from(renamed));
+        assert_eq!(
+            previous_edit(&mut nav).map(|location| location.path),
+            Some(PathBuf::from(renamed))
+        );
+        assert!(previous_edit(&mut nav).is_none());
+    }
+
+    #[test]
+    fn unchanged_or_browsing_updates_do_not_record_edits_or_jumps() {
+        let mut nav = Navigation::default();
+        let path = Path::new("A.ets");
+        edited(&mut nav, path, "same", "same");
+        edited(&mut nav, path, "\u{feff}a\r\nb", "a\nb");
+        nav.visit_tab(path);
+        assert!(nav.edit_history.is_empty());
+        assert!(nav.edit_destination(false).is_none());
+        edited(&mut nav, path, "a", "b");
+        let before = nav.edit_history.clone();
+        assert!(previous_edit(&mut nav).is_some());
+        assert_eq!(next_edit_location(&mut nav), None);
+        assert_eq!(nav.edit_history, before);
+        edited(&mut nav, path, "b", "b");
+        assert_eq!(nav.edit_history, before);
+    }
+
+    #[test]
+    fn last_and_next_edit_focus_split_groups_without_recording_jumps() -> Result<(), String> {
+        use nsh_core::prelude::*;
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Edit History Check",
+                    move || {
+                        super::super::editor::seed_test_files(&[
+                            ("A.ets", "one\ntwo\nthree", false, false),
+                            ("B.ets", "alpha\nbeta\ngamma", false, false),
+                            ("C.ets", "c1\nc2", false, false),
+                        ]);
+                        super::super::editor::split_and_move_tab(
+                            1,
+                            GroupId::PRIMARY,
+                            super::super::SplitDirection::Right,
+                        );
+                        super::super::update_file_content(1, "alpha\nbetaX\ngamma".into());
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+                        super::super::editor::select_file(0);
+                        super::super::update_file_content(0, "one\ntwo\nthreeX".into());
+                        super::super::editor::select_file(2);
+                        assert_eq!(
+                            state().with_untracked(|s| s.navigation.edit_history.len()),
+                            2
+                        );
+
+                        last_edit();
+                        assert_eq!(super::super::groups::focused_group(), GroupId::PRIMARY);
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+                        assert_eq!(super::super::editor_cursor_pos(), (3, 6));
+
+                        last_edit();
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        assert_eq!(super::super::editor_cursor_pos(), (2, 5));
+                        assert!(!super::super::groups::group_tabs(GroupId::PRIMARY).contains(&1));
+                        assert!(super::super::groups::group_tabs(GroupId::SPLIT).contains(&1));
+
+                        next_edit();
+                        assert_eq!(super::super::groups::focused_group(), GroupId::PRIMARY);
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+                        assert_eq!(super::super::editor_cursor_pos(), (3, 6));
+                        assert_eq!(
+                            state().with_untracked(|s| s.navigation.edit_history.len()),
+                            2
+                        );
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("edit-history-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Edit History Check")?;
+        app.press("Run Edit History Check")?;
+        app.wait_for("edit-history-ok")?;
         Ok(())
     }
 }

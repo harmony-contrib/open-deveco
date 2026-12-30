@@ -209,6 +209,7 @@ menu:
   fold: "程式碼摺疊"
   bookmarks: "書籤"
   last_edit: "上次編輯位置"
+  next_edit: "下一個編輯位置"
   file_structure: "檔案結構"
   analyze_stack_trace: "分析堆疊追蹤或執行緒傾印…"
 toolbar:

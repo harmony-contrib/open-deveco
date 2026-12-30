@@ -137,6 +137,8 @@ actions! {
         "cpp.import", "", "", store::cpp::is_cpp, store::cpp::hierarchy;
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
+        "menu.last_edit", "ctrl+shift+backspace", "", store::navigation::can_last_edit, store::navigation::last_edit;
+        "menu.next_edit", "", "", store::navigation::can_next_edit, store::navigation::next_edit;
         "navigation.bar", "alt+home", "alt+home", document, store::breadcrumbs::activate;
         "navigation.goto", "mod+g", "ctrl+g", crate::editor::navigation::can_open, crate::editor::navigation::open;
         "navigation.next_error", "f2", "f8", editing::available, || editing::diagnostic(true);
