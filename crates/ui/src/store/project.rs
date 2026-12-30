@@ -409,6 +409,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
     });
     invalidate_project_load();
     super::loading::finish();
+    bump_refresh_generation();
     let services = app_services();
     let project = match services.project.detect_project(folder) {
         Ok(info) => info,
@@ -805,6 +806,22 @@ pub(crate) fn request_open_locations(files: Vec<(PathBuf, u32)>) {
     }
 }
 
+/// Workspace generation used to discard stale background rescans when the
+/// project changes or a newer full refresh supersedes an in-flight one.
+#[derive(Default)]
+struct RefreshGeneration(u64);
+
+fn bump_refresh_generation() -> u64 {
+    let signal = crate::projects::local::<RefreshGeneration>();
+    let next = signal.with_untracked(|g| g.0.wrapping_add(1));
+    signal.set(RefreshGeneration(next));
+    next
+}
+
+fn current_refresh_generation() -> u64 {
+    crate::projects::local::<RefreshGeneration>().with_untracked(|g| g.0)
+}
+
 enum LoadFailure {
     OpenProject(String),
     ScanProject(String),
@@ -951,6 +968,7 @@ pub(crate) fn open_project_async(paths: Vec<PathBuf>) {
         active: true,
         requests: Vec::new(),
     });
+    bump_refresh_generation();
 
     let services = app_services();
     let catalog = services.plugins.catalog();
@@ -1629,16 +1647,6 @@ type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);
 
 /// Tree IDs are namespaced independently of disk paths. Identical folder
 /// names and files in sibling repositories must not alias one another.
-fn scan_folders(roots: &[PathBuf]) -> CoreResult<FolderTree> {
-    let (unloaded, prefs) = state().with_untracked(|s| {
-        (
-            tree_view::unloaded_roots_for(&s.project, &s.preferences),
-            s.preferences.clone(),
-        )
-    });
-    scan_folders_excluding(roots, &unloaded, &prefs)
-}
-
 fn scan_folders_excluding(
     roots: &[PathBuf],
     unloaded: &[PathBuf],
@@ -2251,6 +2259,7 @@ fn release_workspace_documents(services: &AppServices) {
 pub fn back_to_welcome() {
     invalidate_project_load();
     super::loading::finish();
+    bump_refresh_generation();
     super::exit_zen_mode_for_navigation();
     crate::windows::breakpoints::close();
     super::inspection::reset();
@@ -2454,14 +2463,17 @@ pub fn poll_workspace_fs_changes() {
             super::trigger_sync();
         }
         super::migration::profile_changed();
-        refresh_changed_files(
+        let deferred = refresh_changed_files(
             &format!("[watch] {}", nsh_core::t!("activity.tree_change")),
             &paths,
+            &before,
         );
         native::queue_configure(Some(&paths));
-        let events = watched_changes(&before, &watched_paths(), &paths);
-        if let Err(e) = services.lsp.did_change_watched_files(&events) {
-            log::warn!("LSP workspace file changes: {e}");
+        if !deferred {
+            let events = watched_changes(&before, &watched_paths(), &paths);
+            if let Err(e) = services.lsp.did_change_watched_files(&events) {
+                log::warn!("LSP workspace file changes: {e}");
+            }
         }
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
         if nsh_core::prelude::try_global::<()>().is_some() {
@@ -2735,9 +2747,34 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
 }
 
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
-    refresh_changed_files(log_msg, &[]);
+    refresh_side_effects(&[]);
+    let services = app_services();
+    let log_owned = log_msg.to_owned();
+    let root = state().with(|s| s.project.root.clone());
+    let roots = workspace_folders();
+    let (unloaded, prefs, disk_candidates) = state().with_untracked(|s| {
+        (
+            tree_view::unloaded_roots_for(&s.project, &s.preferences),
+            s.preferences.clone(),
+            disk_candidate_paths(s, None),
+        )
+    });
+    bump_refresh_generation();
+    match scan_full_workspace(
+        &services,
+        &roots,
+        &unloaded,
+        &prefs,
+        &root,
+        true,
+        disk_candidates,
+    ) {
+        Ok(scanned) => apply_scanned_refresh(&services, log_owned, &[], root, scanned),
+        Err(err) => set_status_custom(err.to_string()),
+    }
 }
-fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
+
+fn refresh_side_effects(paths: &[PathBuf]) {
     super::git::rescan();
     super::tools::invalidate_coverage();
     // A report emitted after the last test result is an output of the run.
@@ -2754,17 +2791,10 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         super::testing::workspace_changed();
     }
     super::inspection::changed();
-    let services = app_services();
-    let log_owned = log_msg.to_owned();
-    let root = state().with(|s| s.project.root.clone());
-    let (tree_nodes, mut new_files, _) = match scan_folders(&workspace_folders()) {
-        Ok(tree) => tree,
-        Err(e) => {
-            set_status_custom(e.to_string());
-            return;
-        }
-    };
-    let resources_changed = paths.is_empty()
+}
+
+fn resources_affected_by(paths: &[PathBuf]) -> bool {
+    paths.is_empty()
         || paths.iter().any(|p| {
             p.components()
                 .any(|c| c.as_os_str() == "resources" || c.as_os_str() == "oh_modules")
@@ -2772,37 +2802,201 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
                     p.file_name().and_then(|n| n.to_str()),
                     Some("build-profile.json5" | "module.json5" | "app.json5" | "oh-package.json5")
                 )
-        });
+        })
+}
+
+fn disk_candidate_paths(
+    s: &IdeState,
+    only: Option<&[PathBuf]>,
+) -> Vec<(PathBuf, open_deveco_core::FileEncoding)> {
+    s.open_tabs
+        .iter()
+        .filter_map(|&idx| s.files.get(idx))
+        .filter(|file| {
+            super::format::is_text(&file.full_path)
+                && !analysis::is_package(&file.full_path)
+                && super::editor::has_disk_baseline(&file.full_path)
+                && only.is_none_or(|paths| paths.contains(&file.full_path))
+        })
+        .map(|file| {
+            (
+                file.full_path.clone(),
+                super::format::encoding_for(s, &file.full_path),
+            )
+        })
+        .collect()
+}
+
+fn read_disk_candidates(
+    services: &open_deveco_core::AppServices,
+    candidates: Vec<(PathBuf, open_deveco_core::FileEncoding)>,
+) -> Vec<(PathBuf, String)> {
+    let mut disk_reads = Vec::new();
+    for (path, encoding) in candidates {
+        if let Ok(text) = super::editor::read_disk_text_with_encoding(services, encoding, &path) {
+            disk_reads.push((path, text));
+        }
+    }
+    disk_reads
+}
+
+struct ScannedWorkspace {
+    tree_nodes: Vec<ProjectTreeNode>,
+    new_files: Vec<FileEntry>,
+    resources: Option<Vec<ResourceEntry>>,
+    disk_reads: Vec<(PathBuf, String)>,
+}
+
+fn scan_full_workspace(
+    services: &open_deveco_core::AppServices,
+    roots: &[PathBuf],
+    unloaded: &[PathBuf],
+    prefs: &open_deveco_core::IdePreferences,
+    root: &Path,
+    resources_changed: bool,
+    disk_candidates: Vec<(PathBuf, open_deveco_core::FileEncoding)>,
+) -> CoreResult<ScannedWorkspace> {
+    let catalog = services.plugins.catalog();
+    let (tree_nodes, new_files, _) = scan_folders_with(
+        services.project.as_ref(),
+        catalog.as_ref(),
+        roots,
+        unloaded,
+        prefs,
+    )?;
     let resources = if resources_changed {
-        let indexed = services.project.index_resources(&root).unwrap_or_default();
-        services.lsp.update_resource_index(indexed.clone());
-        Some(indexed)
+        Some(services.project.index_resources(root).unwrap_or_default())
     } else {
         None
     };
-    let disk_candidates: Vec<(PathBuf, open_deveco_core::FileEncoding)> =
-        state().with_untracked(|s| {
-            s.open_tabs
+    let disk_reads = read_disk_candidates(services, disk_candidates);
+    Ok(ScannedWorkspace {
+        tree_nodes,
+        new_files,
+        resources,
+        disk_reads,
+    })
+}
+
+/// A content edit to an already indexed file changes no tree inventory, so
+/// only that file's entry and open buffer need refreshing.
+fn is_known_file_change(paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths.iter().all(|path| path.is_file())
+        && state().with_untracked(|s| {
+            paths
                 .iter()
-                .filter_map(|&idx| s.files.get(idx))
-                .filter(|file| {
-                    super::format::is_text(&file.full_path)
-                        && !analysis::is_package(&file.full_path)
-                        && super::editor::has_disk_baseline(&file.full_path)
-                })
-                .map(|file| {
-                    (
-                        file.full_path.clone(),
-                        super::format::encoding_for(s, &file.full_path),
-                    )
-                })
-                .collect()
-        });
-    let mut disk_reads = Vec::new();
-    for (path, encoding) in disk_candidates {
-        if let Ok(text) = super::editor::read_disk_text_with_encoding(&services, encoding, &path) {
-            disk_reads.push((path, text));
-        }
+                .all(|path| s.files.iter().any(|file| file.full_path == *path))
+        })
+}
+
+fn file_modified_ms(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+/// Returns true when the refresh runs in the background and must report
+/// watched-file events once the scan commits.
+fn refresh_changed_files(
+    log_msg: &str,
+    paths: &[PathBuf],
+    watched_before: &std::collections::BTreeSet<PathBuf>,
+) -> bool {
+    refresh_side_effects(paths);
+    let services = app_services();
+    let log_owned = log_msg.to_owned();
+    let resources_changed = resources_affected_by(paths);
+    if is_known_file_change(paths) {
+        let root = state().with(|s| s.project.root.clone());
+        let disk_candidates = state().with_untracked(|s| disk_candidate_paths(s, Some(paths)));
+        let resources = if resources_changed {
+            Some(services.project.index_resources(&root).unwrap_or_default())
+        } else {
+            None
+        };
+        let disk_reads = read_disk_candidates(&services, disk_candidates);
+        apply_incremental_refresh(&services, log_owned, paths, resources, disk_reads);
+        return false;
+    }
+    let root = state().with(|s| s.project.root.clone());
+    let roots = workspace_folders();
+    let (unloaded, prefs, disk_candidates) = state().with_untracked(|s| {
+        (
+            tree_view::unloaded_roots_for(&s.project, &s.preferences),
+            s.preferences.clone(),
+            disk_candidate_paths(s, None),
+        )
+    });
+    let generation = bump_refresh_generation();
+    let paths = paths.to_vec();
+    let watched_before = watched_before.to_owned();
+    let worker_services = services.clone();
+    let worker_roots = roots.clone();
+    let worker_root = root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            scan_full_workspace(
+                &worker_services,
+                &worker_roots,
+                &unloaded,
+                &prefs,
+                &worker_root,
+                resources_changed,
+                disk_candidates,
+            )
+            .map_err(|err| err.to_string())
+        },
+        move |result| {
+            if current_refresh_generation() != generation {
+                return;
+            }
+            let current = state().with_untracked(|s| {
+                (
+                    s.project.root.clone(),
+                    if s.folders.is_empty() {
+                        vec![s.project.root.clone()]
+                    } else {
+                        s.folders.clone()
+                    },
+                )
+            });
+            if current != (root.clone(), roots.clone()) {
+                return;
+            }
+            match result {
+                Ok(scanned) => apply_scanned_refresh(&services, log_owned, &paths, root, scanned),
+                Err(err) => set_status_custom(err),
+            }
+            let events = watched_changes(&watched_before, &watched_paths(), &paths);
+            if let Err(e) = services.lsp.did_change_watched_files(&events) {
+                log::warn!("LSP workspace file changes: {e}");
+            }
+            state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
+        },
+    );
+    true
+}
+
+fn apply_scanned_refresh(
+    services: &open_deveco_core::AppServices,
+    log_owned: String,
+    paths: &[PathBuf],
+    root: PathBuf,
+    scanned: ScannedWorkspace,
+) {
+    let ScannedWorkspace {
+        tree_nodes,
+        mut new_files,
+        resources,
+        disk_reads,
+    } = scanned;
+    if let Some(resources) = &resources {
+        services.lsp.update_resource_index(resources.clone());
     }
 
     let mut pruned_breakpoints = None;
@@ -2912,7 +3106,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
                 && s.open_tabs.contains(&idx)
             {
                 let (reloaded, sync) =
-                    super::editor::reconcile_disk_file(s, &services, idx, disk_text);
+                    super::editor::reconcile_disk_file(s, services, idx, disk_text);
                 reloaded_any |= reloaded;
                 if let Some(sync) = sync {
                     disk_bp_syncs.push(sync);
@@ -2929,7 +3123,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         }
         if reloaded_any || (old_active.is_some() && next_active.is_none()) {
             reveal_active_ancestors(s);
-            refresh_active_lsp_analysis(&services, s);
+            refresh_active_lsp_analysis(services, s);
         }
         if let Some(resources) = resources {
             replace_resources(s, resources);
@@ -2954,6 +3148,77 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         super::debug::clear_removed_file_breakpoints_in_session(missing_files.clone());
         super::debug::notify_pruned_breakpoints(&root, &missing_files);
     }
+    tree_view::refresh_libraries();
+    request_tree_members();
+    native::prepare(false);
+    super::lsp::update_plugin_inventory();
+}
+
+fn apply_incremental_refresh(
+    services: &open_deveco_core::AppServices,
+    log_owned: String,
+    paths: &[PathBuf],
+    resources: Option<Vec<ResourceEntry>>,
+    disk_reads: Vec<(PathBuf, String)>,
+) {
+    if let Some(resources) = &resources {
+        services.lsp.update_resource_index(resources.clone());
+    }
+    let mut bp_syncs = Vec::new();
+    let mut reloaded_any = false;
+    state().update(|s| {
+        s.sync_focused_group();
+        let mut modified = std::collections::HashMap::new();
+        for path in paths {
+            if let Some(idx) = s.files.iter().position(|f| f.full_path == *path) {
+                s.member_outlines.remove(&idx);
+                modified.insert(idx, file_modified_ms(path));
+            }
+        }
+        if !modified.is_empty() {
+            for node in &mut s.tree_nodes {
+                if let Some(idx) = node.file_index
+                    && let Some(ms) = modified.get(&idx)
+                {
+                    node.modified_ms = *ms;
+                }
+            }
+            tree_view::changed(s);
+        }
+        for (path, disk_text) in disk_reads {
+            if let Some(idx) = s.files.iter().position(|f| f.full_path == path)
+                && s.open_tabs.contains(&idx)
+            {
+                let (reloaded, sync) =
+                    super::editor::reconcile_disk_file(s, services, idx, disk_text);
+                reloaded_any |= reloaded;
+                if let Some(sync) = sync {
+                    bp_syncs.push(sync);
+                }
+            }
+        }
+        if reloaded_any {
+            reveal_active_ancestors(s);
+            refresh_active_lsp_analysis(services, s);
+        }
+        if let Some(resources) = resources {
+            replace_resources(s, resources);
+        }
+        s.preview_revision = s.preview_revision.wrapping_add(1);
+        s.refactoring = None;
+        s.refactor_preview = None;
+        s.undo_prompt = None;
+        s.plugin_preview = None;
+        s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = lsp::WorkspaceSymbolStatus::Idle;
+        s.reference_workspace.clear();
+        s.reference_results.clear();
+        super::banners::note_watched(s, paths);
+        push_log(s, log_owned);
+    });
+    crate::editor::media::invalidate_paths(paths);
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
+    super::navigation::flush();
     tree_view::refresh_libraries();
     request_tree_members();
     native::prepare(false);
@@ -4028,10 +4293,14 @@ mod tests {
     {
         use crate::services::{app_services, set_app_services};
         use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId, ProjectTreeItem};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
 
         struct WatcherProject {
             changes: Mutex<Option<Vec<PathBuf>>>,
+            list_calls: AtomicUsize,
+            resource_calls: AtomicUsize,
+            resources: Mutex<Vec<ResourceEntry>>,
         }
         impl open_deveco_core::ProjectService for WatcherProject {
             fn name(&self) -> &'static str {
@@ -4055,17 +4324,393 @@ mod tests {
                 Ok(())
             }
             fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-                Ok(vec![ProjectTreeItem {
-                    relative_path: "A.ets".into(),
-                    name: "A.ets".into(),
-                    parent_relative_path: None,
-                    depth: 0,
-                    is_dir: false,
-                    language: Some(LanguageId::ArkTs),
-                    directory_role: None,
-                    module_kind: None,
-                    modified_ms: None,
-                }])
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                let item =
+                    |path: &str, is_dir: bool, language: Option<LanguageId>| ProjectTreeItem {
+                        relative_path: path.into(),
+                        name: path.rsplit('/').next().unwrap().into(),
+                        parent_relative_path: path.rsplit_once('/').map(|(p, _)| p.to_owned()),
+                        depth: path.matches('/').count(),
+                        is_dir,
+                        language,
+                        directory_role: None,
+                        module_kind: None,
+                        modified_ms: None,
+                    };
+                Ok(vec![
+                    item("entry", true, None),
+                    item("entry/src", true, None),
+                    item("entry/src/main", true, None),
+                    item("entry/src/main/resources", true, None),
+                    item("entry/src/main/resources/base", true, None),
+                    item("entry/src/main/resources/base/element", true, None),
+                    item("A.ets", false, Some(LanguageId::ArkTs)),
+                    item(
+                        "entry/src/main/resources/base/element/string.json",
+                        false,
+                        Some(LanguageId::Json5),
+                    ),
+                ])
+            }
+            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+                std::fs::read_to_string(path)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+                std::fs::write(path, content)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                self.resource_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(self.resources.lock().unwrap().clone())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+                self.changes.lock().unwrap().take()
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Default)]
+        struct WatcherLsp {
+            changes: Mutex<Vec<(PathBuf, String)>>,
+            resource_index: Mutex<Vec<ResourceEntry>>,
+        }
+        impl open_deveco_core::LspService for WatcherLsp {
+            fn name(&self) -> &'static str {
+                "watcher-sync-test-lsp"
+            }
+            fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn change_document(&self, path: &Path, _: LanguageId, content: &str) -> CoreResult<()> {
+                self.changes
+                    .lock()
+                    .unwrap()
+                    .push((path.to_path_buf(), content.to_owned()));
+                Ok(())
+            }
+            fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+                Ok(content.to_owned())
+            }
+            fn update_resource_index(&self, entries: Vec<ResourceEntry>) {
+                *self.resource_index.lock().unwrap() = entries;
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        use nsh_core::prelude::*;
+
+        #[derive(Clone)]
+        struct TestCtx {
+            root: PathBuf,
+            file: PathBuf,
+            resource: PathBuf,
+            project: Arc<WatcherProject>,
+            lsp: Arc<WatcherLsp>,
+        }
+        static CTX: Mutex<Option<TestCtx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("A.ets");
+        std::fs::write(&file, "clean_v1").unwrap();
+        let resource = root.join("entry/src/main/resources/base/element/string.json");
+        std::fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        std::fs::write(&resource, "{\"v\":1}").unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(WatcherProject {
+            changes: Mutex::new(None),
+            list_calls: AtomicUsize::new(0),
+            resource_calls: AtomicUsize::new(0),
+            resources: Mutex::new(Vec::new()),
+        });
+        let lsp = Arc::new(WatcherLsp::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            lsp: lsp.clone(),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some(TestCtx {
+            root,
+            file,
+            resource,
+            project,
+            lsp,
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            open_here(vec![ctx.root]);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Watcher Sync Check",
+                    move || {
+                        let file = ctx.file.clone();
+                        let resource = ctx.resource.clone();
+                        let project = ctx.project.clone();
+                        let lsp = ctx.lsp.clone();
+
+                        split_tab(0, SplitDirection::Right);
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v1");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v1");
+                        project.list_calls.store(0, Ordering::SeqCst);
+                        project.resource_calls.store(0, Ordering::SeqCst);
+
+                        // External write + watcher refresh updates both split panes and LSP
+                        // without re-enumerating the workspace.
+                        std::fs::write(&file, "clean_v2").unwrap();
+                        *project.changes.lock().unwrap() = Some(vec![file.clone()]);
+                        poll_workspace_fs_changes();
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v2");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v2");
+                        assert!(!is_tab_dirty(0));
+                        assert_eq!(project.list_calls.load(Ordering::SeqCst), 0);
+                        assert_eq!(project.resource_calls.load(Ordering::SeqCst), 0);
+                        assert!(
+                            lsp.changes
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|(p, c)| p == &file && c == "clean_v2")
+                        );
+
+                        // A dirty watcher refresh preserves the local buffer, records the
+                        // disk conflict banner, and still avoids list_project_files.
+                        update_active_content("dirty_local".into());
+                        std::fs::write(&file, "external_while_dirty").unwrap();
+                        *project.changes.lock().unwrap() = Some(vec![file.clone()]);
+                        poll_workspace_fs_changes();
+                        assert_eq!(
+                            project.list_calls.load(Ordering::SeqCst),
+                            0,
+                            "dirty conflict refresh must stay incremental"
+                        );
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "dirty_local");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "dirty_local");
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(
+                            pane_disk_conflict(GroupId::PRIMARY),
+                            Some((file.clone(), "external_while_dirty".into()))
+                        );
+                        assert_eq!(
+                            pane_disk_conflict(GroupId::SPLIT),
+                            Some((file.clone(), "external_while_dirty".into()))
+                        );
+
+                        // Tree refresh while dirty keeps the same conflict protection.
+                        refresh_workspace_tree();
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "dirty_local");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "dirty_local");
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(
+                            pane_disk_conflict(GroupId::PRIMARY),
+                            Some((file, "external_while_dirty".into()))
+                        );
+
+                        // A known resource file change re-indexes resources without a
+                        // full project file enumeration.
+                        std::fs::write(&resource, "{\"v\":2}").unwrap();
+                        *project.resources.lock().unwrap() = vec![ResourceEntry {
+                            module_name: "entry".into(),
+                            kind: "string".into(),
+                            name: "app_name".into(),
+                            resource_expr: "$r('app.string.app_name')".into(),
+                            value: "Watcher".into(),
+                            qualifier: "base".into(),
+                            file_path: resource.clone(),
+                            line: 1,
+                        }];
+                        project.list_calls.store(0, Ordering::SeqCst);
+                        project.resource_calls.store(0, Ordering::SeqCst);
+                        *project.changes.lock().unwrap() = Some(vec![resource]);
+                        poll_workspace_fs_changes();
+                        assert_eq!(
+                            project.list_calls.load(Ordering::SeqCst),
+                            0,
+                            "resource change must not enumerate project files"
+                        );
+                        assert_eq!(project.resource_calls.load(Ordering::SeqCst), 1);
+                        assert_eq!(indexed_resources().len(), 1);
+                        assert_eq!(indexed_resources()[0].name, "app_name");
+                        assert_eq!(lsp.resource_index.lock().unwrap().len(), 1);
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("watcher-sync-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Watcher Sync Check")?;
+        app.press("Run Watcher Sync Check")?;
+        app.wait_for("watcher-sync-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn watcher_full_rescans_commit_async_and_preserve_delete_rename_and_overflow()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId, ProjectTreeItem};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        fn scan_tree(root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            fn walk(root: &Path, rel: &str, out: &mut Vec<ProjectTreeItem>) -> CoreResult<()> {
+                let dir = if rel.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(rel)
+                };
+                let mut entries = std::fs::read_dir(&dir)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?
+                    .filter_map(|entry| entry.ok())
+                    .collect::<Vec<_>>();
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name == ".git" || name == ".DS_Store" {
+                        continue;
+                    }
+                    let is_dir = entry
+                        .file_type()
+                        .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?
+                        .is_dir();
+                    let relative_path = if rel.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{rel}/{name}")
+                    };
+                    out.push(ProjectTreeItem {
+                        relative_path: relative_path.clone(),
+                        name,
+                        parent_relative_path: (!rel.is_empty()).then(|| rel.to_owned()),
+                        depth: relative_path.matches('/').count(),
+                        is_dir,
+                        language: None,
+                        directory_role: None,
+                        module_kind: None,
+                        modified_ms: None,
+                    });
+                    if is_dir {
+                        walk(root, &relative_path, out)?;
+                    }
+                }
+                Ok(())
+            }
+            let mut items = Vec::new();
+            walk(root, "", &mut items)?;
+            Ok(items)
+        }
+
+        struct TreeProject {
+            changes: Mutex<Option<Vec<PathBuf>>>,
+            list_calls: AtomicUsize,
+            list_on_ui: AtomicUsize,
+            ui_thread: Mutex<Option<std::thread::ThreadId>>,
+        }
+        impl open_deveco_core::ProjectService for TreeProject {
+            fn name(&self) -> &'static str {
+                "watcher-full-test-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "watcher-full".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                if self
+                    .ui_thread
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|ui| *ui == std::thread::current().id())
+                {
+                    self.list_on_ui.fetch_add(1, Ordering::SeqCst);
+                }
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                scan_tree(root)
             }
             fn read_project_file(&self, path: &Path) -> CoreResult<String> {
                 std::fs::read_to_string(path)
@@ -4126,14 +4771,20 @@ mod tests {
         }
 
         #[derive(Default)]
-        struct WatcherLsp {
+        struct TreeLsp {
+            closed: Mutex<Vec<PathBuf>>,
             changes: Mutex<Vec<(PathBuf, String)>>,
+            watched: Mutex<Vec<open_deveco_core::WatchedFileChange>>,
         }
-        impl open_deveco_core::LspService for WatcherLsp {
+        impl open_deveco_core::LspService for TreeLsp {
             fn name(&self) -> &'static str {
-                "watcher-sync-test-lsp"
+                "watcher-full-test-lsp"
             }
             fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn close_document(&self, path: &Path) -> CoreResult<()> {
+                self.closed.lock().unwrap().push(path.to_path_buf());
                 Ok(())
             }
             fn change_document(&self, path: &Path, _: LanguageId, content: &str) -> CoreResult<()> {
@@ -4141,6 +4792,13 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((path.to_path_buf(), content.to_owned()));
+                Ok(())
+            }
+            fn did_change_watched_files(
+                &self,
+                changes: &[open_deveco_core::WatchedFileChange],
+            ) -> CoreResult<()> {
+                self.watched.lock().unwrap().extend_from_slice(changes);
                 Ok(())
             }
             fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
@@ -4161,42 +4819,51 @@ mod tests {
         use nsh_core::prelude::*;
 
         #[derive(Clone)]
-        struct TestCtx {
+        struct TreeCtx {
             root: PathBuf,
-            file: PathBuf,
-            project: Arc<WatcherProject>,
-            lsp: Arc<WatcherLsp>,
+            file_a: PathBuf,
+            file_b: PathBuf,
+            project: Arc<TreeProject>,
         }
-        static CTX: Mutex<Option<TestCtx>> = Mutex::new(None);
-        struct ClearCtx;
-        impl Drop for ClearCtx {
+        static TREE_CTX: Mutex<Option<TreeCtx>> = Mutex::new(None);
+        struct ClearTreeCtx;
+        impl Drop for ClearTreeCtx {
             fn drop(&mut self) {
-                *CTX.lock().unwrap() = None;
+                *TREE_CTX.lock().unwrap() = None;
             }
         }
-        let _clear = ClearCtx;
+        let _clear = ClearTreeCtx;
 
         let dir = tempfile::tempdir().unwrap();
         let root = open_deveco_core::path::normalize_workspace_path(dir.path());
-        let file = root.join("A.ets");
-        std::fs::write(&file, "clean_v1").unwrap();
+        let file_a = root.join("A.ets");
+        let file_b = root.join("B.ets");
+        let file_c = root.join("C.ets");
+        let file_d = root.join("D.ets");
+        std::fs::write(&file_a, "a").unwrap();
+        std::fs::write(&file_b, "b").unwrap();
 
         let original = app_services();
         let _restore = Restore(original.clone());
-        let project = Arc::new(WatcherProject {
+        let project = Arc::new(TreeProject {
             changes: Mutex::new(None),
+            list_calls: AtomicUsize::new(0),
+            list_on_ui: AtomicUsize::new(0),
+            ui_thread: Mutex::new(None),
         });
-        let lsp = Arc::new(WatcherLsp::default());
+        let lsp = Arc::new(TreeLsp::default());
         set_app_services(AppServices {
             project: project.clone(),
             lsp: lsp.clone(),
             ..original
         });
-        *CTX.lock().unwrap() = Some(TestCtx {
+        let project_check = project.clone();
+        let lsp_check = lsp.clone();
+        *TREE_CTX.lock().unwrap() = Some(TreeCtx {
             root,
-            file,
+            file_a: file_a.clone(),
+            file_b: file_b.clone(),
             project,
-            lsp,
         });
 
         #[component]
@@ -4205,66 +4872,133 @@ mod tests {
             crate::theme::apply_ide_theme();
             crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
             crate::plugins::initialize();
-            let done = signal(false);
-            let ctx = CTX.lock().unwrap().clone().unwrap();
-            open_here(vec![ctx.root]);
-
+            let ctx = TREE_CTX.lock().unwrap().clone().unwrap();
+            open_here(vec![ctx.root.clone()]);
+            let file_a = ctx.file_a.clone();
+            let project_delete = ctx.project.clone();
+            let file_b = ctx.file_b.clone();
+            let project_rename = ctx.project.clone();
+            let file_c = ctx.root.join("C.ets");
+            let file_d = ctx.root.join("D.ets");
+            let project_overflow = ctx.project.clone();
             view()
                 .size_full()
                 .flex_col()
+                .child(text(move || {
+                    format!(
+                        "files:{}",
+                        state().with(|s| {
+                            let mut names: Vec<String> =
+                                s.files.iter().map(|f| f.path.to_string()).collect();
+                            names.sort();
+                            names.join(",")
+                        })
+                    )
+                }))
+                .child(crate::controls::secondary_button("Delete A", move || {
+                    std::fs::remove_file(&file_a).unwrap();
+                    *project_delete.changes.lock().unwrap() = Some(vec![file_a.clone()]);
+                    *project_delete.ui_thread.lock().unwrap() = Some(std::thread::current().id());
+                    poll_workspace_fs_changes();
+                }))
+                .child(crate::controls::secondary_button("Rename B", move || {
+                    std::fs::rename(&file_b, &file_c).unwrap();
+                    *project_rename.changes.lock().unwrap() =
+                        Some(vec![file_b.clone(), file_c.clone()]);
+                    *project_rename.ui_thread.lock().unwrap() = Some(std::thread::current().id());
+                    poll_workspace_fs_changes();
+                }))
                 .child(crate::controls::secondary_button(
-                    "Run Watcher Sync Check",
+                    "Watcher Overflow",
                     move || {
-                        let file = ctx.file.clone();
-                        let project = ctx.project.clone();
-                        let lsp = ctx.lsp.clone();
-
-                        split_tab(0, SplitDirection::Right);
-                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v1");
-                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v1");
-
-                        // External write + watcher refresh updates both split panes and LSP.
-                        std::fs::write(&file, "clean_v2").unwrap();
-                        *project.changes.lock().unwrap() = Some(vec![file.clone()]);
+                        std::fs::write(&file_d, "d").unwrap();
+                        *project_overflow.changes.lock().unwrap() = Some(Vec::new());
+                        *project_overflow.ui_thread.lock().unwrap() =
+                            Some(std::thread::current().id());
                         poll_workspace_fs_changes();
-                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v2");
-                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v2");
-                        assert!(!is_tab_dirty(0));
-                        assert!(
-                            lsp.changes
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .any(|(p, c)| p == &file && c == "clean_v2")
-                        );
-
-                        // Tree refresh while dirty preserves local buffer and records disk conflict banner state.
-                        update_active_content("dirty_local".into());
-                        std::fs::write(&file, "external_while_dirty").unwrap();
-                        refresh_workspace_tree();
-                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "dirty_local");
-                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "dirty_local");
-                        assert!(is_tab_dirty(0));
-                        assert_eq!(
-                            pane_disk_conflict(GroupId::PRIMARY),
-                            Some((file.clone(), "external_while_dirty".into()))
-                        );
-                        assert_eq!(
-                            pane_disk_conflict(GroupId::SPLIT),
-                            Some((file, "external_while_dirty".into()))
-                        );
-                        done.set(true);
                     },
                 ))
-                .child(when(move || done.get(), || text("watcher-sync-ok")))
         }
 
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
         config.viewport = nsh_engine::Size::new(px(900.), px(600.));
         let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("Run Watcher Sync Check")?;
-        app.press("Run Watcher Sync Check")?;
-        app.wait_for("watcher-sync-ok")?;
+        app.wait_for("text:files:A.ets,B.ets")?;
+
+        project_check.list_calls.store(0, Ordering::SeqCst);
+        project_check.list_on_ui.store(0, Ordering::SeqCst);
+        lsp_check.watched.lock().unwrap().clear();
+        app.press("Delete A")?;
+        app.wait_for("text:files:B.ets")?;
+        assert!(project_check.list_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            project_check.list_on_ui.load(Ordering::SeqCst),
+            0,
+            "deleted file rescan must run off the UI thread"
+        );
+        assert!(
+            lsp_check
+                .closed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p == &file_a)
+        );
+        assert!(
+            lsp_check
+                .watched
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.path == file_a && c.kind == open_deveco_core::WatchedFileKind::Deleted)
+        );
+
+        project_check.list_calls.store(0, Ordering::SeqCst);
+        project_check.list_on_ui.store(0, Ordering::SeqCst);
+        lsp_check.watched.lock().unwrap().clear();
+        app.press("Rename B")?;
+        app.wait_for("text:files:C.ets")?;
+        assert!(project_check.list_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            project_check.list_on_ui.load(Ordering::SeqCst),
+            0,
+            "renamed file rescan must run off the UI thread"
+        );
+        {
+            let watched = lsp_check.watched.lock().unwrap();
+            assert!(
+                watched
+                    .iter()
+                    .any(|c| c.path == file_b
+                        && c.kind == open_deveco_core::WatchedFileKind::Deleted)
+            );
+            assert!(
+                watched
+                    .iter()
+                    .any(|c| c.path == file_c
+                        && c.kind == open_deveco_core::WatchedFileKind::Created)
+            );
+        }
+
+        project_check.list_calls.store(0, Ordering::SeqCst);
+        project_check.list_on_ui.store(0, Ordering::SeqCst);
+        lsp_check.watched.lock().unwrap().clear();
+        app.press("Watcher Overflow")?;
+        app.wait_for("text:files:C.ets,D.ets")?;
+        assert!(project_check.list_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            project_check.list_on_ui.load(Ordering::SeqCst),
+            0,
+            "watcher overflow rescan must run off the UI thread"
+        );
+        assert!(
+            lsp_check
+                .watched
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.path == file_d && c.kind == open_deveco_core::WatchedFileKind::Created)
+        );
         Ok(())
     }
 
