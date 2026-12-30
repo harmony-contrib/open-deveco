@@ -1906,4 +1906,93 @@ mod tests {
         );
         Ok(())
     }
+    #[component]
+    fn AttachProcessConfigHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            let project = open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: std::env::temp_dir().join("open-deveco-test-attach-cfg"),
+                bundle_name: Some("com.example.app".into()),
+                modules: vec![open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: std::env::temp_dir()
+                        .join("open-deveco-test-attach-cfg")
+                        .join("entry"),
+                    targets: vec![open_deveco_core::ModuleTargetInfo {
+                        name: "default".into(),
+                        apply_to_products: vec!["default".into()],
+                    }],
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: vec!["phone".into()],
+                }],
+                products: vec![open_deveco_core::ProductInfo {
+                    name: "default".into(),
+                    bundle_name: Some("com.example.app".into()),
+                    ..Default::default()
+                }],
+                build_modes: vec!["debug".into(), "release".into()],
+            };
+            let attach = open_deveco_core::RunConfiguration {
+                name: "Attach Workers".into(),
+                kind: open_deveco_core::RunConfigurationKind::Attach,
+                ..Default::default()
+            };
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![attach],
+                    active: 0,
+                },
+            );
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("OpenConfig", profiles::open))
+            .child(when(profiles::is_open, content))
+    }
+
+    #[test]
+    fn attach_process_persists_across_save_and_reopen() -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<AttachProcessConfigHarness>());
+        config.viewport = Size::new(px(960.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("OpenConfig")?;
+        app.press("OpenConfig")?;
+        app.wait_for("id:run-config-attach-process")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-attach-process")?,
+            Some("")
+        );
+        app.type_text("id:run-config-attach-process", "com.example.worker")?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:run-config-attach-process", gone)?;
+        assert_eq!(
+            saved.lock().unwrap().last().unwrap().items[0].attach_process,
+            "com.example.worker"
+        );
+
+        app.press("OpenConfig")?;
+        app.wait_for("id:run-config-attach-process")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-attach-process")?,
+            Some("com.example.worker")
+        );
+        app.clear("id:run-config-attach-process")?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:run-config-attach-process", gone)?;
+        assert_eq!(
+            saved.lock().unwrap().last().unwrap().items[0].attach_process,
+            ""
+        );
+        Ok(())
+    }
 }

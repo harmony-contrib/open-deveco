@@ -2,8 +2,8 @@
 use super::{tool_window, window_title_bar};
 use crate::{
     controls::{
-        button, config_menu, icon_button, menu_action, option_checkbox, primary_button,
-        secondary_button, text_field,
+        button, config_menu, config_menu_with_test_id, icon_button, menu_action, option_checkbox,
+        primary_button, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -49,9 +49,36 @@ impl Draft {
             .find(|p| Some(p.pid) == self.selected && self.visible(p))
     }
     fn select_first(&mut self) {
-        if self.selected().is_none() {
-            self.selected = self.rows.iter().find(|p| self.visible(p)).map(|p| p.pid)
+        if self.selected().is_some() {
+            return;
         }
+        let filter = self.filter.trim();
+        let mut pid = None;
+        if !filter.is_empty() {
+            pid = self
+                .rows
+                .iter()
+                .find(|p| {
+                    self.visible(p)
+                        && (p.bundle_name.eq_ignore_ascii_case(filter)
+                            || p.pid.to_string() == filter)
+                })
+                .map(|p| p.pid);
+            if pid.is_none() {
+                pid = self
+                    .rows
+                    .iter()
+                    .find(|p| {
+                        self.visible(p)
+                            && p.bundle_name
+                                .split(':')
+                                .next()
+                                .is_some_and(|bundle| bundle.eq_ignore_ascii_case(filter))
+                    })
+                    .map(|p| p.pid);
+            }
+        }
+        self.selected = pid.or_else(|| self.rows.iter().find(|p| self.visible(p)).map(|p| p.pid));
     }
 }
 fn draft() -> Signal<Draft> {
@@ -69,6 +96,17 @@ fn close() {
     })
 }
 pub(crate) fn open() {
+    open_with(None);
+}
+
+/// Open from an Attach run configuration, pre-filtering to its configured
+/// process name. An empty name keeps the default Attach menu behavior.
+pub(crate) fn open_for_config(process: &str) {
+    let process = process.trim();
+    open_with((!process.is_empty()).then_some(process));
+}
+
+fn open_with(process: Option<&str>) {
     if store::debug_active() {
         store::set_debug_notice(nsh_core::t!("attach.session_active"));
         return;
@@ -83,13 +121,26 @@ pub(crate) fn open() {
         return;
     }
     let (bundle, mode) = store::attach_defaults();
+    let (bundle, all, filter) = match process {
+        Some(process) => {
+            let bundle = process.split(':').next().unwrap_or(process).to_owned();
+            // The configured process may belong to another bundle than the
+            // active app, so keep it visible and let the filter narrow the list.
+            (bundle, true, process.to_owned())
+        }
+        None => {
+            let all = bundle.is_empty();
+            (bundle, all, String::new())
+        }
+    };
     draft().update(|d| {
         *d = Draft {
             open: true,
             generation: d.generation,
             device: store::selected_device_id().unwrap_or_default(),
-            all: bundle.is_empty(),
+            all,
             bundle,
+            filter,
             mode: if mode == Mode::Auto {
                 Mode::ArkTs
             } else {
@@ -204,10 +255,11 @@ fn selectors() -> View {
         .flex_wrap()
         .flex_shrink_0()
         .justify_between()
-        .child(config_menu(
+        .child(config_menu_with_test_id(
             Lucide::Smartphone,
             device_label,
             || px(232.),
+            Some("attach.device"),
             vec![
                 dynamic(move || {
                     devices
@@ -414,6 +466,7 @@ fn content() -> View {
                                 .auto_focus(true)
                                 .test_id("attach.filter")
                                 .placeholder(tr_string("attach.filter"))
+                                .value(|| draft().with(|d| d.filter.clone()))
                                 .on_change(|value: &str| {
                                     draft().update(|d| {
                                         d.filter = value.to_owned();
@@ -479,10 +532,12 @@ mod tests {
     use crate::services::set_app_services;
     use open_deveco_core::{
         AppServices, CoreResult, DapService, DebugSessionConfig, DebugSessionHandle,
-        DebugSessionSnapshot, DebugSessionStatus, DeviceService,
+        DebugSessionSnapshot, DebugSessionStatus, DeviceService, LaunchConfig, ModuleInfo,
+        ModuleKind, ModuleTargetInfo, ProductInfo, ProjectInfo, RunConfiguration,
+        RunConfigurationKind, RunConfigurations,
     };
     use std::{
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
         time::Duration,
     };
@@ -636,6 +691,403 @@ mod tests {
         assert_eq!(cfg.device_id, "target-1");
         assert_eq!(cfg.bundle_name, "org.other");
         assert!(cfg.dual_mode && cfg.ability_name.is_none());
+        Ok(())
+    }
+    #[derive(Default)]
+    struct ConfigMock {
+        devices: Mutex<Vec<DeviceInfo>>,
+        processes: Mutex<Vec<(String, Vec<Process>)>>,
+        starts: Mutex<Vec<DebugSessionConfig>>,
+        installs: Mutex<Vec<String>>,
+        launches: Mutex<Vec<String>>,
+    }
+    impl ConfigMock {
+        fn new(devices: Vec<DeviceInfo>, processes: Vec<(&str, Vec<Process>)>) -> Self {
+            Self {
+                devices: Mutex::new(devices),
+                processes: Mutex::new(
+                    processes
+                        .into_iter()
+                        .map(|(id, rows)| (id.to_owned(), rows))
+                        .collect(),
+                ),
+                ..Default::default()
+            }
+        }
+    }
+    impl DeviceService for ConfigMock {
+        fn name(&self) -> &'static str {
+            "config-attach-device"
+        }
+        fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+            Ok(self.devices.lock().unwrap().clone())
+        }
+        fn list_processes(&self, id: &str) -> CoreResult<Vec<Process>> {
+            Ok(self
+                .processes
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(device, _)| device == id)
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default())
+        }
+        fn install_package(&self, id: &str, _: &Path) -> CoreResult<()> {
+            self.installs.lock().unwrap().push(id.to_owned());
+            Ok(())
+        }
+        fn install_packages(
+            &self,
+            id: &str,
+            packages: &[PathBuf],
+            _: bool,
+            _: &[String],
+        ) -> CoreResult<()> {
+            let mut installs = self.installs.lock().unwrap();
+            for _ in packages {
+                installs.push(id.to_owned());
+            }
+            Ok(())
+        }
+        fn launch_ability(&self, config: &LaunchConfig) -> CoreResult<String> {
+            self.launches
+                .lock()
+                .unwrap()
+                .push(config.bundle_name.clone());
+            Ok("launched".into())
+        }
+    }
+    impl DapService for ConfigMock {
+        fn name(&self) -> &'static str {
+            "config-attach-dap"
+        }
+        fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+            self.starts.lock().unwrap().push(config);
+            Ok(DebugSessionHandle {
+                session_id: "pair".into(),
+            })
+        }
+        fn snapshot(&self, id: &str) -> Option<DebugSessionSnapshot> {
+            Some(DebugSessionSnapshot {
+                session_id: id.into(),
+                status: DebugSessionStatus::Running,
+                ..Default::default()
+            })
+        }
+        fn stop_session(&self, _: &DebugSessionHandle) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    fn install_config_services(mock: &Arc<ConfigMock>) -> Restore {
+        let mut services = app_services();
+        let restore = Restore(services.clone());
+        services.device = mock.clone();
+        services.dap = mock.clone();
+        set_app_services(services);
+        restore
+    }
+    fn config_process(pid: u32, name: &str) -> Process {
+        Process {
+            pid,
+            bundle_name: name.into(),
+            user: "app".into(),
+        }
+    }
+    fn config_device(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            name: name.into(),
+            state: DeviceState::Online,
+            is_emulator: false,
+        }
+    }
+    fn attach_project() -> ProjectInfo {
+        ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: PathBuf::from("demo"),
+            bundle_name: Some("com.example.app".into()),
+            modules: vec![ModuleInfo {
+                name: "entry".into(),
+                kind: ModuleKind::Entry,
+                root: PathBuf::from("demo/entry"),
+                targets: vec![ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: vec!["default".into()],
+                }],
+                abilities: vec!["EntryAbility".into()],
+                device_types: vec!["phone".into()],
+            }],
+            products: vec![ProductInfo {
+                name: "default".into(),
+                bundle_name: Some("com.example.app".into()),
+                ..Default::default()
+            }],
+            build_modes: vec!["debug".into(), "release".into()],
+        }
+    }
+    fn seed_attach_config(process: &str) {
+        crate::store::configurations::seed_profiles_for_test(
+            attach_project(),
+            RunConfigurations {
+                items: vec![RunConfiguration {
+                    name: "Attach Workers".into(),
+                    kind: RunConfigurationKind::Attach,
+                    attach_process: process.into(),
+                    debugger: Mode::ArkTs,
+                    ..Default::default()
+                }],
+                active: 0,
+            },
+        );
+    }
+    #[component]
+    fn ConfigAttachHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        untracked(|| {
+            seed_attach_config("com.example.worker");
+            store::select_device("target-1".into());
+        });
+        view()
+            .child(primary_button("Run Attach Config", store::trigger_run))
+            .child(primary_button("Run Empty Attach Config", || {
+                seed_attach_config("");
+                store::trigger_run();
+            }))
+            .child(primary_button("Run Missing Attach Config", || {
+                seed_attach_config("com.example.missing");
+                store::trigger_run();
+            }))
+            .child(primary_button("Run Multiple Attach Config", || {
+                seed_attach_config("com.example");
+                store::trigger_run();
+            }))
+            .child(primary_button("Open Attach Menu", open))
+            .child(text(|| {
+                store::read_debug(|s| s.session_id.clone()).unwrap_or_default()
+            }))
+            .child(window())
+    }
+    #[test]
+    fn configured_attach_process_prefilters_target_and_keeps_cancel_and_menu_defaults()
+    -> Result<(), String> {
+        let mock = Arc::new(ConfigMock::new(
+            vec![config_device("target-1", "Phone One")],
+            vec![(
+                "target-1",
+                vec![
+                    config_process(100, "com.example.app"),
+                    config_process(200, "com.example.worker"),
+                ],
+            )],
+        ));
+        let _restore = install_config_services(&mock);
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ConfigAttachHarness>(),
+        ))
+        .unwrap();
+        let gone = Duration::from_secs(1);
+        ui.wait_for("Run Attach Config")?;
+
+        ui.press("Run Attach Config")?;
+        ui.wait_for("id:attach.pid-200")?;
+        ui.wait_for_gone("id:attach.pid-100", gone)?;
+        assert_eq!(
+            ui.screen().input_text("id:attach.filter")?,
+            Some("com.example.worker")
+        );
+        assert!(ui.screen().enabled("id:attach.go")?);
+        assert!(mock.starts.lock().unwrap().is_empty());
+        assert!(mock.installs.lock().unwrap().is_empty());
+        assert!(mock.launches.lock().unwrap().is_empty());
+
+        ui.press("id:attach.cancel")?;
+        ui.wait_for_gone("id:attach.table", gone)?;
+        assert!(mock.starts.lock().unwrap().is_empty());
+
+        // The normal Attach menu keeps its default bundle-scoped, unfiltered view.
+        ui.press("Open Attach Menu")?;
+        ui.wait_for("id:attach.pid-100")?;
+        ui.wait_for_gone("id:attach.pid-200", gone)?;
+        assert_eq!(ui.screen().input_text("id:attach.filter")?, Some(""));
+        assert!(ui.screen().enabled("id:attach.go")?);
+        ui.press("id:attach.cancel")?;
+        ui.wait_for_gone("id:attach.table", gone)?;
+
+        // An empty configured process keeps the same defaults as the Attach menu.
+        ui.press("Run Empty Attach Config")?;
+        ui.wait_for("id:attach.pid-100")?;
+        ui.wait_for_gone("id:attach.pid-200", gone)?;
+        assert_eq!(ui.screen().input_text("id:attach.filter")?, Some(""));
+        assert!(mock.starts.lock().unwrap().is_empty());
+        ui.press("id:attach.cancel")?;
+        ui.wait_for_gone("id:attach.table", gone)?;
+        assert!(mock.starts.lock().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn configured_attach_confirms_selected_target_without_installing() -> Result<(), String> {
+        let mock = Arc::new(ConfigMock::new(
+            vec![config_device("target-1", "Phone One")],
+            vec![(
+                "target-1",
+                vec![
+                    config_process(100, "com.example.app"),
+                    config_process(200, "com.example.worker"),
+                ],
+            )],
+        ));
+        let _restore = install_config_services(&mock);
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ConfigAttachHarness>(),
+        ))
+        .unwrap();
+        ui.wait_for("Run Attach Config")?;
+        ui.press("Run Attach Config")?;
+        ui.wait_for("id:attach.pid-200")?;
+        assert!(mock.starts.lock().unwrap().is_empty());
+        ui.press("id:attach.go")?;
+        ui.wait_for("pair")?;
+        let starts = mock.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].pid, Some(200));
+        assert_eq!(starts[0].device_id, "target-1");
+        assert_eq!(starts[0].bundle_name, "com.example.worker");
+        assert!(mock.installs.lock().unwrap().is_empty());
+        assert!(mock.launches.lock().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn missing_configured_process_allows_manual_reselection() -> Result<(), String> {
+        let mock = Arc::new(ConfigMock::new(
+            vec![config_device("target-1", "Phone One")],
+            vec![(
+                "target-1",
+                vec![
+                    config_process(100, "com.example.app"),
+                    config_process(200, "com.example.worker"),
+                ],
+            )],
+        ));
+        let _restore = install_config_services(&mock);
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ConfigAttachHarness>(),
+        ))
+        .unwrap();
+        ui.wait_for("Run Missing Attach Config")?;
+        ui.press("Run Missing Attach Config")?;
+        ui.wait_for("id:attach.status")?;
+        assert_eq!(
+            ui.screen().input_text("id:attach.filter")?,
+            Some("com.example.missing")
+        );
+        assert!(!ui.screen().enabled("id:attach.go")?);
+        ui.clear("id:attach.filter")?;
+        ui.wait_for("id:attach.pid-100")?;
+        ui.wait_for("id:attach.pid-200")?;
+        ui.press("id:attach.pid-200")?;
+        ui.press("id:attach.go")?;
+        ui.wait_for("pair")?;
+        let starts = mock.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].pid, Some(200));
+        assert_eq!(starts[0].bundle_name, "com.example.worker");
+        assert!(mock.installs.lock().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn multiple_configured_matches_allow_reselection_before_attaching() -> Result<(), String> {
+        let mock = Arc::new(ConfigMock::new(
+            vec![config_device("target-1", "Phone One")],
+            vec![(
+                "target-1",
+                vec![
+                    config_process(100, "com.example.app"),
+                    config_process(200, "com.example.worker"),
+                ],
+            )],
+        ));
+        let _restore = install_config_services(&mock);
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ConfigAttachHarness>(),
+        ))
+        .unwrap();
+        ui.wait_for("Run Multiple Attach Config")?;
+        ui.press("Run Multiple Attach Config")?;
+        ui.wait_for("id:attach.pid-100")?;
+        ui.wait_for("id:attach.pid-200")?;
+        assert_eq!(
+            ui.screen().input_text("id:attach.filter")?,
+            Some("com.example")
+        );
+        ui.press("id:attach.pid-200")?;
+        ui.press("id:attach.go")?;
+        ui.wait_for("pair")?;
+        let starts = mock.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].pid, Some(200));
+        assert_eq!(starts[0].bundle_name, "com.example.worker");
+        assert!(mock.installs.lock().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn device_switch_keeps_configured_filter_and_selects_new_device_target() -> Result<(), String> {
+        let mock = Arc::new(ConfigMock::new(
+            vec![
+                config_device("target-1", "Phone One"),
+                config_device("target-2", "Phone Two"),
+            ],
+            vec![
+                (
+                    "target-1",
+                    vec![
+                        config_process(100, "com.example.app"),
+                        config_process(200, "com.example.worker"),
+                    ],
+                ),
+                (
+                    "target-2",
+                    vec![
+                        config_process(300, "com.example.app"),
+                        config_process(400, "com.example.worker"),
+                    ],
+                ),
+            ],
+        ));
+        let _restore = install_config_services(&mock);
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ConfigAttachHarness>(),
+        ))
+        .unwrap();
+        let gone = Duration::from_secs(1);
+        ui.wait_for("Run Attach Config")?;
+        ui.press("Run Attach Config")?;
+        ui.wait_for("id:attach.pid-200")?;
+        ui.press("id:attach.device")?;
+        ui.wait_for("Phone Two [target-2]")?;
+        ui.press("Phone Two [target-2]")?;
+        ui.wait_for("id:attach.pid-400")?;
+        ui.wait_for_gone("id:attach.pid-300", gone)?;
+        ui.wait_for_gone("id:attach.pid-200", gone)?;
+        assert_eq!(
+            ui.screen().input_text("id:attach.filter")?,
+            Some("com.example.worker")
+        );
+        assert!(ui.screen().enabled("id:attach.go")?);
+        assert!(mock.starts.lock().unwrap().is_empty());
+        ui.press("id:attach.go")?;
+        ui.wait_for("pair")?;
+        let starts = mock.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].pid, Some(400));
+        assert_eq!(starts[0].device_id, "target-2");
+        assert_eq!(starts[0].bundle_name, "com.example.worker");
+        assert!(mock.installs.lock().unwrap().is_empty());
+        assert!(mock.launches.lock().unwrap().is_empty());
         Ok(())
     }
 }

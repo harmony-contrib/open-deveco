@@ -743,7 +743,7 @@ pub fn trigger_run() {
             let _ = super::testing::run_all_for(&active);
         }
         open_deveco_core::RunConfigurationKind::Attach => {
-            crate::windows::attach::open();
+            crate::windows::attach::open_for_config(&active.attach_process);
         }
         open_deveco_core::RunConfigurationKind::Compound => {
             let _ = super::compound::start(&active);
