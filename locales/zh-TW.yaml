@@ -424,6 +424,7 @@ run_config:
   clean_first: "建置前清理專案"
   activate: "啟用工具視窗"
   focus: "聚焦工具視窗"
+  show_before_launch: "顯示此頁"
   focus_hint: "關閉「啟用工具視窗」時，勾選「聚焦工具視窗」仍會顯示輸出視窗並移動鍵盤焦點。"
   build_settings: "Arkdown 建置"
   hvigor_build: "Hvigor 建置"
