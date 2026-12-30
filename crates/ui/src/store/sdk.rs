@@ -475,6 +475,57 @@ pub fn refresh_sdk_installed() {
     }
 }
 
+/// Non-blocking variant of [`refresh_sdk_installed`] for project-load flows so
+/// scanning large SDK directories never freezes the UI thread.
+pub(crate) fn refresh_sdk_installed_async() {
+    if crate::companion::supported() || sdk_busy() {
+        return;
+    }
+    if !sdk_root_ready() {
+        manager().update(|m| m.inventory_root = None);
+        check_current_project_sdk();
+        return;
+    }
+    let services = app_services();
+    let root = sdk_root();
+    let scan_root = root.clone();
+    crate::plugins::background_task(
+        move |_| match services.sdk.scan_installed_versions(&scan_root) {
+            Ok(installed) => Ok(Some(installed)),
+            Err(CoreError::NotImplemented(_)) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        },
+        move |result| {
+            if sdk_root() != root {
+                return;
+            }
+            match result {
+                Ok(Some(installed)) => {
+                    let active = state().with_untracked(|s| s.sdk_active_version.clone());
+                    let active = active.filter(|version| {
+                        installed.iter().any(|item| {
+                            !sdk_harmony(item) && item.api_version.eq_ignore_ascii_case(version)
+                        })
+                    });
+                    manager().update(|m| m.inventory_root = Some(root));
+                    state().update(|s| {
+                        update_installed(s, installed, &[]);
+                        if s.toolchain_draft.sdk_path == s.toolchain.sdk_path {
+                            s.sdk_active_version = active;
+                        }
+                    });
+                    check_current_project_sdk();
+                }
+                Ok(None) => state().update(|s| {
+                    update_installed(s, Vec::new(), &[]);
+                    s.sdk_notice = None;
+                }),
+                Err(err) => failed("modals.sdk_scan_failed", CoreError::ProcessFailed(err)),
+            }
+        },
+    );
+}
+
 fn spawn_sdk_job(
     installing: bool,
     task: impl FnOnce(mpsc::Sender<SdkJobEvent>, Arc<AtomicBool>) -> Result<SdkJobDone, String>

@@ -3115,6 +3115,10 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
                     crate::plugins::vcs::status_menu,
                 ))
                 .child(tasks::trigger())
+                .child(when(
+                    store::loading::is_open,
+                    crate::modals::loading::status_indicator,
+                ))
                 .child(when(store::git::annotated, || {
                     text(store::git::annotation)
                         .max_w(px(270.))

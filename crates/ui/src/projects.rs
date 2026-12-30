@@ -555,7 +555,7 @@ fn mount(
     });
     crate::initialize_ui();
     if !folders.is_empty() {
-        store::open_here(folders);
+        store::open_project_async(folders);
         launch::documents(files);
     }
     effect(move || title.set(store::window_title()));
@@ -734,7 +734,7 @@ fn request_here(folders: Vec<PathBuf>) {
         return;
     }
     if store::current_screen() == AppScreen::Welcome || scope().is_none() {
-        store::open_here(folders);
+        store::open_project_async(folders);
         return;
     }
     local::<Pending>().set(Pending {
@@ -779,7 +779,7 @@ fn choose(choice: ProjectOpening) {
         ProjectOpening::New => new_window(folders),
         ProjectOpening::Current => {
             store::session::save();
-            store::open_here(folders);
+            store::open_project_async(folders);
         }
         ProjectOpening::Ask => {}
     })

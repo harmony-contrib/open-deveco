@@ -71,6 +71,7 @@ pub(crate) mod hvigor;
 pub(crate) mod ide_maintenance;
 pub(crate) mod inspection;
 pub(crate) mod layouts;
+pub(crate) mod loading;
 mod lsp;
 pub(crate) mod mcp;
 pub(crate) mod migration;

@@ -69,6 +69,7 @@ pub mod dialogs;
 pub(crate) mod documentation;
 pub mod entry;
 pub(crate) mod folders;
+pub(crate) mod loading;
 pub mod lsp;
 pub(crate) mod module_load;
 pub(crate) mod navigation;
