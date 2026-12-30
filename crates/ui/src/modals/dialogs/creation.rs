@@ -262,21 +262,7 @@ impl Draft {
             }
         }
         d.sdk.sort_unstable_by_key(|v| std::cmp::Reverse(v.api));
-        if let Some(target) = d.sdk.iter().find(|v| v.installed) {
-            if d.sdk
-                .iter()
-                .all(|v| v.version.bytes().all(|b| b.is_ascii_digit()))
-            {
-                d.config.options.runtime_os = "OpenHarmony".into();
-            }
-            d.config.options.compile_sdk = target.version.clone();
-            let first = d
-                .sdk
-                .iter()
-                .find(|v| v.api < target.api && v.api >= 9 && !v.installed)
-                .unwrap_or(target);
-            d.config.options.compatible_sdk = first.version.clone();
-        } else {
+        if !d.select_default_sdks() {
             d.missing.push("SDK");
             d.sdk.push(ProjectSdkVersion {
                 api: 12,
@@ -292,6 +278,32 @@ impl Draft {
         }
         d.align_model_version();
         d
+    }
+
+    /// Pick the default compile and compatible SDKs from sorted SDK versions.
+    ///
+    /// DevEco Studio starts a new project with the compatible SDK equal to the
+    /// selected compile SDK. Installed older SDKs only expand the choices; they
+    /// must not change the default support range.
+    fn select_default_sdks(&mut self) -> bool {
+        let Some(compile) = self
+            .sdk
+            .iter()
+            .find(|v| v.installed)
+            .map(|v| v.version.clone())
+        else {
+            return false;
+        };
+        if self
+            .sdk
+            .iter()
+            .all(|v| v.version.bytes().all(|b| b.is_ascii_digit()))
+        {
+            self.config.options.runtime_os = "OpenHarmony".into();
+        }
+        self.config.options.compile_sdk = compile.clone();
+        self.config.options.compatible_sdk = compile;
+        true
     }
 
     fn refresh_sdk_choices(&mut self, fresh: Self) {
@@ -733,6 +745,99 @@ pub fn new_project_modal() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sdk(api: u32, version: &str, installed: bool) -> ProjectSdkVersion {
+        ProjectSdkVersion {
+            api,
+            version: version.into(),
+            installed,
+        }
+    }
+
+    #[component]
+    fn DefaultSdkChoices() -> impl IntoElement {
+        let mut only_latest = Draft {
+            sdk: vec![
+                sdk(26, "26.0.0", true),
+                sdk(24, "6.1.1(24)", false),
+                sdk(23, "6.1.0(23)", false),
+            ],
+            ..Default::default()
+        };
+        assert!(only_latest.select_default_sdks());
+        assert_eq!(only_latest.config.options.compile_sdk, "26.0.0");
+        assert_eq!(only_latest.config.options.compatible_sdk, "26.0.0");
+        assert_eq!(only_latest.config.options.runtime_os, "HarmonyOS");
+
+        let mut both = Draft {
+            sdk: vec![
+                sdk(26, "26.0.0", true),
+                sdk(24, "6.1.1(24)", true),
+                sdk(23, "6.1.0(23)", true),
+            ],
+            ..Default::default()
+        };
+        assert!(both.select_default_sdks());
+        assert_eq!(both.config.options.compile_sdk, "26.0.0");
+        assert_eq!(both.config.options.compatible_sdk, "26.0.0");
+
+        let mut open_harmony = Draft {
+            sdk: vec![sdk(26, "26", true), sdk(24, "24", true)],
+            ..Default::default()
+        };
+        assert!(open_harmony.select_default_sdks());
+        assert_eq!(open_harmony.config.options.runtime_os, "OpenHarmony");
+        assert_eq!(open_harmony.config.options.compile_sdk, "26");
+        assert_eq!(open_harmony.config.options.compatible_sdk, "26");
+        text("default sdks follow compile")
+    }
+
+    #[test]
+    fn default_sdks_follow_compile_regardless_of_installed_older_versions() -> Result<(), String> {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                DefaultSdkChoices,
+            >()))
+            .unwrap();
+        app.wait_for("default sdks follow compile")
+    }
+
+    #[component]
+    fn ManualSdkChoice() -> impl IntoElement {
+        let versions = vec![
+            sdk(26, "26.0.0", true),
+            sdk(24, "6.1.1(24)", false),
+            sdk(23, "6.1.0(23)", false),
+        ];
+        let mut editing = Draft {
+            sdk: versions.clone(),
+            ..Default::default()
+        };
+        editing.config.options.runtime_os = "HarmonyOS".into();
+        editing.config.options.compile_sdk = "26.0.0".into();
+        editing.config.options.compatible_sdk = "6.1.1(24)".into();
+        let mut fresh = Draft {
+            sdk: versions,
+            ..Default::default()
+        };
+        fresh.config.options.runtime_os = "HarmonyOS".into();
+        fresh.config.options.compile_sdk = "26.0.0".into();
+        fresh.config.options.compatible_sdk = "26.0.0".into();
+        editing.refresh_sdk_choices(fresh);
+        assert_eq!(editing.config.options.compile_sdk, "26.0.0");
+        assert_eq!(editing.config.options.compatible_sdk, "6.1.1(24)");
+        text("manual compatible choice preserved")
+    }
+
+    #[test]
+    fn refreshing_stage_sdks_preserves_a_manual_compatible_choice() -> Result<(), String> {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                ManualSdkChoice,
+            >()))
+            .unwrap();
+        app.wait_for("manual compatible choice preserved")
+    }
 
     #[component]
     fn RefreshSdk() -> impl IntoElement {

@@ -964,6 +964,40 @@ mod tests {
     }
 
     #[test]
+    fn selected_compatible_and_compile_sdk_versions_are_written_and_round_trip() {
+        for (compatible, expected) in [("26.0.0", "26.0.0"), ("6.1.1(24)", "6.1.1(24)")] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = NewProjectConfig {
+                parent_dir: dir.path().into(),
+                project_name: "Matched".into(),
+                bundle_name: "org.example.matched".into(),
+                template: ProjectTemplateKind::EmptyAbility,
+                options: ProjectOptions {
+                    compile_sdk: "26.0.0".into(),
+                    compatible_sdk: compatible.into(),
+                    ..Default::default()
+                },
+            };
+            let project = create_project(&config).unwrap();
+            let profile: serde_json::Value = serde_json::from_slice(
+                &fs::read(project.root.join("build-profile.json5")).unwrap(),
+            )
+            .unwrap();
+            let product = &profile["app"]["products"][0];
+            assert_eq!(product["compileSdkVersion"], "26.0.0");
+            assert_eq!(product["compatibleSdkVersion"], expected);
+            assert_eq!(
+                project.products[0].compile_sdk_version.as_deref(),
+                Some("26.0.0")
+            );
+            assert_eq!(
+                project.products[0].compatible_sdk_version.as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn pure_openharmony_installs_and_project_versions_remain_numeric() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("ets")).unwrap();

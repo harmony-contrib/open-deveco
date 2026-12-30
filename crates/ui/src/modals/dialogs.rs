@@ -597,9 +597,9 @@ mod tests {
         DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic,
         LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
         OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
-        ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-        SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService, TerminalService,
-        ToolchainSettings,
+        ProjectInfo, ProjectSdkVersion, ProjectService, ProjectTreeItem, RecentProjectRecord,
+        ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService,
+        TerminalService, ToolchainSettings,
     };
 
     use super::*;
@@ -631,6 +631,8 @@ mod tests {
         restored_paths: Vec<PathBuf>,
         days: Option<u16>,
         disk_content: String,
+        sdk_path: Option<String>,
+        sdk_versions: Vec<ProjectSdkVersion>,
     }
 
     struct MockServices(Arc<Mutex<MockProjectState>>);
@@ -721,7 +723,13 @@ mod tests {
             Ok(())
         }
         fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-            Ok(ToolchainSettings::default())
+            Ok(ToolchainSettings {
+                sdk_path: self.0.lock().unwrap().sdk_path.clone(),
+                ..Default::default()
+            })
+        }
+        fn project_sdk_versions(&self, _: &Path) -> Vec<ProjectSdkVersion> {
+            self.0.lock().unwrap().sdk_versions.clone()
         }
         fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
             Ok(())
@@ -1518,6 +1526,152 @@ mod tests {
         assert_eq!(state.lock().unwrap().cloned[0].1, temp_dir.join("docs"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    fn sdk_version(api: u32, version: &str, installed: bool) -> ProjectSdkVersion {
+        ProjectSdkVersion {
+            api,
+            version: version.to_owned(),
+            installed,
+        }
+    }
+
+    struct WizardHarness {
+        app: Headless,
+        state: Arc<Mutex<MockProjectState>>,
+        _services: RestoreServices,
+        dir: PathBuf,
+    }
+
+    impl WizardHarness {
+        fn start(sdk_versions: Vec<ProjectSdkVersion>) -> Result<Self, String> {
+            let uniq = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("open_deveco_wizard_sdk_{uniq}"));
+            fs::create_dir_all(&dir).unwrap();
+            let state = Arc::new(Mutex::new(MockProjectState {
+                sdk_path: Some("/mock/sdk".into()),
+                sdk_versions,
+                ..Default::default()
+            }));
+            let services = install_mock_services(state.clone());
+            let mut app = Headless::start(EngineConfig {
+                viewport: Size::new(Points(880.0), Points(620.0)),
+                ..EngineConfig::new(Root::of::<ModalsHarness>())
+            })
+            .map_err(|error| error.to_string())?;
+            app.wait_for("__open_new_project")?;
+            app.press("__open_new_project")?;
+            app.wait_for("id:wizard-next")?;
+            app.press("id:wizard-next")?;
+            app.wait_for("id:wizard-compatible")?;
+            Ok(Self {
+                app,
+                state,
+                _services: services,
+                dir,
+            })
+        }
+
+        fn choose_directory(&mut self) -> Result<(), String> {
+            self.app.on_pick_paths(vec![self.dir.clone()])?;
+            self.app.press("浏览…")
+        }
+    }
+
+    impl Drop for WizardHarness {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn wizard_defaults_compatible_sdk_to_compile_when_only_latest_is_installed()
+    -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut wizard = WizardHarness::start(vec![
+            sdk_version(26, "26.0.0", true),
+            sdk_version(24, "6.1.1(24)", false),
+            sdk_version(23, "6.1.0(23)", false),
+        ])?;
+        assert!(wizard.app.screen().shows("26.0.0"));
+        wizard.choose_directory()?;
+        wizard.app.press("完成")?;
+        let state = wizard.state.clone();
+        wizard
+            .app
+            .wait_until("project created", Duration::from_secs(2), |_| {
+                !state.lock().unwrap().created.is_empty()
+            })?;
+        let state = state.lock().unwrap();
+        assert_eq!(state.created.len(), 1);
+        assert_eq!(state.created[0].options.compile_sdk, "26.0.0");
+        assert_eq!(state.created[0].options.compatible_sdk, "26.0.0");
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_keeps_compatible_sdk_default_with_older_sdks_installed() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut wizard = WizardHarness::start(vec![
+            sdk_version(26, "26.0.0", true),
+            sdk_version(24, "6.1.1(24)", true),
+            sdk_version(23, "6.1.0(23)", true),
+        ])?;
+        assert!(wizard.app.screen().shows("26.0.0"));
+        wizard.choose_directory()?;
+        wizard.app.press("完成")?;
+        let state = wizard.state.clone();
+        wizard
+            .app
+            .wait_until("project created", Duration::from_secs(2), |_| {
+                !state.lock().unwrap().created.is_empty()
+            })?;
+        let state = state.lock().unwrap();
+        assert_eq!(state.created.len(), 1);
+        assert_eq!(state.created[0].options.compile_sdk, "26.0.0");
+        assert_eq!(state.created[0].options.compatible_sdk, "26.0.0");
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_keeps_manual_compatible_sdk_after_returning_to_previous_step() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut wizard = WizardHarness::start(vec![
+            sdk_version(26, "26.0.0", true),
+            sdk_version(24, "6.1.1(24)", false),
+            sdk_version(23, "6.1.0(23)", false),
+        ])?;
+        wizard.app.press("id:wizard-compatible")?;
+        wizard.app.wait_for("6.1.1(24)")?;
+        wizard.app.press_key("end")?;
+        wizard.app.press_key("up")?;
+        wizard.app.press_key("enter")?;
+        wizard.app.wait_until(
+            "compatible SDK is 6.1.1(24)",
+            Duration::from_secs(2),
+            |screen| screen.shows("6.1.1(24)"),
+        )?;
+        wizard.app.press("上一步")?;
+        wizard.app.wait_for("选择项目模板")?;
+        wizard.app.press("下一步")?;
+        wizard.app.wait_for("id:wizard-compatible")?;
+        assert!(wizard.app.screen().shows("6.1.1(24)"));
+        wizard.choose_directory()?;
+        wizard.app.press("完成")?;
+        let state = wizard.state.clone();
+        wizard
+            .app
+            .wait_until("project created", Duration::from_secs(2), |_| {
+                !state.lock().unwrap().created.is_empty()
+            })?;
+        let state = state.lock().unwrap();
+        assert_eq!(state.created.len(), 1);
+        assert_eq!(state.created[0].options.compile_sdk, "26.0.0");
+        assert_eq!(state.created[0].options.compatible_sdk, "6.1.1(24)");
         Ok(())
     }
 
