@@ -28,11 +28,7 @@ pub(crate) fn api(v: &Value) -> Option<u32> {
     if let Some(v) = v.as_u64() {
         return v.try_into().ok();
     }
-    let s = v.as_str()?.trim();
-    s.rsplit_once('(')
-        .map_or(s, |(_, tail)| tail.trim_end_matches(')'))
-        .parse()
-        .ok()
+    open_deveco_core::ProjectSdkVersion::parse_api(v.as_str()?)
 }
 
 pub(crate) fn product(build: &Value) -> Option<&Value> {
@@ -208,4 +204,57 @@ pub(super) fn permissions(root: Option<&Path>, file: &Path) -> Option<Arc<HashMa
             },
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::ProjectSdkVersion;
+    use serde_json::json;
+
+    #[test]
+    fn api_matches_unified_project_sdk_version_semantics() {
+        for (text, expected) in [
+            ("6.1.0(23)", Some(23)),
+            ("6.1.1(24)", Some(24)),
+            ("26.0.0", Some(26)),
+            ("27.0.0", Some(27)),
+            ("26.0.0(26)", Some(26)),
+            ("24", Some(24)),
+            ("5.0.0", None),
+            ("1000.0.0", None),
+            ("foo(24)", None),
+            ("26.0", Some(26)),
+            ("", None),
+        ] {
+            assert_eq!(api(&json!(text)), expected, "{text}");
+            assert_eq!(ProjectSdkVersion::parse_api(text), expected, "{text}");
+        }
+        for (value, expected) in [
+            (json!(24), Some(24)),
+            (json!(26), Some(26)),
+            (json!(u32::MAX), Some(u32::MAX)),
+            (json!(u64::from(u32::MAX) + 1), None),
+            (json!(-1), None),
+            (json!(null), None),
+        ] {
+            assert_eq!(api(&value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn unified_compile_version_selects_matching_versioned_sdk_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let file = root.join("build-profile.json5");
+        std::fs::write(
+            &file,
+            "{app:{products:[{name:'default',compileSdkVersion:'26.0.0'}]}}",
+        )
+        .unwrap();
+        let sdk = root.join("sdk");
+        let expected = sdk.join("default/openharmony/26");
+        assert_eq!(roots(&sdk, &file, false).first(), Some(&expected));
+        assert_eq!(roots(&sdk, &file, false).last(), Some(&sdk));
+    }
 }

@@ -396,19 +396,27 @@ pub(super) fn inspect(
             }
         }
         SchemaKind::BuildProfileRoot => {
-            for (i, p) in value["app"]["products"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if let Some(compile) = sdk::api(&p["compileSdkVersion"])
-                    .or_else(|| sdk::api(&value["app"]["compileSdkVersion"]))
-                    && let Some(min) = sdk::api(&p["compatibleSdkVersion"])
-                    && min > compile
-                {
+            let app = &value["app"];
+            let mut warned = Vec::new();
+            for (i, p) in app["products"].as_array().into_iter().flatten().enumerate() {
+                let Some(compile) = sdk::api(&p["compileSdkVersion"])
+                    .or_else(|| sdk::api(&app["compileSdkVersion"]))
+                else {
+                    continue;
+                };
+                let compatible = sdk::api(&p["compatibleSdkVersion"])
+                    .map(|api| (api, format!("/app/products/{i}/compatibleSdkVersion")))
+                    .or_else(|| {
+                        sdk::api(&app["compatibleSdkVersion"])
+                            .map(|api| (api, "/app/compatibleSdkVersion".to_owned()))
+                    });
+                let Some((min, pointer)) = compatible else {
+                    continue;
+                };
+                if min > compile && !warned.contains(&pointer) {
+                    warned.push(pointer.clone());
                     check.warn(
-                        &format!("/app/products/{i}/compatibleSdkVersion"),
+                        &pointer,
                         "ohos-sdk-version",
                         format!("Compatible API {min} exceeds compile API {compile}."),
                     );
