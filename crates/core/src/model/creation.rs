@@ -152,6 +152,60 @@ impl ProjectSdkVersion {
     }
 }
 
+/// Device share of one API level in a trusted distribution snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiVersionShare {
+    pub api: u32,
+    /// Percentage of devices running this API level, from `0.0` to `100.0`.
+    pub share_percent: f64,
+}
+
+/// Optional device distribution snapshot supplied by a trusted source.
+///
+/// Open-DevEco never invents shares: hosts may return a cached snapshot with
+/// explicit provenance, otherwise the wizard shows the minimum requirement only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiVersionDistribution {
+    pub runtime_os: String,
+    pub source: String,
+    pub updated_at: String,
+    pub shares: Vec<ApiVersionShare>,
+}
+
+impl ApiVersionDistribution {
+    /// A snapshot is usable only when provenance, update time and shares are
+    /// complete and internally consistent for the requested runtime.
+    pub fn is_trusted_for(&self, runtime_os: &str) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        self.runtime_os.eq_ignore_ascii_case(runtime_os)
+            && !self.source.trim().is_empty()
+            && !self.updated_at.trim().is_empty()
+            && !self.shares.is_empty()
+            && self.shares.iter().all(|share| {
+                share.api >= 4
+                    && share.share_percent.is_finite()
+                    && (0.0..=100.0).contains(&share.share_percent)
+                    && seen.insert(share.api)
+            })
+            && self
+                .shares
+                .iter()
+                .map(|share| share.share_percent)
+                .sum::<f64>()
+                <= 100.5
+    }
+
+    /// Percentage of devices running the selected minimum API level or newer.
+    pub fn coverage_percent(&self, min_api: u32) -> f64 {
+        self.shares
+            .iter()
+            .filter(|share| share.api >= min_api)
+            .map(|share| share.share_percent)
+            .sum::<f64>()
+            .clamp(0.0, 100.0)
+    }
+}
+
 /// ArkTS keywords and framework base identifiers reserved by Stage scaffolding.
 pub const RESERVED_SCAFFOLD_IDENTIFIERS: &[&str] = &[
     "default",
@@ -372,6 +426,62 @@ mod tests {
                 "expected reserved rejection for {reserved}"
             );
         }
+    }
+
+    #[test]
+    fn api_distribution_requires_trusted_provenance_and_consistent_shares() {
+        let mut snapshot = ApiVersionDistribution {
+            runtime_os: "HarmonyOS".into(),
+            source: "Huawei Device Analytics".into(),
+            updated_at: "2026-01-15".into(),
+            shares: vec![
+                ApiVersionShare {
+                    api: 10,
+                    share_percent: 45.0,
+                },
+                ApiVersionShare {
+                    api: 12,
+                    share_percent: 40.0,
+                },
+                ApiVersionShare {
+                    api: 9,
+                    share_percent: 10.0,
+                },
+            ],
+        };
+        assert!(snapshot.is_trusted_for("HarmonyOS"));
+        assert!(!snapshot.is_trusted_for("OpenHarmony"));
+        assert_eq!(snapshot.coverage_percent(10), 85.0);
+        assert_eq!(snapshot.coverage_percent(12), 40.0);
+        assert_eq!(snapshot.coverage_percent(9), 95.0);
+
+        let mut untrusted = snapshot.clone();
+        untrusted.source = "  ".into();
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        let mut untrusted = snapshot.clone();
+        untrusted.updated_at.clear();
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        let mut untrusted = snapshot.clone();
+        untrusted.shares.clear();
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        let mut untrusted = snapshot.clone();
+        untrusted.shares.push(ApiVersionShare {
+            api: 10,
+            share_percent: 5.0,
+        });
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        let mut untrusted = snapshot.clone();
+        untrusted.shares[0].share_percent = f64::NAN;
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        let mut untrusted = snapshot.clone();
+        untrusted.shares.push(ApiVersionShare {
+            api: 11,
+            share_percent: 20.0,
+        });
+        assert!(!untrusted.is_trusted_for("HarmonyOS"));
+        snapshot.runtime_os = "openharmony".into();
+        assert!(snapshot.is_trusted_for("OpenHarmony"));
+        assert!(!snapshot.is_trusted_for("HarmonyOS"));
     }
 
     #[test]

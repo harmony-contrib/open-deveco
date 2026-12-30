@@ -581,7 +581,7 @@ pub use history::local_history_modal;
 #[cfg(test)]
 mod tests {
     use open_deveco_core::{
-        LanguageId, LocalHistoryEntry,
+        ApiVersionDistribution, ApiVersionShare, LanguageId, LocalHistoryEntry,
         history::{Kind, Preview as HistoryPreview, Review, ReviewMode, Revision, Timeline},
     };
     use std::fs;
@@ -617,6 +617,9 @@ mod tests {
     #[derive(Default)]
     struct MockProjectState {
         created: Vec<NewProjectConfig>,
+        sdk_path: Option<String>,
+        sdk_versions: Vec<ProjectSdkVersion>,
+        api_distributions: Vec<ApiVersionDistribution>,
         cross_ready: bool,
         cross_started: Option<NewProjectConfig>,
         cross_events: Option<std::sync::mpsc::Sender<&'static str>>,
@@ -631,8 +634,6 @@ mod tests {
         restored_paths: Vec<PathBuf>,
         days: Option<u16>,
         disk_content: String,
-        sdk_path: Option<String>,
-        sdk_versions: Vec<ProjectSdkVersion>,
     }
 
     struct MockServices(Arc<Mutex<MockProjectState>>);
@@ -730,6 +731,15 @@ mod tests {
         }
         fn project_sdk_versions(&self, _: &Path) -> Vec<ProjectSdkVersion> {
             self.0.lock().unwrap().sdk_versions.clone()
+        }
+        fn api_version_distribution(&self, runtime_os: &str) -> Option<ApiVersionDistribution> {
+            self.0
+                .lock()
+                .unwrap()
+                .api_distributions
+                .iter()
+                .find(|distribution| distribution.runtime_os.eq_ignore_ascii_case(runtime_os))
+                .cloned()
         }
         fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
             Ok(())
@@ -1313,6 +1323,143 @@ mod tests {
                 .is_some()
         );
         fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_sdk_scope_tracks_selection_and_offline_distribution_help() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            sdk_path: Some("/mock/sdk".into()),
+            sdk_versions: vec![
+                ProjectSdkVersion {
+                    api: 12,
+                    version: "12".into(),
+                    installed: true,
+                },
+                ProjectSdkVersion {
+                    api: 10,
+                    version: "10".into(),
+                    installed: false,
+                },
+            ],
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state.clone());
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("open_deveco_wizard_scope_{uniq}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.new_project")?;
+        app.press("id:welcome.new_project")?;
+        app.wait_for("id:wizard-next")?;
+        app.press("id:wizard-next")?;
+        app.on_pick_paths(vec![dir.clone()])?;
+        app.press("浏览…")?;
+        app.wait_for("id:wizard-compatible")?;
+        app.wait_for("支持 API 12 及以上版本的 OpenHarmony 设备。")?;
+
+        app.press("id:wizard-compatible")?;
+        app.wait_for("API 10")?;
+        app.press("API 10")?;
+        app.wait_for("支持 API 10 及以上版本的 OpenHarmony 设备。")?;
+
+        app.press("id:wizard-api-distribution")?;
+        app.wait_for("id:wizard-api-distribution-dialog")?;
+        app.wait_for("OpenHarmony 设备各 API 版本使用量占比")?;
+        app.wait_for("最低系统要求：OpenHarmony API 10 及以上版本。")?;
+        app.wait_for(
+            "暂无适用于 OpenHarmony 的可信设备分布数据。不会估算设备覆盖率，离线状态下也可正常创建项目。",
+        )?;
+        assert!(
+            !app.screen().texts().iter().any(|text| text.contains('%')),
+            "fallback must not estimate device percentages: {:?}",
+            app.screen().texts()
+        );
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:wizard-api-distribution-dialog", Duration::from_secs(1))?;
+        app.wait_for("id:wizard-compatible")?;
+        app.press("id:wizard-finish")?;
+        app.wait_until("project created", Duration::from_secs(2), |_| {
+            !state.lock().unwrap().created.is_empty()
+        })?;
+        {
+            let created = state.lock().unwrap().created[0].clone();
+            assert_eq!(created.options.compatible_sdk, "10");
+            assert_eq!(created.options.runtime_os, "OpenHarmony");
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_distribution_reports_source_time_and_cumulative_coverage() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            sdk_path: Some("/mock/sdk".into()),
+            sdk_versions: vec![ProjectSdkVersion {
+                api: 10,
+                version: "5.0.0(10)".into(),
+                installed: true,
+            }],
+            api_distributions: vec![ApiVersionDistribution {
+                runtime_os: "HarmonyOS".into(),
+                source: "Huawei Device Analytics".into(),
+                updated_at: "2026-01-15".into(),
+                shares: vec![
+                    ApiVersionShare {
+                        api: 12,
+                        share_percent: 40.0,
+                    },
+                    ApiVersionShare {
+                        api: 10,
+                        share_percent: 45.0,
+                    },
+                    ApiVersionShare {
+                        api: 9,
+                        share_percent: 10.0,
+                    },
+                ],
+            }],
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state);
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.new_project")?;
+        app.press("id:welcome.new_project")?;
+        app.wait_for("id:wizard-next")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-compatible")?;
+        app.wait_for(
+            "约 85% 的 HarmonyOS 设备运行 API 10 及以上版本。来源：Huawei Device Analytics，更新时间：2026-01-15。",
+        )?;
+
+        app.press("id:wizard-api-distribution")?;
+        app.wait_for("id:wizard-api-distribution-dialog")?;
+        app.wait_for("HarmonyOS 设备各 API 版本使用量占比")?;
+        app.wait_for("最低系统要求：HarmonyOS API 10 及以上版本。")?;
+        app.wait_for("约 85% 的 HarmonyOS 设备运行 API 10 及以上版本。")?;
+        app.wait_for("来源：Huawei Device Analytics · 更新时间：2026-01-15")?;
+        app.wait_for("API 12")?;
+        app.wait_for("API 10")?;
+        app.wait_for("40%")?;
+        app.wait_for("85%")?;
+        app.wait_for("10%")?;
+        app.wait_for("95%")?;
+
+        app.press("id:wizard-api-distribution-dismiss")?;
+        app.wait_for_gone("id:wizard-api-distribution-dialog", Duration::from_secs(1))?;
+        app.wait_for("id:wizard-compatible")?;
         Ok(())
     }
 

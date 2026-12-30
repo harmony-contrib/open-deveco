@@ -1728,6 +1728,12 @@ pub trait ProjectService: Send + Sync {
     fn project_sdk_versions(&self, _root: &Path) -> Vec<crate::ProjectSdkVersion> {
         Vec::new()
     }
+    /// Optional cached device share snapshot with explicit source and update
+    /// time. Hosts must return local data without network I/O so offline project
+    /// creation is never blocked.
+    fn api_version_distribution(&self, _runtime_os: &str) -> Option<crate::ApiVersionDistribution> {
+        None
+    }
     /// Check a draft without reserving a folder. Creation validates it again.
     fn project_input_error(&self, _config: &NewProjectConfig) -> Option<crate::ProjectInputError> {
         None
