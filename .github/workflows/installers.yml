@@ -469,13 +469,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          TAG="${RELEASE_TAG}"
-          if [ -z "$TAG" ]; then
-            VERSION="$(python3 -c 'import json; print(json.load(open("crates/desktop/nsh.json", encoding="utf-8"))["version"])')"
-            TAG="v${VERSION}"
-          fi
+          TAG="v$(python3 -c 'import sys; sys.path.insert(0, "scripts/release"); import layout; print(layout.version())')"
           cd dist
-          sha256sum * > SHA256SUMS.txt
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt ./SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           ls -lh
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

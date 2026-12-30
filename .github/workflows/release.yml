@@ -2,20 +2,25 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional version tag (e.g. v0.1.0). Defaults to crates/desktop/nsh.json version.
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: desktop-packages-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   RUSTUP_TOOLCHAIN: "1.100.0"
   CARGO_INCREMENTAL: "0"
   PYTHON: python
   CARGO_TERM_COLOR: always
-  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+  RELEASE_TAG: ${{ inputs.release_tag || '' }}
 
 jobs:
   package:
@@ -57,10 +62,10 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
       - name: Package and smoke test
         env:
-          MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
-          WINDOWS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE || '' }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE || '' }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         run: python scripts/release/package.py
       - name: Stage archives for the release job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -96,20 +101,30 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: checksums
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
-      - name: Verify and publish tag assets
+      - name: Verify and publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          TAG="v$(python3 -c 'import sys; sys.path.insert(0, "scripts/release"); import layout; print(layout.version())')"
           cd dist
           sha256sum -c SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*
+          ls -lh
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber ./*
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes ./*
+          fi
