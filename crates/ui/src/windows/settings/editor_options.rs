@@ -355,6 +355,9 @@ fn update(language: LanguageId, f: impl FnOnce(&mut LanguageStyle)) {
     f(&mut draft);
     store::edit_pref(|p| *slot(&mut p.editor_options.code_style, language) = Some(draft))
 }
+fn supports_import_sort(language: LanguageId) -> bool {
+    matches!(language, LanguageId::ArkTs | LanguageId::TypeScript)
+}
 
 fn style_page() -> View {
     use LanguageId::*;
@@ -447,14 +450,17 @@ fn style_page() -> View {
                     ))
             },
         ))
-        .child(
-            view()
-                .w_full()
-                .flex_col()
-                .gap_3()
-                .child(heading("editor_options.imports"))
-                .child(toggle!("editor_options.import_sort", import_sort)),
-        )
+        .child(when(
+            move || supports_import_sort(selected()),
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("editor_options.imports"))
+                    .child(toggle!("editor_options.import_sort", import_sort))
+            },
+        ))
         .child(secondary_button(tr("editor_options.inherit"), move || {
             store::edit_pref(|p| *slot(&mut p.editor_options.code_style, selected()) = None)
         }));
@@ -574,12 +580,21 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
         format!("{value}, {second}")
     };
     let mut imports = Vec::new();
-    if matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
-        imports.push(format!("import {{ zeta }} from {q}./zeta{q}{semi}"));
-        imports.push(format!("import {{ alpha }} from {q}./alpha{q}{semi}"));
+    if supports_import_sort(language) {
+        let mut entries = [
+            (
+                "./zeta",
+                format!("import {{{gap}zeta{gap}}} from {q}./zeta{q}{semi}"),
+            ),
+            (
+                "./alpha",
+                format!("import {{{gap}alpha{gap}}} from {q}./alpha{q}{semi}"),
+            ),
+        ];
         if s.import_sort {
-            imports.sort();
+            entries.sort_by_key(|(module, _)| *module);
         }
+        imports.extend(entries.into_iter().map(|(_, line)| line));
         imports.push(String::new());
     }
     let prefix = imports.join("\n");
@@ -761,5 +776,69 @@ mod tests {
         assert!(xml.contains("<resources>"));
         let css = example(LanguageId::Css, style);
         assert!(css.contains(".card {"));
+    }
+
+    #[test]
+    fn import_sort_preview_matches_formatted_order_and_only_scripts_support_it() {
+        let off = LanguageStyle::default();
+        let on = LanguageStyle {
+            import_sort: true,
+            ..off
+        };
+        for language in [LanguageId::ArkTs, LanguageId::TypeScript] {
+            assert!(supports_import_sort(language));
+            let before = example(language, off);
+            let after = example(language, on);
+            let imports = |text: String| {
+                text.lines()
+                    .filter(|line| line.starts_with("import "))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                imports(before),
+                [
+                    "import { zeta } from './zeta';",
+                    "import { alpha } from './alpha';",
+                ]
+            );
+            assert_eq!(
+                imports(after),
+                [
+                    "import { alpha } from './alpha';",
+                    "import { zeta } from './zeta';",
+                ]
+            );
+        }
+        for language in [
+            LanguageId::Json5,
+            LanguageId::Cpp,
+            LanguageId::Hml,
+            LanguageId::Css,
+        ] {
+            assert!(!supports_import_sort(language));
+            assert_eq!(example(language, off), example(language, on));
+        }
+    }
+
+    #[test]
+    fn import_sort_toggle_is_only_shown_for_scripts() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1080.), px(1080.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
+        })
+        .expect("editor options");
+        ui.wait_for("Show line numbers")?;
+        ui.press("Styles page")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.wait_for("Sort imports")?;
+        ui.press("TypeScript")?;
+        ui.wait_for("Sort imports")?;
+        for tab in ["C/C++", "JSON / JSON5", "XML", "CSS"] {
+            ui.press(tab)?;
+            ui.wait_for_gone("Sort imports", std::time::Duration::from_secs(1))?;
+        }
+        ui.press("ArkTS")?;
+        ui.wait_for("Sort imports")
     }
 }

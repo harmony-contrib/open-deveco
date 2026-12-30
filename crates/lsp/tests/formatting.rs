@@ -78,3 +78,60 @@ fn lite_formatting_is_structural_idempotent_and_uses_the_editor_indentation() {
     let mixed = "<div>Before <span>  text  </span> after</div>";
     assert_eq!(lsp.format_document(hml, mixed).unwrap(), mixed);
 }
+
+#[test]
+fn script_formatting_honors_the_import_sort_style() {
+    use open_deveco_core::model::LanguageStyle;
+
+    let lsp = LspManager::in_process();
+    let source = "import { zeta } from './zeta';\nimport { alpha } from './alpha';\n";
+    let options = EditorConfigOptions::default();
+    let off = LanguageStyle::default();
+    let on = LanguageStyle {
+        import_sort: true,
+        ..Default::default()
+    };
+    for name in ["x.ts", "Index.ets"] {
+        let path = Path::new(name);
+        let format = |style| {
+            lsp.format_with_style(path, source, &options, Some(style), true)
+                .unwrap()
+        };
+        let imports = |text: String| {
+            text.lines()
+                .filter(|line| line.starts_with("import "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            imports(format(off)),
+            [
+                "import { zeta } from './zeta';",
+                "import { alpha } from './alpha';",
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            imports(format(on)),
+            [
+                "import { alpha } from './alpha';",
+                "import { zeta } from './zeta';",
+            ],
+            "{name}"
+        );
+    }
+    let duplicates = concat!(
+        "import { zeta } from './zeta';\n",
+        "import { beta } from './zeta';\n",
+        "import { alpha } from './alpha';\n",
+        "export { alpha, beta, zeta };\n",
+    );
+    let path = Path::new("x.ts");
+    let formatted = lsp
+        .format_with_style(path, duplicates, &options, Some(on), true)
+        .unwrap();
+    assert_eq!(formatted.matches("from './zeta'").count(), 2);
+    assert!(formatted.find("./alpha").unwrap() < formatted.find("./zeta").unwrap());
+    let organized = lsp.organize_imports(path, &formatted).unwrap();
+    assert_eq!(organized.matches("from './zeta'").count(), 1);
+}

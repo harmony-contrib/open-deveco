@@ -6,6 +6,7 @@ pub(crate) mod kit;
 pub use crate::{postfix, statement, templates};
 pub(crate) use actions::configured_actions;
 pub(crate) use format::format_with_options;
+mod sort_imports;
 mod styled;
 pub(crate) use styled::format_styled;
 mod complete;
