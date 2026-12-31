@@ -8,8 +8,8 @@ use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
 use open_deveco_core::model::{
-    AfterClose, CloseButtonPosition, CodeStyles, LanguageStyle, TabPolicy, TabPosition, TabsLayout,
-    TrailingComma, WrapStrategy,
+    AfterClose, CloseButtonPosition, CodeStyles, LanguageStyle, TabInsertion, TabPolicy,
+    TabPosition, TabsLayout, TrailingComma, WrapStrategy,
 };
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -72,6 +72,9 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.parent",
             "editor_options.full_path",
             "editor_options.sort",
+            "editor_options.tab_insertion",
+            "editor_options.insertion_end",
+            "editor_options.insertion_next_to_current",
             "editor_options.preview",
             "editor_options.limit",
             "editor_options.policy",
@@ -550,6 +553,21 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
             .child(tab_appearance!("parent", parent_on_duplicate))
             .child(tab_appearance!("full_path", full_path))
             .child(check_id!("sort", editor_tabs.alphabetical))
+            .child(choice_with_id(
+                "editor_options.tab_insertion",
+                Some("editor_options.tab_insertion"),
+                [
+                    (TabInsertion::End, "editor_options.insertion_end"),
+                    (
+                        TabInsertion::NextToCurrent,
+                        "editor_options.insertion_next_to_current",
+                    ),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.insertion),
+                |v| {
+                    store::edit_pref(|p| p.editor_options.editor_tabs.insertion = v);
+                },
+            ))
             .child(check_id!("preview", editor_tabs.preview))
             .child(limit_field())
             .child(choice_with_id(
@@ -1367,6 +1385,14 @@ mod tests {
                     .child(text(|| {
                         let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
                         format!("tabs draft {:?} {:?}", tabs.position, tabs.layout)
+                    }))
+                    .child(text(|| {
+                        let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("tabs insertion saved {:?}", tabs.insertion)
+                    }))
+                    .child(text(|| {
+                        let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("tabs insertion draft {:?}", tabs.insertion)
                     }))
                     .child(text(|| {
                         let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
@@ -2866,6 +2892,42 @@ mod tests {
         ui.press("Configure Indents for ArkTS…")?;
         ui.wait_for("Wrap WrapAlways DoNotWrap false true true")?;
         ui.wait_for("Saved WrapAlways WrapIfNecessary")?;
+        Ok(())
+    }
+
+    #[test]
+    fn tab_insertion_policy_applies_and_restores_on_discard() -> Result<(), String> {
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("tabs insertion saved End")?;
+        ui.wait_for("tabs insertion draft End")?;
+        assert!(ui.screen().enabled("id:editor_options.tab_insertion")?);
+
+        choose_tabs_menu(
+            &mut ui,
+            "editor_options.tab_insertion",
+            "Next to current tab",
+        )?;
+        ui.wait_for("tabs insertion draft NextToCurrent")?;
+        ui.wait_for("tabs insertion saved End")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("tabs insertion saved NextToCurrent")?;
+        ui.wait_for("Saved")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_insertion", "At the end")?;
+        ui.wait_for("tabs insertion draft End")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.tab_insertion",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("tabs insertion saved NextToCurrent")?;
+        ui.wait_for("tabs insertion draft NextToCurrent")?;
+
+        // Insertion stays editable while the tab bar is hidden.
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
+        ui.wait_for("tabs draft None Scroll")?;
+        assert!(ui.screen().enabled("id:editor_options.tab_insertion")?);
         Ok(())
     }
 }

@@ -3,6 +3,7 @@
 //! mirrored into `IdeState` so single-pane tools keep working unchanged.
 use super::*;
 use crate::services::app_services;
+use open_deveco_core::model::TabInsertion;
 
 /// Stable identity of an editor group. `0` is always the primary group and
 /// `1` is reserved for the legacy secondary split group.
@@ -491,6 +492,29 @@ impl Groups {
     }
 }
 
+/// Position, in a group's stored order, where a newly opened unpinned tab
+/// should be inserted to sit after the active tab without crossing into the
+/// pinned section. `None` means append at the end.
+fn insertion_position(
+    order: &[usize],
+    active: Option<usize>,
+    files: &[FileEntry],
+) -> Option<usize> {
+    let active = active?;
+    let active_pos = order.iter().position(|&index| index == active)?;
+    let pinned = |index: usize| files.get(index).is_some_and(|file| file.pinned);
+    let pinned_end = order.iter().rposition(|&index| pinned(index));
+    if pinned(active) {
+        pinned_end.map(|pos| pos + 1)
+    } else {
+        let after_active = active_pos + 1;
+        Some(match pinned_end {
+            Some(pos) => after_active.max(pos + 1),
+            None => after_active,
+        })
+    }
+}
+
 impl IdeState {
     /// Mirror the focused group's mutable state into its tree leaf.
     pub(super) fn sync_focused_group(&mut self) {
@@ -611,27 +635,102 @@ impl IdeState {
         }
         tabs
     }
+    /// Add a tab to `group`, placing a newly added tab according to the
+    /// configured insertion policy. Existing memberships are never reordered.
     pub(super) fn join_group(&mut self, index: usize, group: impl Into<GroupId>) {
-        let id = group.into();
+        self.join_group_with_policy(index, group.into(), true);
+    }
+
+    /// Add a tab to `group` at the end regardless of insertion preferences.
+    /// Used when restoring saved order or moving tabs whose destination is
+    /// decided explicitly by the caller.
+    pub(super) fn join_group_appended(&mut self, index: usize, group: impl Into<GroupId>) {
+        self.join_group_with_policy(index, group.into(), false);
+    }
+
+    fn join_group_with_policy(&mut self, index: usize, id: GroupId, use_policy: bool) {
+        let policy = if use_policy {
+            self.preferences.editor_options.editor_tabs.insertion
+        } else {
+            TabInsertion::End
+        };
         if id.is_primary() {
+            let was_open = self.open_tabs.contains(&index);
+            let was_visible = was_open && !self.groups.primary_excluded.contains(&index);
             self.groups.primary_excluded.remove(&index);
-            if !self.open_tabs.contains(&index) {
-                self.open_tabs.push(index);
+            if was_visible {
+                return;
+            }
+            if was_open && policy != TabInsertion::NextToCurrent {
+                return;
+            }
+            let visible: Vec<usize> = self
+                .open_tabs
+                .iter()
+                .copied()
+                .filter(|&i| i != index && !self.groups.primary_excluded.contains(&i))
+                .collect();
+            let position = if policy == TabInsertion::NextToCurrent {
+                let active = self.pane_index(GroupId::PRIMARY).filter(|&i| i != index);
+                insertion_position(&visible, active, &self.files)
+            } else {
+                None
+            };
+            if was_open {
+                self.open_tabs.retain(|&i| i != index);
+            }
+            match position {
+                Some(pos) if pos < visible.len() => {
+                    let anchor = visible[pos];
+                    let open_pos = self
+                        .open_tabs
+                        .iter()
+                        .position(|&i| i == anchor)
+                        .unwrap_or(self.open_tabs.len());
+                    self.open_tabs.insert(open_pos, index);
+                }
+                _ => self.open_tabs.push(index),
             }
             return;
         }
         if !self.groups.has_group(id) {
             return;
         }
-        let opened = self.open_tabs.contains(&index);
-        if !opened {
-            self.open_tabs.push(index);
+        let active = self.pane_index(id).filter(|&i| i != index);
+        if !self.open_tabs.contains(&index) {
+            let position = if policy == TabInsertion::NextToCurrent {
+                insertion_position(&self.open_tabs, active, &self.files)
+            } else {
+                None
+            };
+            match position {
+                Some(pos) if pos < self.open_tabs.len() => self.open_tabs.insert(pos, index),
+                _ => self.open_tabs.push(index),
+            }
             self.groups.primary_excluded.insert(index);
         }
-        if let Some(group) = self.groups.group_mut(id)
-            && !group.tabs.contains(&index)
-        {
-            group.tabs.push(index);
+        let already_member = self
+            .groups
+            .group(id)
+            .is_some_and(|group| group.tabs.contains(&index));
+        if already_member {
+            return;
+        }
+        let position = if policy == TabInsertion::NextToCurrent {
+            let tabs = self
+                .groups
+                .group(id)
+                .map(|group| group.tabs.as_slice())
+                .unwrap_or_default();
+            insertion_position(tabs, active, &self.files)
+        } else {
+            None
+        };
+        if let Some(group) = self.groups.group_mut(id) {
+            match position {
+                Some(pos) if pos < group.tabs.len() => group.tabs.insert(pos, index),
+                _ => group.tabs.push(index),
+            }
         }
     }
     pub(super) fn set_group_active(&mut self, group: GroupId, active: Option<usize>) {
@@ -1262,6 +1361,195 @@ mod tests {
         assert_eq!(s.groups.focused, GroupId::PRIMARY);
         assert!(s.groups.contains(down, 2));
         assert_eq!(s.groups.root_axis(), Some(SplitAxis::Vertical));
+    }
+
+    fn insertion_state(names: &[(&str, bool)], open_tabs: &[usize], active: usize) -> IdeState {
+        let files = names
+            .iter()
+            .map(|&(name, pinned)| FileEntry {
+                full_path: name.into(),
+                path: name.to_owned().into(),
+                display_name: name.to_owned().into(),
+                language: LanguageId::ArkTs,
+                content: Some("text".into()),
+                dirty: false,
+                pinned,
+            })
+            .collect();
+        let mut s = IdeState {
+            files,
+            open_tabs: open_tabs.to_vec(),
+            active_file_index: Some(active),
+            ..Default::default()
+        };
+        if let Some(group) = s.groups.group_mut(GroupId::PRIMARY) {
+            group.active = Some(active);
+        }
+        s
+    }
+
+    fn split_with_tabs(s: &mut IdeState, active: usize) -> GroupId {
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        for index in 0..3 {
+            s.join_group_appended(index, split);
+        }
+        s.groups.focused = split;
+        s.set_group_active(split, Some(active));
+        split
+    }
+
+    #[test]
+    fn default_insertion_appends_new_tabs_in_primary_and_split_groups() {
+        let unpinned = [
+            ("A.ets", false),
+            ("B.ets", false),
+            ("C.ets", false),
+            ("D.ets", false),
+        ];
+        let mut primary = insertion_state(&unpinned, &[0, 1, 2], 1);
+        assert_eq!(
+            primary.preferences.editor_options.editor_tabs.insertion,
+            TabInsertion::End
+        );
+        primary.join_group(3, GroupId::PRIMARY);
+        assert_eq!(primary.open_tabs, vec![0, 1, 2, 3]);
+        assert_eq!(primary.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+
+        let mut split = insertion_state(&unpinned, &[0, 1, 2], 0);
+        let id = split_with_tabs(&mut split, 1);
+        split.join_group(3, id);
+        assert_eq!(split.group_tabs(id), vec![0, 1, 2, 3]);
+        assert_eq!(split.group_tabs(GroupId::PRIMARY), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn next_to_current_inserts_after_active_tab_in_primary_and_split_groups() {
+        let unpinned = [
+            ("A.ets", false),
+            ("B.ets", false),
+            ("C.ets", false),
+            ("D.ets", false),
+        ];
+        let mut primary = insertion_state(&unpinned, &[0, 1, 2], 1);
+        primary.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        primary.join_group(3, GroupId::PRIMARY);
+        assert_eq!(primary.open_tabs, vec![0, 1, 3, 2]);
+        assert_eq!(primary.group_tabs(GroupId::PRIMARY), vec![0, 1, 3, 2]);
+
+        let mut split = insertion_state(&unpinned, &[0, 1, 2], 0);
+        let id = split_with_tabs(&mut split, 1);
+        split.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        split.join_group(3, id);
+        assert_eq!(split.open_tabs, vec![0, 1, 3, 2]);
+        assert_eq!(split.group_tabs(id), vec![0, 1, 3, 2]);
+        assert_eq!(split.group_tabs(GroupId::PRIMARY), vec![0, 1, 2]);
+        assert!(split.groups.primary_excluded.contains(&3));
+    }
+
+    #[test]
+    fn alphabetical_sort_decides_display_order_over_insertion_policy() {
+        let unpinned = [
+            ("A.ets", false),
+            ("B.ets", false),
+            ("C.ets", false),
+            ("D.ets", false),
+        ];
+        let mut appended = insertion_state(&unpinned, &[0, 1, 2], 1);
+        appended.preferences.editor_options.editor_tabs.alphabetical = true;
+        appended.join_group(3, GroupId::PRIMARY);
+        let mut next = insertion_state(&unpinned, &[0, 1, 2], 1);
+        next.preferences.editor_options.editor_tabs.alphabetical = true;
+        next.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        next.join_group(3, GroupId::PRIMARY);
+        assert_eq!(appended.open_tabs, vec![0, 1, 2, 3]);
+        assert_eq!(next.open_tabs, vec![0, 1, 3, 2]);
+        assert_eq!(appended.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+        assert_eq!(next.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+
+        let pinned = [
+            ("Z.ets", true),
+            ("A.ets", false),
+            ("B.ets", false),
+            ("C.ets", false),
+            ("D.ets", false),
+        ];
+        let mut sorted = insertion_state(&pinned, &[0, 1, 2, 3], 2);
+        sorted.preferences.editor_options.editor_tabs.alphabetical = true;
+        sorted.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        sorted.join_group(4, GroupId::PRIMARY);
+        assert_eq!(sorted.open_tabs, vec![0, 1, 2, 4, 3]);
+        assert_eq!(sorted.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn next_to_current_keeps_pinned_tabs_before_new_unpinned_tabs() {
+        let names = [
+            ("P.ets", true),
+            ("Q.ets", true),
+            ("A.ets", false),
+            ("B.ets", false),
+            ("D.ets", false),
+        ];
+        let mut pinned_active = insertion_state(&names, &[0, 1, 2, 3], 0);
+        {
+            let tabs = &mut pinned_active.preferences.editor_options.editor_tabs;
+            tabs.insertion = TabInsertion::NextToCurrent;
+            tabs.pinned_separate_row = true;
+        }
+        assert!(
+            pinned_active
+                .preferences
+                .editor_options
+                .editor_tabs
+                .pinned_row_enabled()
+        );
+        pinned_active.join_group(4, GroupId::PRIMARY);
+        assert_eq!(pinned_active.open_tabs, vec![0, 1, 4, 2, 3]);
+        assert_eq!(
+            pinned_active.group_tabs(GroupId::PRIMARY),
+            vec![0, 1, 4, 2, 3]
+        );
+
+        let mut regular_active = insertion_state(&names, &[0, 1, 2, 3], 3);
+        regular_active
+            .preferences
+            .editor_options
+            .editor_tabs
+            .insertion = TabInsertion::NextToCurrent;
+        regular_active.join_group(4, GroupId::PRIMARY);
+        assert_eq!(regular_active.open_tabs, vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            regular_active.group_tabs(GroupId::PRIMARY),
+            vec![0, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn batch_new_files_insert_sequentially_while_explicit_order_is_preserved() {
+        let names = [
+            ("A.ets", false),
+            ("B.ets", false),
+            ("C.ets", false),
+            ("D.ets", false),
+            ("E.ets", false),
+        ];
+        let mut batch = insertion_state(&names, &[0, 1, 2], 1);
+        batch.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        batch.join_group(3, GroupId::PRIMARY);
+        batch.active_file_index = Some(3);
+        if let Some(group) = batch.groups.group_mut(GroupId::PRIMARY) {
+            group.active = Some(3);
+        }
+        batch.join_group(4, GroupId::PRIMARY);
+        assert_eq!(batch.open_tabs, vec![0, 1, 3, 4, 2]);
+
+        let mut restored = insertion_state(&names, &[0, 1, 2], 1);
+        restored.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
+        restored.join_group_appended(3, GroupId::PRIMARY);
+        assert_eq!(restored.open_tabs, vec![0, 1, 2, 3]);
     }
 
     #[test]
