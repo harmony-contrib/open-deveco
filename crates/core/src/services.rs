@@ -472,6 +472,10 @@ pub trait LspService: Send + Sync {
     fn load_lint_rules(&self, _root: &Path) -> CoreResult<Vec<crate::LintRuleInfo>> {
         Err(crate::CoreError::NotImplemented("load code-linter rules"))
     }
+    /// Load the catalog defaults without a workspace `code-linter.json5`.
+    fn default_lint_rules(&self) -> CoreResult<Vec<crate::LintRuleInfo>> {
+        self.load_lint_rules(Path::new(""))
+    }
     /// Update `rules` and file-scope `overrides` inside `code-linter.json5` and return the written path.
     fn save_lint_rules(&self, _root: &Path, _rules: &[crate::LintRuleInfo]) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented("save code-linter rules"))

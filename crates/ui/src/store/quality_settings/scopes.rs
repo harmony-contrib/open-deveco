@@ -34,11 +34,15 @@ pub(crate) fn reset_selection() {
 }
 
 pub(crate) fn current() -> Vec<InspectionScope> {
+    if !has_project() {
+        return store::draft_pref(|p| p.new_project_inspection_scopes.clone());
+    }
     let root = store::current_project_root();
     store::draft_pref(|p| p.inspection_scopes.get(&root).cloned().unwrap_or_default())
 }
 
 pub(crate) fn save(next: Vec<InspectionScope>) {
+    let project = has_project();
     let root = store::current_project_root();
     let previous = current();
     let remapped: Vec<(Vec<String>, Vec<String>)> = next
@@ -51,10 +55,16 @@ pub(crate) fn save(next: Vec<InspectionScope>) {
         })
         .collect();
     store::edit_pref(|p| {
-        if next.is_empty() {
-            p.inspection_scopes.remove(&root);
+        if project {
+            if next.is_empty() {
+                p.inspection_scopes.remove(&root);
+            } else {
+                p.inspection_scopes.insert(root.clone(), next.clone());
+            }
+        } else if next.is_empty() {
+            p.new_project_inspection_scopes.clear();
         } else {
-            p.inspection_scopes.insert(root.clone(), next.clone());
+            p.new_project_inspection_scopes = next.clone();
         }
     });
     let rules = local::<Draft<Vec<LintRuleInfo>>>();
@@ -82,6 +92,10 @@ pub(crate) fn sort_rule_scopes(rule: &mut LintRuleInfo, definitions: &[Inspectio
 }
 
 pub(crate) fn changed() -> bool {
+    if !has_project() {
+        return store::draft_pref(|p| p.new_project_inspection_scopes.clone())
+            != store::preferences().new_project_inspection_scopes;
+    }
     let root = store::current_project_root();
     store::draft_pref(|p| p.inspection_scopes.get(&root).cloned().unwrap_or_default())
         != store::preferences()

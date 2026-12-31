@@ -1210,6 +1210,19 @@ pub(crate) fn seed_project_root(root: PathBuf) {
     state().update(|s| s.project.root = root);
 }
 
+/// Prepare a Welcome-screen state with no open project for inspection tests.
+#[cfg(test)]
+pub(crate) fn seed_welcome_inspections_state(recent: Vec<RecentProject>) {
+    state().update(|s| {
+        s.screen = AppScreen::Welcome;
+        s.project.root = PathBuf::from("/previous/project");
+        s.preferences = IdePreferences::default();
+        s.pref_draft = IdePreferences::default();
+        s.pref_persisted = IdePreferences::default();
+        s.recent_projects = recent;
+    });
+}
+
 pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
     s.output.push(line.into());
 }

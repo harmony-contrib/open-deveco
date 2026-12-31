@@ -168,6 +168,13 @@ pub struct IdePreferences {
     /// Named inspection profiles stored at IDE scope and shared across projects.
     #[serde(default)]
     pub ide_inspection_profiles: IdeInspectionProfiles,
+    /// Project-level inspection profiles saved without an open project and
+    /// applied to newly created projects.
+    #[serde(default)]
+    pub new_project_inspection_profiles: InspectionProfiles,
+    /// Named file scopes used by new-project inspection profiles.
+    #[serde(default)]
+    pub new_project_inspection_scopes: Vec<InspectionScope>,
     /// Per-rule editor rendering overrides. Missing entries follow the
     /// diagnostic severity and never affect lint results or builds.
     #[serde(default)]
@@ -256,6 +263,8 @@ impl Default for IdePreferences {
             find_history: BTreeMap::new(),
             inspection_profiles: BTreeMap::new(),
             ide_inspection_profiles: Default::default(),
+            new_project_inspection_profiles: Default::default(),
+            new_project_inspection_scopes: Vec::new(),
             inspection_highlighting: BTreeMap::new(),
             inspection_scopes: BTreeMap::new(),
             customization: Default::default(),

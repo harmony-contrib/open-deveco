@@ -95,6 +95,7 @@
 - `IdePreferences::power_save_mode`（`#[serde(default)]`）是 IDE 全局的省电模式开关，默认关闭；开启后界面延后自动文档分析、编辑器装饰、工作区索引、测试发现和 Git 状态刷新，并在退出时只刷新最新文档。显式构建、查找、检查、保存与文件冲突检测不受影响，且与模拟器电源设置相互独立。
 - `IdePreferences::inspection_profiles` 按工程根目录保存检查方案（`InspectionProfiles`）。每个方案（`Project`、`Default` 与命名方案）除规则覆写快照外，还通过 `project_disable_new`、`default_disable_new` 与 `named_disable_new` 保存「默认禁用新增检查」策略，默认关闭且使用 `serde(default)` 兼容旧版已保存方案。策略开启时方案快照记录已有规则，后续新出现的规则默认禁用并可单独启用；切换方案、应用与取消保持各方案范围。便携设置导出与导入仍不包含工程级检查方案和该策略，单个方案的导出与导入使用上述 `InspectionProfileDocument` 交换格式。 单个方案的导出与导入使用上述 `InspectionProfileDocument` 交换格式。
 - `IdePreferences::ide_inspection_profiles`（`IdeInspectionProfiles`，包含 `named` 与 `named_disable_new`）保存 IDE 级共享检查方案，可在所有工程中选用；`InspectionProfile::Ide(name)` 表示当前工程正在使用 IDE 级方案。方案名称在各自范围内大小写不敏感地唯一，保留名（`Project Default`、`Default` 及其本地化名称）不可用于命名方案；IDE 级方案与工程级方案分属独立命名空间，默认使用 `copy`、`copy1` 等后缀生成不冲突的建议名。从工程方案复制到 IDE 范围时保留原工程方案快照，IDE 级方案在应用时同步当前规则并在切换工程后可见；删除或重命名会同步其他工程中的活动引用。IDE 级方案同样不进入便携设置。
+- `IdePreferences::new_project_inspection_profiles` 与 `new_project_inspection_scopes` 保存未打开工程时编辑的新工程默认检查方案与命名作用域，复用 `InspectionProfiles` / `InspectionScope` 结构且默认使用内置规则默认状态；它们只在 Welcome 状态的设置草稿中修改，应用后随新建工程写入工程级检查方案和 `code-linter.json5` 覆写，不修改当前或历史工程条目，也不进入便携设置。
 - `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。
 
 ## 工程变体与增量创建

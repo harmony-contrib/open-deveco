@@ -623,6 +623,10 @@ impl LspService for LspManager {
         let policy = self.lint_policy.load(root)?;
         Ok(policy.rules_info_with_plugins(&self.plugin_lint_rules()))
     }
+    fn default_lint_rules(&self) -> CoreResult<Vec<open_deveco_core::LintRuleInfo>> {
+        let policy = crate::oxc_engine::policy::Policy::default();
+        Ok(policy.rules_info_with_plugins(&self.plugin_lint_rules()))
+    }
     fn lint_rule_docs(&self) -> CoreResult<Vec<open_deveco_core::LintRuleDocumentation>> {
         Ok(crate::oxc_engine::rule_docs::rule_docs())
     }
