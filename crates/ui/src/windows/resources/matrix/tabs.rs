@@ -2,7 +2,7 @@
 //! the selected tab's view, but not a project switch or the tab itself.
 use super::*;
 use crate::{
-    controls::{hint_tooltip, lucide_icon},
+    controls::hint_tooltip,
     plugins::{EditorTarget, vcs::diff_tabs},
 };
 use nsh_core::element::create_root;
@@ -292,8 +292,16 @@ fn tab(split: bool, module: PathBuf, page: Session) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .on_press(move |_: &PressEvent| activate(split, page))
-                .child(lucide_icon(Lucide::Languages, 15., || color(theme().ring)))
-                .child(text(title).truncate().max_w(px(255.)).text_size(px(13.))),
+                .child(crate::controls::reactive_lucide_icon(
+                    Lucide::Languages,
+                    crate::theme::display::editor_tab_icon_size,
+                    || color(theme().ring),
+                ))
+                .child(
+                    text(title).truncate().max_w(px(255.)).text_size(move || {
+                        px(crate::theme::display::editor_tab_overlay_label_size())
+                    }),
+                ),
         )
         .child(
             icon_button(

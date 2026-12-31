@@ -6144,6 +6144,7 @@ editor_options:
   close_none: "None"
   mark_modified: "Mark modified"
   pinned_separate_row: "Show pinned tabs in a separate row"
+  small_font: "Use small font for labels"
   icons: "Show file icon"
   extensions: "Show file extension"
   parent: "Show directory for non-unique file names"

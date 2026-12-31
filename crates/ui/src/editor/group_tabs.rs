@@ -1,7 +1,7 @@
 //! A tab belongs to a physical editor group. A drop targets the group
 //! under the pointer, regardless of which editor last had keyboard focus.
 use crate::{
-    controls::{self, hint_tooltip, lucide_icon, with_context_menu},
+    controls::{self, hint_tooltip, with_context_menu},
     i18n::tr,
     icons::Lucide,
     plugins::{self, Target},
@@ -77,25 +77,14 @@ fn tab_id(group: GroupId, name: &str) -> String {
     format!("{}{name}", group.prefix())
 }
 
-/// Desktop tab height at the default text size, growing with large interface
-/// text so the tab label never overflows its row.
-fn tab_row_height() -> f32 {
-    let base = crate::theme::display::editor_tab_bar_height();
-    let scale = crate::controls::text_scale();
-    if scale > 1.0 {
-        base.max(13.5 * scale * 1.2 + 12.0)
-    } else {
-        base
-    }
-}
-
 fn unsaved_dot(group: GroupId) -> impl IntoElement {
     view()
         .test_id(&tab_id(group, "tab-unsaved"))
         .accessible(true)
         .label(tr("editor.unsaved"))
-        .w(px(7.))
-        .h(px(7.))
+        .w(move || px(crate::theme::display::editor_tab_dirty_size()))
+        .h(move || px(crate::theme::display::editor_tab_dirty_size()))
+        .flex_shrink_0()
         .rounded_full()
         .bg(|| theme().ring)
 }
@@ -119,8 +108,8 @@ fn close_button(
             |s| s.opacity(0.),
         )
         .on_press(move || tab.close())
-        .w(px(18.))
-        .h(px(18.))
+        .w(move || px(crate::theme::display::editor_tab_close_size()))
+        .h(move || px(crate::theme::display::editor_tab_close_size()))
         .flex_shrink_0()
         .focus_visible(|s| s.opacity(1.).outline(px(2.)).outline_color(|| theme().ring))
         .items_center()
@@ -130,7 +119,13 @@ fn close_button(
         .child(when(dot, move || unsaved_dot(tab.group)))
         .child(when(
             move || !dot(),
-            || lucide_icon(Lucide::X, 12., || color(theme().muted_foreground)),
+            || {
+                controls::reactive_lucide_icon(
+                    Lucide::X,
+                    crate::theme::display::editor_tab_close_icon_size,
+                    || color(theme().muted_foreground),
+                )
+            },
         ))
 }
 
@@ -139,19 +134,16 @@ fn close_button(
 /// The slot stays reserved even while the modified marker is hidden.
 fn hidden_close_status(group: GroupId, marked: Memo<bool>) -> impl IntoElement {
     view()
-        .w(px(18.))
-        .h(px(18.))
+        .w(move || px(crate::theme::display::editor_tab_close_size()))
+        .h(move || px(crate::theme::display::editor_tab_close_size()))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .child(when(move || marked.get(), move || unsaved_dot(group)))
 }
 
-fn horizontal_tab_row_height() -> f32 {
-    crate::theme::display::editor_tab_bar_height().max(tab_row_height())
-}
-
 fn tab_title_limit(layout: TabsLayout, room: f32, count: usize, vertical: bool) -> f32 {
+    let overhead = crate::theme::display::editor_tab_title_overhead();
     let label = match layout {
         TabsLayout::Scroll => {
             if vertical {
@@ -160,8 +152,8 @@ fn tab_title_limit(layout: TabsLayout, room: f32, count: usize, vertical: bool) 
                 280.
             }
         }
-        TabsLayout::Squeeze => room / count.max(1) as f32 - 82.,
-        TabsLayout::MultipleRows => room - 82.,
+        TabsLayout::Squeeze => room / count.max(1) as f32 - overhead,
+        TabsLayout::MultipleRows => room - overhead,
     };
     label.clamp(24., 280.)
 }
@@ -247,9 +239,19 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
     let file_icon = when(
         || store::editor_pref(|p| p.editor_options.editor_tabs.icons),
         move || {
-            dynamic(move || {
-                plugins::file_icon(move || store::tab_label(index), language.get(), None)
-            })
+            view()
+                .test_id(&tab_id(group, &format!("tab-icon-{index}")))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .child(dynamic(move || {
+                    plugins::file_icon_sized(
+                        move || store::tab_label(index),
+                        language.get(),
+                        None,
+                        crate::theme::display::editor_tab_icon_size(),
+                    )
+                }))
         },
     );
     let item = view()
@@ -270,7 +272,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         })
         .relative()
         .when(vertical, |v| v.w_full().pr_2())
-        .h(move || px(crate::theme::display::editor_tab_height().max(tab_row_height() - 1.0)))
+        .h(move || px(crate::theme::display::editor_tab_height()))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -337,7 +339,13 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                         .border_1()
                         .border_color(|| theme().border)
                         .shadow_md()
-                        .child(text(move || title.get()).text_color(|| theme().popover_foreground)),
+                        .child(
+                            text(move || title.get())
+                                .text_size(move || {
+                                    px(crate::theme::display::editor_tab_label_size())
+                                })
+                                .text_color(|| theme().popover_foreground),
+                        ),
                 )
                 .h_full()
                 .flex_row()
@@ -354,7 +362,13 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                 })
                 .child(when(
                     move || store::is_tab_pinned(index),
-                    || lucide_icon(Lucide::Pin, 11., || color(theme().ring)),
+                    || {
+                        controls::reactive_lucide_icon(
+                            Lucide::Pin,
+                            crate::theme::display::editor_tab_pin_size,
+                            || color(theme().ring),
+                        )
+                    },
                 ))
                 .child(file_icon)
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
@@ -374,7 +388,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                         )
                         .max_w(move || px(max_title.get()))
                         .truncate()
-                        .text_size(px(13.5))
+                        .text_size(move || px(crate::theme::display::editor_tab_label_size()))
                         .line_height(LineHeight::Normal)
                         .text_color(move || match store::tab_git_status(index) {
                             Some(ChangeKind::Ignored) => theme().muted_foreground,
@@ -544,7 +558,7 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
         )
     });
     let bar_height = computed(move || {
-        let row = horizontal_tab_row_height();
+        let row = crate::theme::display::editor_tab_bar_height();
         let multiline = layout.get() == TabsLayout::MultipleRows;
         let measured = if multiline {
             height.get().clamp(row, row * 3.0)
@@ -578,7 +592,7 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
                 .test_id(&pinned_id)
                 .horizontal()
                 .w_full()
-                .h(move || px(horizontal_tab_row_height()))
+                .h(move || px(crate::theme::display::editor_tab_bar_height()))
                 .flex_shrink_0()
                 .child(pinned_list);
             let regular_row = when(
@@ -2424,6 +2438,654 @@ mod tests {
         assert!(app.screen().layout("id:editor-tabs")?.is_none());
         assert!(app.screen().layout("id:editor-pinned-tabs")?.is_none());
         assert!(app.screen().layout("id:editor-tab-0")?.is_none());
+        Ok(())
+    }
+
+    fn set_small_font(value: bool) {
+        store::quick_preference(move |p| {
+            p.editor_options.editor_tabs.small_font = value;
+        });
+    }
+
+    fn set_interface_font_size(size: u16) {
+        store::quick_preference(move |p| {
+            p.interface.font_size = size;
+        });
+    }
+
+    fn set_tab_position(position: open_deveco_core::model::TabPosition) {
+        store::quick_preference(move |p| {
+            p.editor_options.editor_tabs.position = position;
+        });
+    }
+
+    fn tab_center_y(bounds: Bounds<Points>) -> f32 {
+        bounds.origin.y.0 + bounds.size.height.0 * 0.5
+    }
+
+    fn tab_bounds_inside(inner: Bounds<Points>, outer: Bounds<Points>, tolerance: f32) -> bool {
+        inner.left().0 >= outer.left().0 - tolerance
+            && inner.right().0 <= outer.right().0 + tolerance
+            && inner.top().0 >= outer.top().0 - tolerance
+            && inner.bottom().0 <= outer.bottom().0 + tolerance
+    }
+
+    fn wait_tab_font(app: &mut Headless, selector: &str, size: f32) -> Result<(), String> {
+        let target = selector.strip_prefix("id:").unwrap_or(selector);
+        app.wait_until(
+            &format!("{selector} label font {size}"),
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen.layout_nodes().iter().any(|node| {
+                    node.test_id.as_deref() == Some(target)
+                        && node.text.as_ref().is_some_and(|text| {
+                            text.text
+                                .spans
+                                .first()
+                                .is_some_and(|span| (span.style.font_size.0 - size).abs() < 0.15)
+                        })
+                })
+            },
+        )
+    }
+
+    fn wait_tab_bounds(
+        app: &mut Headless,
+        what: &str,
+        selector: &str,
+        done: impl Fn(Bounds<Points>) -> bool,
+    ) -> Result<(), String> {
+        app.wait_until(what, std::time::Duration::from_secs(2), |screen| {
+            screen
+                .layout(selector)
+                .ok()
+                .flatten()
+                .is_some_and(|layout| done(layout.bounds))
+        })
+    }
+
+    fn wait_tab_bar_height(
+        app: &mut Headless,
+        selector: &str,
+        expected: f32,
+    ) -> Result<(), String> {
+        wait_tab_bounds(
+            app,
+            &format!("{selector} row height {expected}"),
+            selector,
+            |bounds| (bounds.size.height.0 - expected).abs() <= 0.75,
+        )
+    }
+
+    fn wait_close_name(app: &mut Headless, selector: &str, needle: &str) -> Result<(), String> {
+        app.wait_until(
+            &format!("{selector} label contains {needle}"),
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility(Some(selector))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|node| node.name.contains(needle))
+            },
+        )
+    }
+
+    #[component]
+    fn SmallFontSplitHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("alpha.ets", "const smallFontTabProbe = 1;\n", false, true),
+            ("beta.ets", "const beta = 2;\n", false, false),
+            ("gamma.ets", "const gamma = 3;\n", false, true),
+        ]);
+        store::quick_preference(|p| {
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.small_font = false;
+            tabs.position = open_deveco_core::model::TabPosition::Top;
+            tabs.layout = TabsLayout::Scroll;
+            tabs.close_button_position = CloseButtonPosition::Right;
+            p.interface.font_size = 14;
+        });
+        store::select_file(0);
+        store::split_tab_in(2, GroupId::PRIMARY, SplitDirection::Right, true);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .child(crate::controls::secondary_button("Small On", || {
+                        set_small_font(true)
+                    }))
+                    .child(crate::controls::secondary_button("Small Off", || {
+                        set_small_font(false)
+                    }))
+                    .child(crate::controls::secondary_button("Ui 14", || {
+                        set_interface_font_size(14)
+                    }))
+                    .child(crate::controls::secondary_button("Ui 21", || {
+                        set_interface_font_size(21)
+                    })),
+            )
+            .child(text(|| {
+                format!(
+                    "small font {}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.small_font) as u8
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn small_font_shrinks_labels_rows_icons_and_close_controls_across_splits_and_scaling()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SmallFontSplitHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1300.), px(800.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:editor-tabs")?;
+        app.wait_for("id:split-editor-tabs")?;
+        app.wait_for("id:tab-title-0")?;
+        app.wait_for("id:split-tab-title-2")?;
+        app.wait_for("id:tab-unsaved")?;
+        app.wait_for("id:split-tab-unsaved")?;
+        app.wait_for("id:tab-icon-0")?;
+        app.wait_for("id:split-tab-icon-2")?;
+        app.wait_for("text:/smallFontTabProbe/")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 13.5)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 13.5)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 40.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 40.0)?;
+
+        let normal_bar = bounds_of(&app, "id:editor-tabs")?;
+        let normal_split_bar = bounds_of(&app, "id:split-editor-tabs")?;
+        let normal_item = bounds_of(&app, "id:editor-tab-0")?;
+        let normal_split_item = bounds_of(&app, "id:split-editor-tab-2")?;
+        let normal_close = bounds_of(&app, "id:close-tab-0")?;
+        let normal_split_close = bounds_of(&app, "id:split-close-tab-2")?;
+        let normal_dot = bounds_of(&app, "id:tab-unsaved")?;
+        let normal_split_dot = bounds_of(&app, "id:split-tab-unsaved")?;
+        let normal_icon = bounds_of(&app, "id:tab-icon-0")?;
+        let normal_split_icon = bounds_of(&app, "id:split-tab-icon-2")?;
+        let editor_selector = "id:workspace-editor >> text:/smallFontTabProbe/";
+        app.wait_until(
+            "small-font editor probe",
+            std::time::Duration::from_secs(2),
+            |screen| screen.span_style(editor_selector).is_ok(),
+        )?;
+        let normal_editor = app.screen().span_style(editor_selector)?;
+
+        assert!((normal_bar.size.height.0 - normal_split_bar.size.height.0).abs() <= 0.5);
+        assert!(normal_item.size.height.0 > 36.0, "{normal_item:?}");
+        assert!(normal_close.size.width.0 >= 17.5);
+        assert!(normal_dot.size.width.0 >= 6.5);
+        assert!(normal_icon.size.width.0 >= 14.5);
+
+        app.press("Small On")?;
+        app.wait_for("small font 1")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 12.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 34.0)?;
+
+        let small_bar = bounds_of(&app, "id:editor-tabs")?;
+        let small_split_bar = bounds_of(&app, "id:split-editor-tabs")?;
+        let small_item = bounds_of(&app, "id:editor-tab-0")?;
+        let small_split_item = bounds_of(&app, "id:split-editor-tab-2")?;
+        let small_close = bounds_of(&app, "id:close-tab-0")?;
+        let small_split_close = bounds_of(&app, "id:split-close-tab-2")?;
+        let small_dot = bounds_of(&app, "id:tab-unsaved")?;
+        let small_split_dot = bounds_of(&app, "id:split-tab-unsaved")?;
+        let small_icon = bounds_of(&app, "id:tab-icon-0")?;
+        let small_split_icon = bounds_of(&app, "id:split-tab-icon-2")?;
+
+        assert!(small_bar.size.height.0 < normal_bar.size.height.0 - 3.0);
+        assert!(small_split_bar.size.height.0 < normal_split_bar.size.height.0 - 3.0);
+        assert!((small_bar.size.height.0 - small_split_bar.size.height.0).abs() <= 0.5);
+        assert!(small_item.size.height.0 < normal_item.size.height.0);
+        assert!(small_split_item.size.height.0 < normal_split_item.size.height.0);
+        assert!((small_item.size.height.0 - small_split_item.size.height.0).abs() <= 0.5);
+        assert!(
+            tab_bounds_inside(small_item, small_bar, 1.0),
+            "{small_item:?} {small_bar:?}"
+        );
+        assert!(
+            tab_bounds_inside(small_split_item, small_split_bar, 1.0),
+            "{small_split_item:?} {small_split_bar:?}"
+        );
+        assert!((small_close.size.width.0 - 16.0).abs() <= 0.5);
+        assert!((small_close.size.height.0 - 16.0).abs() <= 0.5);
+        assert!((small_split_close.size.width.0 - 16.0).abs() <= 0.5);
+        assert!(small_close.size.width.0 < normal_close.size.width.0);
+        assert!(small_split_close.size.width.0 < normal_split_close.size.width.0);
+        assert!((tab_center_y(small_close) - tab_center_y(small_item)).abs() <= 1.5);
+        assert!((tab_center_y(small_split_close) - tab_center_y(small_split_item)).abs() <= 1.5);
+        assert!((small_dot.size.width.0 - 6.0).abs() <= 0.5);
+        assert!((small_dot.size.height.0 - 6.0).abs() <= 0.5);
+        assert!(small_dot.size.width.0 < normal_dot.size.width.0);
+        assert!(small_split_dot.size.width.0 < normal_split_dot.size.width.0);
+        assert!((small_split_dot.size.width.0 - 6.0).abs() <= 0.5);
+        assert!(small_icon.size.width.0 < normal_icon.size.width.0);
+        assert!((small_icon.size.width.0 - 13.0).abs() <= 0.5);
+        assert!(small_split_icon.size.width.0 < normal_split_icon.size.width.0);
+        assert!(small_dot.size.height.0 <= small_close.size.height.0);
+        let close_center = tab_center_y(small_close);
+        let split_close_center = tab_center_y(small_split_close);
+        assert!(
+            (tab_center_y(small_dot) - close_center).abs() <= 1.0,
+            "primary dirty dot is not centered with the close button"
+        );
+        assert!(
+            (tab_center_y(small_split_dot) - split_close_center).abs() <= 1.0,
+            "split dirty dot is not centered with the close button"
+        );
+        assert!(
+            (tab_center_y(small_item) - close_center).abs() <= 1.5,
+            "primary close button is not centered in the tab row"
+        );
+        assert!(
+            (tab_center_y(small_split_item) - split_close_center).abs() <= 1.5,
+            "split close button is not centered in the tab row"
+        );
+        let small_title = bounds_of(&app, "id:tab-title-0")?;
+        let split_small_title = bounds_of(&app, "id:split-tab-title-2")?;
+        assert!((tab_center_y(small_title) - close_center).abs() <= 1.5);
+        assert!((tab_center_y(split_small_title) - split_close_center).abs() <= 1.5);
+        assert!(tab_bounds_inside(small_title, small_item, 1.0));
+        assert!(tab_bounds_inside(split_small_title, small_split_item, 1.0));
+        let small_editor = app.screen().span_style(editor_selector)?;
+        assert!((small_editor.font_size.0 - normal_editor.font_size.0).abs() < 0.01);
+        assert!((small_editor.line_height.0 - normal_editor.line_height.0).abs() < 0.01);
+
+        app.set_environment("interface font size", |env| env.font_scale = 1.5)?;
+        app.press("Ui 21")?;
+        app.wait_for("small font 1")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 18.0)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 18.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 54.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 54.0)?;
+        let scaled_small_bar = bounds_of(&app, "id:editor-tabs")?;
+        let scaled_small_split_bar = bounds_of(&app, "id:split-editor-tabs")?;
+        let scaled_small_title = bounds_of(&app, "id:tab-title-0")?;
+        let scaled_small_split_title = bounds_of(&app, "id:split-tab-title-2")?;
+        assert!(scaled_small_bar.size.height.0 > small_bar.size.height.0);
+        assert!(scaled_small_bar.size.height.0 < 54.75);
+        let scaled_small_item = bounds_of(&app, "id:editor-tab-0")?;
+        let scaled_small_split_item = bounds_of(&app, "id:split-editor-tab-2")?;
+        assert!(tab_bounds_inside(
+            scaled_small_title,
+            scaled_small_item,
+            1.0
+        ));
+        assert!(tab_bounds_inside(
+            scaled_small_split_title,
+            scaled_small_split_item,
+            1.0
+        ));
+        assert!(tab_bounds_inside(scaled_small_title, scaled_small_bar, 1.0));
+        assert!(tab_bounds_inside(
+            scaled_small_split_title,
+            scaled_small_split_bar,
+            1.0
+        ));
+
+        app.press("Small Off")?;
+        app.wait_for("small font 0")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 20.25)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 20.25)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 63.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 63.0)?;
+        let scaled_normal_bar = bounds_of(&app, "id:editor-tabs")?;
+        assert!(scaled_normal_bar.size.height.0 > scaled_small_bar.size.height.0);
+        let scaled_editor = app.screen().span_style(editor_selector)?;
+        assert!((scaled_editor.font_size.0 - normal_editor.font_size.0).abs() < 0.01);
+        app.set_environment("interface font size", |env| env.font_scale = 1.0)?;
+        app.press("Ui 14")?;
+        app.wait_for("small font 0")?;
+        Ok(())
+    }
+
+    #[component]
+    fn SmallFontPositionHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            (
+                "一个非常非常长的中文文件名用于验证窄分栏标签显示.ets",
+                "const cnProbe = 1;\n",
+                false,
+                false,
+            ),
+            (
+                "очень-длинное-русское-имя-файла-для-узкой-панели-вкладок.ets",
+                "const ruProbe = 2;\n",
+                false,
+                false,
+            ),
+            (
+                "very-long-english-file-name-for-narrow-split-tab-readability-check.ets",
+                "const enProbe = 3;\n",
+                false,
+                false,
+            ),
+            (
+                "另一个同样很长的中文名称用于右侧分栏标签示例.ets",
+                "const cnSplitProbe = 4;\n",
+                false,
+                false,
+            ),
+        ]);
+        store::quick_preference(|p| {
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.small_font = false;
+            tabs.position = open_deveco_core::model::TabPosition::Top;
+            tabs.layout = TabsLayout::Squeeze;
+            tabs.close_button_position = CloseButtonPosition::Right;
+            p.interface.font_size = 14;
+        });
+        store::select_file(0);
+        store::split_tab_in(2, GroupId::PRIMARY, SplitDirection::Right, true);
+        store::move_tab(3, GroupId::PRIMARY, GroupId::SPLIT, None);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let button = |label: &'static str, run: fn()| crate::controls::secondary_button(label, run);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .child(button("Small On", || set_small_font(true)))
+                    .child(button("Small Off", || set_small_font(false)))
+                    .child(button("Pos Top", || {
+                        set_tab_position(open_deveco_core::model::TabPosition::Top)
+                    }))
+                    .child(button("Pos Bottom", || {
+                        set_tab_position(open_deveco_core::model::TabPosition::Bottom)
+                    }))
+                    .child(button("Pos Left", || {
+                        set_tab_position(open_deveco_core::model::TabPosition::Left)
+                    }))
+                    .child(button("Pos Right", || {
+                        set_tab_position(open_deveco_core::model::TabPosition::Right)
+                    }))
+                    .child(button("Pos None", || {
+                        set_tab_position(open_deveco_core::model::TabPosition::None)
+                    }))
+                    .child(button("Lang En", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::En)
+                    }))
+                    .child(button("Lang ZhCn", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::ZhCn)
+                    }))
+                    .child(button("Lang Ru", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::Ru)
+                    })),
+            )
+            .child(text(|| {
+                format!(
+                    "layout {} {:?} {:?}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.small_font) as u8,
+                    store::editor_pref(|p| p.editor_options.editor_tabs.position),
+                    store::editor_pref(|p| p.editor_options.editor_tabs.effective_layout()),
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    fn assert_small_title_readable(
+        app: &Headless,
+        title_selector: &str,
+        item_selector: &str,
+        max_width: f32,
+        label: &str,
+    ) -> Result<Bounds<Points>, String> {
+        let title = bounds_of(app, title_selector)?;
+        let item = bounds_of(app, item_selector)?;
+        assert!(
+            title.size.width.0 >= 24.0 - 0.5,
+            "{label} title is shorter than the minimum readable width: {title:?}"
+        );
+        assert!(
+            title.size.width.0 <= max_width + 1.0,
+            "{label} title exceeds its width limit: {title:?}"
+        );
+        assert!(
+            tab_bounds_inside(title, item, 1.0),
+            "{label} title escapes its tab item: {title:?} {item:?}"
+        );
+        assert!(
+            title.size.height.0 <= item.size.height.0 + 0.5,
+            "{label} title is taller than its row: {title:?} {item:?}"
+        );
+        Ok(title)
+    }
+
+    #[test]
+    fn small_font_applies_to_positions_splits_locales_and_long_names() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SmallFontPositionHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("layout 0 Top Squeeze")?;
+        app.wait_for("id:editor-tabs")?;
+        app.wait_for("id:split-editor-tabs")?;
+        app.wait_for("id:tab-title-0")?;
+        app.wait_for("id:tab-title-1")?;
+        app.wait_for("id:split-tab-title-2")?;
+        app.wait_for("id:split-tab-title-3")?;
+        for selector in [
+            "id:tab-title-0",
+            "id:tab-title-1",
+            "id:split-tab-title-2",
+            "id:split-tab-title-3",
+        ] {
+            wait_tab_font(&mut app, selector, 13.5)?;
+        }
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 40.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 40.0)?;
+        let normal_primary = assert_small_title_readable(
+            &app,
+            "id:tab-title-0",
+            "id:editor-tab-0",
+            280.0,
+            "normal primary",
+        )?;
+        let normal_split = assert_small_title_readable(
+            &app,
+            "id:split-tab-title-2",
+            "id:split-editor-tab-2",
+            280.0,
+            "normal split",
+        )?;
+        let normal_item = bounds_of(&app, "id:editor-tab-0")?;
+
+        app.press("Small On")?;
+        app.wait_for("layout 1 Top Squeeze")?;
+        for selector in [
+            "id:tab-title-0",
+            "id:tab-title-1",
+            "id:split-tab-title-2",
+            "id:split-tab-title-3",
+        ] {
+            wait_tab_font(&mut app, selector, 12.0)?;
+        }
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+        wait_tab_bar_height(&mut app, "id:split-editor-tabs", 34.0)?;
+        let small_primary = assert_small_title_readable(
+            &app,
+            "id:tab-title-0",
+            "id:editor-tab-0",
+            280.0,
+            "small primary",
+        )?;
+        let small_split = assert_small_title_readable(
+            &app,
+            "id:split-tab-title-2",
+            "id:split-editor-tab-2",
+            280.0,
+            "small split",
+        )?;
+        let small_item = bounds_of(&app, "id:editor-tab-0")?;
+        let small_split_item = bounds_of(&app, "id:split-editor-tab-2")?;
+        assert!(small_primary.size.width.0 >= normal_primary.size.width.0 - 0.5);
+        assert!(small_split.size.width.0 >= normal_split.size.width.0 - 0.5);
+        assert!(
+            small_primary.size.width.0 / 12.0 > normal_primary.size.width.0 / 13.5,
+            "small font should fit more characters in the same title limit"
+        );
+        assert!(
+            small_split.size.width.0 / 12.0 > normal_split.size.width.0 / 13.5,
+            "small split font should fit more characters in the same title limit"
+        );
+        assert!(small_item.size.height.0 < normal_item.size.height.0);
+        assert!((small_item.size.height.0 - small_split_item.size.height.0).abs() <= 0.5);
+
+        // Chinese UI locale with a long Chinese filename stays small and readable.
+        app.press("Lang ZhCn")?;
+        wait_close_name(&mut app, "id:close-tab-0", "关闭标签")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 12.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+        assert_small_title_readable(
+            &app,
+            "id:tab-title-0",
+            "id:editor-tab-0",
+            280.0,
+            "Chinese primary",
+        )?;
+        assert_small_title_readable(
+            &app,
+            "id:split-tab-title-3",
+            "id:split-editor-tab-3",
+            280.0,
+            "Chinese split",
+        )?;
+
+        // Russian UI locale with a long Russian filename remains aligned, and
+        // the preference toggles back to the standard label metrics live.
+        app.press("Lang Ru")?;
+        wait_close_name(&mut app, "id:close-tab-0", "Закрыть вкладку")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+        wait_tab_font(&mut app, "id:split-tab-title-2", 12.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+        assert_small_title_readable(
+            &app,
+            "id:tab-title-0",
+            "id:editor-tab-0",
+            280.0,
+            "Russian primary",
+        )?;
+        app.press("Small Off")?;
+        app.wait_for("layout 0 Top Squeeze")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 13.5)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 40.0)?;
+        app.press("Small On")?;
+        app.wait_for("layout 1 Top Squeeze")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+
+        // Every visible tab position keeps the compact label metrics and row.
+        for position in ["Bottom", "Left", "Right", "Top"] {
+            app.press(&format!("Pos {position}"))?;
+            let expected_layout = if matches!(position, "Left" | "Right") {
+                "Scroll"
+            } else {
+                "Squeeze"
+            };
+            app.wait_for(&format!("layout 1 {position} {expected_layout}"))?;
+            let position_name = position;
+            app.wait_until(
+                &format!("{position} tab bar placement"),
+                std::time::Duration::from_secs(2),
+                move |screen| {
+                    let Some(bar) = screen.layout("id:editor-tabs").ok().flatten() else {
+                        return false;
+                    };
+                    let Some(editor) = screen.layout("id:workspace-editor").ok().flatten() else {
+                        return false;
+                    };
+                    match position_name {
+                        "Top" => bar.bounds.bottom().0 <= editor.bounds.top().0 + 1.0,
+                        "Bottom" => editor.bounds.bottom().0 <= bar.bounds.top().0 + 1.0,
+                        "Left" => bar.bounds.right().0 <= editor.bounds.left().0 + 1.0,
+                        "Right" => editor.bounds.right().0 <= bar.bounds.left().0 + 1.0,
+                        _ => false,
+                    }
+                },
+            )?;
+            wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+            wait_tab_font(&mut app, "id:split-tab-title-2", 12.0)?;
+            let item = bounds_of(&app, "id:editor-tab-0")?;
+            assert!(
+                (item.size.height.0 - 33.0).abs() <= 0.75,
+                "{position} tab item height: {item:?}"
+            );
+            let close = bounds_of(&app, "id:close-tab-0")?;
+            assert!(
+                (close.size.width.0 - 16.0).abs() <= 0.5,
+                "{position} close width: {close:?}"
+            );
+            assert!((tab_center_y(close) - tab_center_y(item)).abs() <= 1.5);
+            let max_title = if matches!(position, "Left" | "Right") {
+                assert_vertical_tab_column(&mut app, &position.to_lowercase())?;
+                128.0
+            } else {
+                wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
+                wait_tab_bar_height(&mut app, "id:split-editor-tabs", 34.0)?;
+                280.0
+            };
+            assert_small_title_readable(
+                &app,
+                "id:tab-title-0",
+                "id:editor-tab-0",
+                max_title,
+                position,
+            )?;
+            assert_small_title_readable(
+                &app,
+                "id:split-tab-title-2",
+                "id:split-editor-tab-2",
+                max_title,
+                &format!("split {position}"),
+            )?;
+        }
+
+        // Hidden tab bars drop the visual controls but keep the stored choice
+        // when the bar returns.
+        app.press("Pos None")?;
+        app.wait_for("layout 1 None Squeeze")?;
+        app.wait_for_gone("id:editor-tabs", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:split-editor-tabs", std::time::Duration::from_secs(1))?;
+        app.press("Pos Top")?;
+        app.wait_for("layout 1 Top Squeeze")?;
+        app.wait_for("id:editor-tabs")?;
+        wait_tab_font(&mut app, "id:tab-title-0", 12.0)?;
+        wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
         Ok(())
     }
 }

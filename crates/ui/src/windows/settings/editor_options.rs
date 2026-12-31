@@ -67,6 +67,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.close_none",
             "editor_options.mark_modified",
             "editor_options.pinned_separate_row",
+            "editor_options.small_font",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -548,6 +549,7 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                         .whitespace_normal()
                 },
             ))
+            .child(tab_appearance!("small_font", small_font))
             .child(tab_appearance!("icons", icons))
             .child(tab_appearance!("extensions", extensions))
             .child(tab_appearance!("parent", parent_on_duplicate))
@@ -1468,6 +1470,17 @@ mod tests {
                                 prefs.editor_options.editor_tabs.pinned_separate_row as u8
                             })
                         )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "small font {}{}",
+                            store::editor_pref(|prefs| {
+                                prefs.editor_options.editor_tabs.small_font as u8
+                            }),
+                            store::draft_pref(|prefs| {
+                                prefs.editor_options.editor_tabs.small_font as u8
+                            })
+                        )
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -1711,6 +1724,7 @@ mod tests {
         for control in [
             "editor_options.layout",
             "editor_options.mark_modified",
+            "editor_options.small_font",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -1765,6 +1779,7 @@ mod tests {
         for control in [
             "editor_options.layout",
             "editor_options.mark_modified",
+            "editor_options.small_font",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -2928,6 +2943,77 @@ mod tests {
         choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
         ui.wait_for("tabs draft None Scroll")?;
         assert!(ui.screen().enabled("id:editor_options.tab_insertion")?);
+        Ok(())
+    }
+
+    #[test]
+    fn small_font_option_covers_visible_positions_and_preserves_hidden_state() -> Result<(), String>
+    {
+        let checked = |ui: &Headless| -> Result<bool, String> {
+            Ok(ui
+                .screen()
+                .accessibility_state("id:editor_options.small_font")?
+                .checked
+                == Some(nsh_core::Checked::True))
+        };
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("small font 00")?;
+        assert!(ui.screen().enabled("id:editor_options.small_font")?);
+        assert!(!checked(&ui)?);
+
+        ui.press("id:editor_options.small_font")?;
+        ui.wait_for("small font 01")?;
+        assert!(checked(&ui)?);
+
+        for position in ["Left", "Right"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} Scroll"))?;
+            assert!(
+                ui.screen().enabled("id:editor_options.small_font")?,
+                "{position} tab labels must accept the small-font option"
+            );
+            assert!(checked(&ui)?, "{position} must keep the drafted checkbox");
+        }
+        for position in ["Top", "Bottom"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} Scroll"))?;
+            assert!(
+                ui.screen().enabled("id:editor_options.small_font")?,
+                "{position} tab labels must accept the small-font option"
+            );
+            assert!(checked(&ui)?);
+        }
+
+        ui.press("Apply edits")?;
+        ui.wait_for("small font 11")?;
+        ui.wait_for("tabs saved Bottom Scroll")?;
+        ui.wait_for("Saved")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
+        ui.wait_for("tabs draft None Scroll")?;
+        ui.wait_for("id:editor_options.tab_bar_hidden")?;
+        assert!(
+            !ui.screen().enabled("id:editor_options.small_font")?,
+            "hidden tab bars must disable the small-font option"
+        );
+        assert!(checked(&ui)?, "hidden placement must keep the saved choice");
+        ui.wait_for("small font 11")?;
+        assert!(ui.press("id:editor_options.small_font").is_err());
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Top")?;
+        ui.wait_for("tabs draft Top Scroll")?;
+        assert!(ui.screen().enabled("id:editor_options.small_font")?);
+        assert!(checked(&ui)?);
+        ui.press("id:editor_options.small_font")?;
+        ui.wait_for("small font 10")?;
+        ui.press("Discard edits")?;
+        ui.wait_for("small font 11")?;
+        ui.press("Tabs page")?;
+        ui.wait_for("small font 11")?;
+        ui.wait_for("tabs saved Bottom Scroll")?;
+        ui.wait_for("tabs draft Bottom Scroll")?;
+        assert!(checked(&ui)?);
+
         Ok(())
     }
 }

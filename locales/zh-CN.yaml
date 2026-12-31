@@ -6144,6 +6144,7 @@ editor_options:
   close_none: "无"
   mark_modified: "标记已修改的文件"
   pinned_separate_row: "在单独一行中显示固定标签页"
+  small_font: "标签使用小字体"
   icons: "显示文件图标"
   extensions: "显示文件扩展名"
   parent: "同名文件显示所在目录"

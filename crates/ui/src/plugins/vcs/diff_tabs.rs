@@ -603,12 +603,18 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                         activate(split, true)
                     }
                 })
-                .child(lucide_icon(Lucide::GitCompare, 15., || color(theme().ring)))
+                .child(crate::controls::reactive_lucide_icon(
+                    Lucide::GitCompare,
+                    crate::theme::display::editor_tab_icon_size,
+                    || color(theme().ring),
+                ))
                 .child(
                     text(SharedString::from(title))
                         .max_w(px(228.))
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(move || {
+                            px(crate::theme::display::editor_tab_overlay_label_size())
+                        })
                         .text_color(|| theme().foreground),
                 )
         })
