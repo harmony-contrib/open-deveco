@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::hint_tooltip;
+use crate::controls::{hint_tooltip, wrapping_checkbox};
 use crate::store::assistant_draft::{
     AssistantFormDraft, AssistantTransport as Transport, credential_label, credential_notice,
 };
@@ -258,11 +258,14 @@ fn form_with(
                 |d| &d.completion,
                 |d, v| d.completion = v,
             ))
-            .child(scope_chip(
-                tr("ai.completion_imports"),
-                move || draft.with(|d| d.imports),
-                move || edit_draft(draft, settings_window, |d| d.imports = !d.imports),
-            ))
+            .child(
+                wrapping_checkbox(
+                    tr("ai.completion_imports"),
+                    move || draft.with(|d| d.imports),
+                    move |on| edit_draft(draft, settings_window, |d| d.imports = on),
+                )
+                .test_id("ai.completion_imports"),
+            )
             .child(draft_field(
                 "ai.max_turns",
                 draft,

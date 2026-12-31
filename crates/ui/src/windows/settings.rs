@@ -5798,4 +5798,279 @@ mod tests {
         wait_for_channel_label(&mut app, "Release Channel")?;
         Ok(())
     }
+
+    const ASSISTANT_LOCALE_STRIP_HEIGHT: f32 = 36.0;
+
+    #[derive(Clone, Copy)]
+    struct AssistantLocaleCase {
+        lang: crate::i18n::LanguageOption,
+        button_id: &'static str,
+        imports: &'static str,
+    }
+
+    const ASSISTANT_LOCALES: [AssistantLocaleCase; 3] = [
+        AssistantLocaleCase {
+            lang: crate::i18n::LanguageOption::En,
+            button_id: "assistant.locale.en",
+            imports: "Share imported names and kinds from open files (up to 1 KiB)",
+        },
+        AssistantLocaleCase {
+            lang: crate::i18n::LanguageOption::Ru,
+            button_id: "assistant.locale.ru",
+            imports: "Передавать имена и типы импортированных символов из открытых файлов (до 1 КиБ)",
+        },
+        AssistantLocaleCase {
+            lang: crate::i18n::LanguageOption::ZhCn,
+            button_id: "assistant.locale.zh-cn",
+            imports: "补全时附带来自已打开文件的导入符号名称和类型（最多 1 KiB）",
+        },
+    ];
+
+    fn assistant_locale_strip() -> View {
+        let mut strip = view()
+            .test_id("assistant.locales")
+            .h(px(ASSISTANT_LOCALE_STRIP_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2();
+        for (id, lang) in [
+            ("assistant.locale.en", crate::i18n::LanguageOption::En),
+            ("assistant.locale.ru", crate::i18n::LanguageOption::Ru),
+            ("assistant.locale.zh-cn", crate::i18n::LanguageOption::ZhCn),
+        ] {
+            strip = strip.child(
+                secondary_button(lang.tag(), move || crate::i18n::apply_locale(lang)).test_id(id),
+            );
+        }
+        strip
+    }
+
+    #[component]
+    fn AssistantSettingsLayoutFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::select_settings_page(SettingsPage::Assistant);
+        view()
+            .size_full()
+            .flex_col()
+            .child(assistant_locale_strip())
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    struct AssistantImportsLayout {
+        checkbox: nsh_core::geometry::Bounds<Points>,
+        label: nsh_core::geometry::Bounds<Points>,
+        indicator: nsh_core::geometry::Bounds<Points>,
+    }
+
+    fn assistant_imports_layout(
+        app: &Headless,
+        label: &str,
+    ) -> Result<AssistantImportsLayout, String> {
+        let nodes = app.screen().layout_nodes();
+        let root = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("ai.completion_imports"))
+            .ok_or_else(|| "missing completion imports checkbox".to_owned())?;
+        let label_node = nodes
+            .iter()
+            .filter(|node| layout_node_is_descendant(&nodes, node, root.id))
+            .find(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|text| text.text.text == label)
+            })
+            .ok_or_else(|| format!("missing completion imports label {label:?}"))?;
+        let indicator = nodes
+            .iter()
+            .find(|node| node.parent == root.id && node.text.is_none())
+            .ok_or_else(|| "missing completion imports indicator".to_owned())?;
+        Ok(AssistantImportsLayout {
+            checkbox: root.bounds,
+            label: label_node.bounds,
+            indicator: indicator.bounds,
+        })
+    }
+
+    #[test]
+    fn assistant_completion_imports_wraps_and_toggles_from_label_across_locales_widths_and_text_scale()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<AssistantSettingsLayoutFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = Size::new(px(720.), px(560. + ASSISTANT_LOCALE_STRIP_HEIGHT));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("id:settings-page-scroll")?;
+        app.wait_for("id:ai.completion_imports")?;
+
+        for locale in ASSISTANT_LOCALES {
+            app.press(locale.button_id)?;
+            app.wait_for(&format!("text:{}", locale.imports))?;
+            for (width, height) in [(720.0_f32, 560.0_f32), (980.0, 750.0)] {
+                for scale in [1.0_f32, 2.0] {
+                    app.set_environment("interface font size", |env| env.font_scale = scale)?;
+                    app.set_viewport(Size::new(
+                        px(width),
+                        px(height + ASSISTANT_LOCALE_STRIP_HEIGHT),
+                    ))?;
+                    app.wait_for("id:ai.completion_imports")?;
+                    app.wait_until(
+                        &format!(
+                            "{} completion imports at {width}x{height} scale {scale}",
+                            locale.lang.tag()
+                        ),
+                        std::time::Duration::from_secs(2),
+                        |screen| {
+                            screen
+                                .span_style(&format!("text:{}", locale.imports))
+                                .is_ok_and(|style| (style.font_size.0 - 13.0 * scale).abs() < 0.5)
+                        },
+                    )?;
+                    reveal_in_scroll(
+                        &mut app,
+                        "id:settings-page-scroll",
+                        "id:ai.completion_imports",
+                    )?;
+
+                    let checkbox_layout = app
+                        .screen()
+                        .layout("id:ai.completion_imports")?
+                        .ok_or_else(|| "missing completion imports checkbox layout".to_owned())?;
+                    assert!(
+                        !checkbox_layout.clipped,
+                        "{}: completion imports checkbox clipped at {width}x{height} scale {scale}: {:?}",
+                        locale.lang.tag(),
+                        checkbox_layout.bounds
+                    );
+                    let scroll = app
+                        .screen()
+                        .layout("id:settings-page-scroll")?
+                        .ok_or_else(|| "missing settings page scroll".to_owned())?;
+                    let layout = assistant_imports_layout(&app, locale.imports)?;
+                    assert_inside(
+                        "settings page scroll",
+                        scroll.bounds,
+                        "completion imports checkbox",
+                        layout.checkbox,
+                    );
+                    assert_inside(
+                        "completion imports checkbox",
+                        layout.checkbox,
+                        "completion imports label",
+                        layout.label,
+                    );
+                    assert_inside(
+                        "completion imports checkbox",
+                        layout.checkbox,
+                        "completion imports indicator",
+                        layout.indicator,
+                    );
+                    assert_inside(
+                        "settings page scroll",
+                        scroll.bounds,
+                        "completion imports label",
+                        layout.label,
+                    );
+                    assert!(
+                        layout.checkbox.left() >= px(-0.5)
+                            && layout.checkbox.right() <= px(width + 0.5),
+                        "{}: completion imports checkbox leaves viewport at {width}x{height} scale {scale}: {:?}",
+                        locale.lang.tag(),
+                        layout.checkbox
+                    );
+                    assert!(
+                        layout.label.right() - px(0.5) <= layout.checkbox.right()
+                            && layout.label.bottom() - px(0.5) <= layout.checkbox.bottom(),
+                        "{}: completion imports label escapes its row at {width}x{height} scale {scale}: {:?} in {:?}",
+                        locale.lang.tag(),
+                        layout.label,
+                        layout.checkbox
+                    );
+
+                    let style = app
+                        .screen()
+                        .span_style(&format!("text:{}", locale.imports))?;
+                    let line_height = if style.line_height.0 > 0.0 {
+                        style.line_height.0
+                    } else {
+                        style.font_size.0 * 1.25
+                    };
+                    assert!(
+                        layout.checkbox.size.height.0 + 0.5 >= layout.label.size.height.0,
+                        "{}: row did not grow around its label at {width}x{height} scale {scale}: {:?} in {:?}",
+                        locale.lang.tag(),
+                        layout.label,
+                        layout.checkbox
+                    );
+                    // The headless text engine advances every glyph by the same
+                    // width, so the short Chinese label only breaks at narrow
+                    // widths once the text scale doubles.
+                    let must_wrap = scale > 1.0
+                        || matches!(
+                            locale.lang,
+                            crate::i18n::LanguageOption::En | crate::i18n::LanguageOption::Ru
+                        );
+                    if width <= 720.0 && must_wrap {
+                        assert!(
+                            layout.label.size.height.0 > line_height * 1.5,
+                            "{}: completion imports label did not wrap at {width}x{height} scale {scale}: {:?} line {line_height}",
+                            locale.lang.tag(),
+                            layout.label
+                        );
+                    }
+                    let first_line_center = layout.label.top().0 + line_height / 2.0;
+                    let indicator_center =
+                        layout.indicator.top().0 + layout.indicator.size.height.0 / 2.0;
+                    assert!(
+                        (indicator_center - first_line_center).abs() <= 2.0,
+                        "{}: checkbox is not aligned with the first label line at {width}x{height} scale {scale}: indicator {indicator_center} vs line {first_line_center} ({:?} {:?})",
+                        locale.lang.tag(),
+                        layout.indicator,
+                        layout.label
+                    );
+
+                    let before = app
+                        .screen()
+                        .accessibility_state("id:ai.completion_imports")?
+                        .checked
+                        .ok_or_else(|| {
+                            "completion imports checkbox has no checked state".to_owned()
+                        })?;
+                    let expected = if before == nsh_core::Checked::True {
+                        nsh_core::Checked::False
+                    } else {
+                        nsh_core::Checked::True
+                    };
+                    app.press(&format!("text:{}", locale.imports))?;
+                    app.wait_until(
+                        &format!(
+                            "{} completion imports toggled by label at {width}x{height} scale {scale}",
+                            locale.lang.tag()
+                        ),
+                        std::time::Duration::from_secs(2),
+                        |screen| {
+                            screen
+                                .accessibility_state("id:ai.completion_imports")
+                                .is_ok_and(|state| state.checked == Some(expected))
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
