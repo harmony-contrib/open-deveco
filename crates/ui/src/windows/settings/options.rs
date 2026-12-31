@@ -81,6 +81,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.copy_profile",
             "editor_options.rename_profile",
             "editor_options.delete_profile",
+            "editor_options.export_profile",
+            "editor_options.import_profile",
         ],
         Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         ArkUiX => &[
@@ -1400,6 +1402,7 @@ fn inspections() -> View {
     if store::current_screen() != store::AppScreen::Workspace {
         return view().w_full().child(project_required());
     }
+    profiles::reset_transfer();
     let rules = quality::inspections();
     let scopes_open: Signal<bool> = signal(false);
     let panel = view()
@@ -1890,7 +1893,8 @@ mod tests {
                     }))
                     .child(text(|| {
                         format!("Spelling {}", store::preferences().spell_enabled)
-                    })),
+                    }))
+                    .child(text(profile_probe)),
             )
             .child(when(store::show_settings_modal, move || {
                 dynamic(move || {
@@ -1917,6 +1921,34 @@ mod tests {
                     })
                 })
             }))
+    }
+
+    fn profile_probe() -> String {
+        let root = store::current_project_root();
+        let draft = store::draft_pref(|prefs| prefs.inspection_profiles.get(&root).cloned())
+            .unwrap_or_default();
+        let saved = store::preferences()
+            .inspection_profiles
+            .get(&root)
+            .cloned()
+            .unwrap_or_default();
+        if draft.named.is_empty() && saved.named.is_empty() {
+            return String::new();
+        }
+        let mobile = draft.named.get("Mobile");
+        let rule = mobile
+            .and_then(|rules| rules.get("arkts-no-var"))
+            .map(|over| (over.enabled, over.severity));
+        format!(
+            "profile-probe mobile={} tablet={} active_mobile={} policy={} rule={:?} saved_mobile={} saved_tablet={}",
+            draft.named.contains_key("Mobile"),
+            draft.named.contains_key("Tablet"),
+            draft.active == open_deveco_core::model::InspectionProfile::Named("Mobile".into()),
+            draft.disable_new_rules(&draft.active),
+            rule,
+            saved.named.contains_key("Mobile"),
+            saved.named.contains_key("Tablet"),
+        )
     }
 
     fn fixture() -> Headless {
@@ -2065,6 +2097,179 @@ mod tests {
         ui.press("Default")?;
         ui.wait_for("Default")?;
         assert!(!checked(&ui)?);
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_profile_import_previews_conflicts_unknown_rules_errors_and_cancels()
+    -> Result<(), String> {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let source = folder.path().join("mobile.json");
+        let mut overrides = open_deveco_core::model::InspectionOverrides::new();
+        overrides.insert(
+            "arkts-no-var".into(),
+            open_deveco_core::model::InspectionRuleOverride {
+                enabled: false,
+                severity: DiagnosticSeverity::Error,
+                scopes: Vec::new(),
+            },
+        );
+        overrides.insert(
+            "arkts-future".into(),
+            open_deveco_core::model::InspectionRuleOverride {
+                enabled: true,
+                severity: DiagnosticSeverity::Warning,
+                scopes: Vec::new(),
+            },
+        );
+        let document =
+            open_deveco_core::InspectionProfileDocument::from_overrides("Mobile", true, &overrides);
+        std::fs::write(
+            &source,
+            document.to_json().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let invalid = folder.path().join("broken.json");
+        std::fs::write(
+            &invalid,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Broken","rules":[]}"#,
+        )
+        .map_err(|error| error.to_string())?;
+
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections.disable-new")?;
+
+        // A valid file opens a preview with source, rules, unknown rules and policy.
+        ui.on_pick_paths(vec![source.clone()])?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Import Profile…")?;
+        ui.wait_for("id:inspection.profile.import.name")?;
+        ui.wait_for("Unknown rules (1)")?;
+        ui.wait_for("arkts-future")?;
+        ui.wait_for("2 rule override(s)")?;
+        ui.wait_for("New rules start disabled in this profile.")?;
+        assert_eq!(
+            ui.screen()
+                .input_text("id:inspection.profile.import.name")?,
+            Some("Mobile")
+        );
+        ui.press("id:inspection.profile.import.confirm")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.import.name",
+            std::time::Duration::from_secs(2),
+        )?;
+        ui.wait_for("Unsaved")?;
+        let imported = "profile-probe mobile=true tablet=false active_mobile=true policy=true rule=Some((false, Error)) saved_mobile=false saved_tablet=false";
+        ui.wait_until(
+            "imported profile draft",
+            std::time::Duration::from_secs(2),
+            |screen| screen.texts().iter().any(|text| text.contains(imported)),
+        )?;
+
+        // Importing the same name reports the conflict and cannot overwrite it.
+        ui.on_pick_paths(vec![source.clone()])?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Import Profile…")?;
+        ui.wait_for("id:inspection.profile.import.name")?;
+        ui.wait_for("A profile with this name already exists. Choose a different name.")?;
+        assert!(
+            !ui.screen()
+                .enabled("id:inspection.profile.import.confirm")?
+        );
+        ui.clear("id:inspection.profile.import.name")?;
+        ui.type_text("id:inspection.profile.import.name", "Tablet")?;
+        ui.wait_for_gone(
+            "A profile with this name already exists. Choose a different name.",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(
+            ui.screen()
+                .enabled("id:inspection.profile.import.confirm")?
+        );
+        ui.press("id:inspection.profile.import.cancel")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.import.name",
+            std::time::Duration::from_secs(1),
+        )?;
+        let after_cancel = "profile-probe mobile=true tablet=false active_mobile=true policy=true rule=Some((false, Error)) saved_mobile=false saved_tablet=false";
+        assert!(
+            ui.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains(after_cancel))
+        );
+
+        // Format errors stay in a dismissible dialog and leave profiles untouched.
+        ui.on_pick_paths(vec![invalid])?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Import Profile…")?;
+        ui.wait_for("id:inspection.profile.import.error")?;
+        ui.wait_for("Cannot import this inspection profile.")?;
+        ui.press("id:inspection.profile.import.close")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.import.error",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(
+            ui.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains(after_cancel))
+        );
+
+        // Cancelling Settings discards the imported profile and its policy.
+        ui.press("Discard edits")?;
+        ui.wait_for("Saved")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")?;
+        ui.wait_until(
+            "imported profile discarded",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                !screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.contains("mobile=true"))
+            },
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_profile_export_writes_the_active_profile() -> Result<(), String> {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let target = folder.path().join("Project Default.json");
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections.disable-new")?;
+        // The policy includes every known rule in the exported document.
+        ui.press("id:inspections.disable-new")?;
+        ui.wait_for("Unsaved")?;
+
+        ui.on_pick_save_path(Some(target.clone()))?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Export Profile…")?;
+        let path = target.clone();
+        ui.wait_until(
+            "inspection profile export",
+            std::time::Duration::from_secs(2),
+            move |_| path.exists(),
+        )?;
+        let exported = open_deveco_core::InspectionProfileDocument::parse_json(
+            &std::fs::read_to_string(&target).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(exported.name, "Project Default");
+        assert!(exported.disable_new_rules);
+        assert_eq!(exported.rules.len(), 1);
+        assert!(exported.rules["arkts-no-var"].enabled);
+        assert_eq!(
+            exported.rules["arkts-no-var"].severity,
+            DiagnosticSeverity::Warning
+        );
         Ok(())
     }
 

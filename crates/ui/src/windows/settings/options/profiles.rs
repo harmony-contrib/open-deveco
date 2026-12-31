@@ -1,10 +1,16 @@
 //! Inspection profiles have their own picker and name dialog within Settings.
 use super::*;
-use crate::controls::{icon_menu, icon_menu_radio_action};
+use crate::controls::{icon_menu, icon_menu_radio_action, menu_divider};
 use open_deveco_core::model::InspectionProfile;
 use quality::profiles as model;
 
+mod transfer;
+
 type Rules = Signal<quality::Draft<Vec<open_deveco_core::LintRuleInfo>>>;
+
+pub(super) fn reset_transfer() {
+    transfer::reset();
+}
 
 fn name(id: &InspectionProfile) -> SharedString {
     match id {
@@ -19,6 +25,8 @@ enum Action {
     Copy,
     Rename,
     Delete,
+    Export,
+    Import,
 }
 impl Action {
     fn key(self) -> &'static str {
@@ -26,6 +34,8 @@ impl Action {
             Self::Copy => "editor_options.copy_profile",
             Self::Rename => "editor_options.rename_profile",
             Self::Delete => "editor_options.delete_profile",
+            Self::Export => "editor_options.export_profile",
+            Self::Import => "editor_options.import_profile",
         }
     }
 }
@@ -59,6 +69,14 @@ pub(super) fn bar(rules: Rules) -> View {
                 .disabled(move || action != Action::Copy && disabled()),
         );
     }
+    menu = menu
+        .child(menu_divider())
+        .child(menu_action(tr(Action::Export.key()), move || {
+            transfer::export(rules)
+        }))
+        .child(menu_action(tr(Action::Import.key()), move || {
+            transfer::open_import(rules)
+        }));
     view()
         .w_full()
         .flex_row()
@@ -67,6 +85,7 @@ pub(super) fn bar(rules: Rules) -> View {
         .child(text(tr("editor_options.profile")).text_size(px(13.)))
         .child(view().min_w(px(0.)).child(selector))
         .child(menu)
+        .child(transfer::dialog(rules))
         .child(tool_window(
             "settings-inspection-profile",
             WindowKind::Dialog,
@@ -118,7 +137,7 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
     } else {
         String::new()
     });
-    let invalid = move || action != Action::Delete && !model::name_available(&input.get());
+    let invalid = move || action != Action::Delete && model::name_issue(&input.get()).is_some();
     let confirm = move || {
         if invalid() {
             return;
@@ -168,11 +187,15 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
             )
             .child(when(
                 move || !input.get().trim().is_empty() && invalid(),
-                || {
-                    text(tr("editor_options.invalid_profile"))
-                        .text_size(px(12.))
-                        .text_color(|| theme().destructive)
-                        .whitespace_normal()
+                move || {
+                    text(move || {
+                        input
+                            .with(|value| model::name_issue(value).map(|key| tr(key)()))
+                            .unwrap_or_default()
+                    })
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+                    .whitespace_normal()
                 },
             ));
     }

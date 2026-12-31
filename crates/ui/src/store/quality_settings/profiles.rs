@@ -4,7 +4,9 @@ use super::*;
 use crate::store;
 use open_deveco_core::{
     CoreError, IdePreferences,
-    model::{InspectionOverrides, InspectionProfile, InspectionProfiles},
+    model::{
+        InspectionOverrides, InspectionProfile, InspectionProfileDocument, InspectionProfiles,
+    },
 };
 
 type Rules = Signal<Draft<Vec<LintRuleInfo>>>;
@@ -56,12 +58,27 @@ fn capture(rules: &[LintRuleInfo], disable_new: bool) -> InspectionOverrides {
         .collect()
 }
 
+fn known_codes(rules: Rules) -> std::collections::BTreeSet<String> {
+    rules.with_untracked(|draft| draft.value.iter().map(|rule| rule.code.clone()).collect())
+}
+
+/// Replace known rule overrides while preserving rules unknown to this project.
+fn merge_snapshot(
+    slot: &mut InspectionOverrides,
+    known: &std::collections::BTreeSet<String>,
+    snapshot: InspectionOverrides,
+) {
+    slot.retain(|code, _| !known.contains(code));
+    slot.extend(snapshot);
+}
+
 fn park(profiles: &mut InspectionProfiles, rules: Rules) {
     let id = profiles.active.clone();
     let disable_new = profiles.disable_new_rules(&id);
+    let known = known_codes(rules);
     let snapshot = rules.with_untracked(|draft| capture(&draft.value, disable_new));
     if let Some(slot) = profiles.overrides_mut(&id) {
-        *slot = snapshot;
+        merge_snapshot(slot, &known, snapshot);
     }
 }
 
@@ -74,15 +91,18 @@ pub(crate) fn sync_active(rules: Rules) {
     if !profiles.disable_new_rules(&id) {
         return;
     }
+    let known = known_codes(rules);
     let next = rules.with_untracked(|draft| capture(&draft.value, true));
+    let mut merged = profiles.overrides(&id).cloned().unwrap_or_default();
+    merge_snapshot(&mut merged, &known, next);
     match profiles.overrides_mut(&id) {
-        Some(slot) if *slot == next => return,
-        Some(slot) => *slot = next,
+        Some(slot) if *slot == merged => return,
+        Some(slot) => *slot = merged,
         None => {
             let InspectionProfile::Named(name) = &id else {
                 return;
             };
-            profiles.named.insert(name.clone(), next);
+            profiles.named.insert(name.clone(), merged);
         }
     }
     edit(profiles);
@@ -140,9 +160,10 @@ pub(crate) fn set_disable_new(rules: Rules, disable: bool) {
         return;
     }
     profiles.set_disable_new_rules(&id, disable);
+    let known = known_codes(rules);
     let next = rules.with_untracked(|draft| capture(&draft.value, disable));
     match profiles.overrides_mut(&id) {
-        Some(slot) => *slot = next,
+        Some(slot) => merge_snapshot(slot, &known, next),
         None => {
             if let InspectionProfile::Named(name) = &id {
                 profiles.named.insert(name.clone(), next);
@@ -158,21 +179,33 @@ pub(crate) fn select(rules: Rules, id: InspectionProfile) {
         return;
     }
     let disable_new = profiles.disable_new_rules(&id);
+    let known = known_codes(rules);
     let Some(snapshot) = profiles.overrides_mut(&id).map(std::mem::take) else {
         return;
     };
+    let unknown: InspectionOverrides = snapshot
+        .iter()
+        .filter(|(code, _)| !known.contains(*code))
+        .map(|(code, value)| (code.clone(), value.clone()))
+        .collect();
     park(&mut profiles, rules);
-    profiles.active = id;
+    profiles.active = id.clone();
     apply(rules, snapshot, disable_new);
+    if !unknown.is_empty()
+        && let Some(slot) = profiles.overrides_mut(&id)
+    {
+        *slot = unknown;
+    }
     edit(profiles);
 }
 
-pub(crate) fn name_available(raw: &str) -> bool {
+/// Why a profile name cannot be used, or `None` when it is free.
+pub(crate) fn name_issue(raw: &str) -> Option<&'static str> {
     let candidate = raw.trim().to_lowercase();
-    !candidate.is_empty()
-        && !candidate.chars().any(char::is_control)
-        && candidate.chars().count() <= 100
-        && ![
+    if candidate.is_empty()
+        || candidate.chars().any(char::is_control)
+        || candidate.chars().count() > 100
+        || [
             "project default",
             "default",
             nsh_core::t!("editor_options.project").as_str(),
@@ -180,10 +213,71 @@ pub(crate) fn name_available(raw: &str) -> bool {
         ]
         .iter()
         .any(|s| s.to_lowercase() == candidate)
-        && !current()
-            .named
-            .keys()
-            .any(|key| key.to_lowercase() == candidate)
+    {
+        return Some("editor_options.invalid_profile");
+    }
+    if current()
+        .named
+        .keys()
+        .any(|key| key.to_lowercase() == candidate)
+    {
+        return Some("editor_options.profile_name_conflict");
+    }
+    None
+}
+
+pub(crate) fn name_available(raw: &str) -> bool {
+    name_issue(raw).is_none()
+}
+
+fn portable_name(id: &InspectionProfile) -> String {
+    match id {
+        InspectionProfile::Project => "Project Default".into(),
+        InspectionProfile::Default => "Default".into(),
+        InspectionProfile::Named(name) => name.clone(),
+    }
+}
+
+/// Snapshot the active profile including rule edits not yet applied, while
+/// keeping unknown rule overrides already stored in that profile.
+pub(crate) fn export_document(rules: Rules) -> InspectionProfileDocument {
+    let profiles = current();
+    let id = profiles.active.clone();
+    let disable_new = profiles.disable_new_rules(&id);
+    let mut overrides = profiles.overrides(&id).cloned().unwrap_or_default();
+    let known = rules.with_untracked(|draft| {
+        draft
+            .value
+            .iter()
+            .map(|rule| rule.code.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    overrides.retain(|code, _| !known.contains(code));
+    let captured = rules.with_untracked(|draft| capture(&draft.value, disable_new));
+    overrides.extend(captured);
+    InspectionProfileDocument::from_overrides(portable_name(&id), disable_new, &overrides)
+}
+
+/// Add an imported named profile to the preferences draft and make it active.
+/// Returns `false` without changes when the name is unavailable.
+pub(crate) fn import_profile(
+    rules: Rules,
+    raw_name: &str,
+    overrides: InspectionOverrides,
+    disable_new: bool,
+) -> bool {
+    if name_issue(raw_name).is_some() {
+        return false;
+    }
+    let name = raw_name.trim().to_owned();
+    let mut profiles = current();
+    park(&mut profiles, rules);
+    profiles.named.insert(name.clone(), overrides.clone());
+    profiles.set_disable_new_rules(&InspectionProfile::Named(name.clone()), disable_new);
+    profiles.active = InspectionProfile::Named(name);
+    apply(rules, overrides, disable_new);
+    edit(profiles);
+    true
 }
 
 pub(crate) fn create(rules: Rules, raw: &str, rename: bool) {

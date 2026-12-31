@@ -457,6 +457,160 @@ pub struct InspectionProfiles {
     pub named_disable_new: BTreeMap<String, bool>,
 }
 
+/// Portable single-profile document exchanged through Export/Import Profile.
+pub const INSPECTION_PROFILE_FORMAT: &str = "open-deveco-inspection-profile";
+pub const INSPECTION_PROFILE_VERSION: u8 = 1;
+pub const MAX_INSPECTION_PROFILE_RULES: usize = 4096;
+const MAX_INSPECTION_PROFILE_NAME: usize = 100;
+const MAX_INSPECTION_PROFILE_CODE: usize = 256;
+const MAX_INSPECTION_PROFILE_SCOPES: usize = 64;
+const MAX_INSPECTION_PROFILE_FILES: usize = 64;
+const MAX_INSPECTION_PROFILE_PATTERN: usize = 256;
+
+/// One rule override stored inside an exported inspection profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectionProfileRule {
+    pub enabled: bool,
+    pub severity: crate::DiagnosticSeverity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<crate::LintRuleScope>,
+}
+
+/// Self-describing JSON document for one inspection profile. The format tag
+/// and version keep unrelated JSON files from being accepted as profiles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectionProfileDocument {
+    pub format: String,
+    pub version: u8,
+    pub name: String,
+    #[serde(default)]
+    pub disable_new_rules: bool,
+    #[serde(default)]
+    pub rules: BTreeMap<String, InspectionProfileRule>,
+}
+
+fn invalid_profile(reason: impl std::fmt::Display) -> crate::CoreError {
+    crate::CoreError::InvalidInput(format!("Invalid inspection profile: {}", reason))
+}
+
+impl InspectionProfileDocument {
+    pub fn from_overrides(
+        name: impl Into<String>,
+        disable_new_rules: bool,
+        overrides: &InspectionOverrides,
+    ) -> Self {
+        let rules = overrides
+            .iter()
+            .map(|(code, rule)| {
+                (
+                    code.clone(),
+                    InspectionProfileRule {
+                        enabled: rule.enabled,
+                        severity: rule.severity,
+                        scopes: rule.scopes.clone(),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            format: INSPECTION_PROFILE_FORMAT.into(),
+            version: INSPECTION_PROFILE_VERSION,
+            name: name.into(),
+            disable_new_rules,
+            rules,
+        }
+    }
+
+    pub fn overrides(&self) -> InspectionOverrides {
+        self.rules
+            .iter()
+            .map(|(code, rule)| {
+                (
+                    code.clone(),
+                    InspectionRuleOverride {
+                        enabled: rule.enabled,
+                        severity: rule.severity,
+                        scopes: rule.scopes.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn validate(&self) -> crate::CoreResult<()> {
+        if self.format != INSPECTION_PROFILE_FORMAT {
+            return Err(invalid_profile(format!(
+                "unsupported format {:?}",
+                self.format
+            )));
+        }
+        if self.version != INSPECTION_PROFILE_VERSION {
+            return Err(invalid_profile(format!(
+                "unsupported version {}",
+                self.version
+            )));
+        }
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > MAX_INSPECTION_PROFILE_NAME
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(invalid_profile(
+                "name must contain 1 to 100 characters without control characters",
+            ));
+        }
+        if self.rules.len() > MAX_INSPECTION_PROFILE_RULES {
+            return Err(invalid_profile(format!(
+                "at most {MAX_INSPECTION_PROFILE_RULES} rules are supported"
+            )));
+        }
+        for (code, rule) in &self.rules {
+            if code.trim().is_empty()
+                || code.chars().count() > MAX_INSPECTION_PROFILE_CODE
+                || code.chars().any(char::is_control)
+            {
+                return Err(invalid_profile(
+                    "rule codes must be non-empty and without control characters",
+                ));
+            }
+            if rule.scopes.len() > MAX_INSPECTION_PROFILE_SCOPES {
+                return Err(invalid_profile(format!(
+                    "rule {code} has more than {MAX_INSPECTION_PROFILE_SCOPES} scopes"
+                )));
+            }
+            for scope in &rule.scopes {
+                if scope.files.is_empty()
+                    || scope.files.len() > MAX_INSPECTION_PROFILE_FILES
+                    || scope.files.iter().any(|pattern| {
+                        pattern.trim().is_empty()
+                            || pattern.chars().count() > MAX_INSPECTION_PROFILE_PATTERN
+                            || pattern.chars().any(char::is_control)
+                    })
+                {
+                    return Err(invalid_profile(format!(
+                        "rule {code} has an invalid scope pattern"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse and validate a JSON document read from an import file.
+    pub fn parse_json(source: &str) -> crate::CoreResult<Self> {
+        let document: Self = serde_json::from_str(source).map_err(invalid_profile)?;
+        document.validate()?;
+        Ok(document)
+    }
+
+    /// Validate and serialize a document written to an export file.
+    pub fn to_json(&self) -> crate::CoreResult<String> {
+        self.validate()?;
+        serde_json::to_string_pretty(self).map_err(invalid_profile)
+    }
+}
+
 impl InspectionProfiles {
     /// Snapshot stored for `id`. Only `Project` and `Default` always exist.
     pub fn overrides(&self, id: &InspectionProfile) -> Option<&InspectionOverrides> {
@@ -504,6 +658,81 @@ impl InspectionProfiles {
 #[cfg(test)]
 mod inspection_profile_tests {
     use super::*;
+
+    #[test]
+    fn portable_profile_document_round_trips_overrides_and_policy() {
+        let mut overrides = InspectionOverrides::new();
+        overrides.insert(
+            "arkts-no-var".into(),
+            InspectionRuleOverride {
+                enabled: false,
+                severity: crate::DiagnosticSeverity::Error,
+                scopes: vec![crate::LintRuleScope {
+                    files: vec!["tests/**".into()],
+                    enabled: true,
+                    severity: crate::DiagnosticSeverity::Information,
+                }],
+            },
+        );
+        let document = InspectionProfileDocument::from_overrides("Mobile", true, &overrides);
+        let json = document.to_json().unwrap();
+        let restored = InspectionProfileDocument::parse_json(&json).unwrap();
+        assert_eq!(restored.name, "Mobile");
+        assert!(restored.disable_new_rules);
+        assert_eq!(restored.overrides(), overrides);
+        assert_eq!(
+            restored.to_json().unwrap(),
+            json,
+            "exercises deterministic rule ordering"
+        );
+    }
+
+    #[test]
+    fn portable_profile_document_rejects_bad_format_names_and_rules() {
+        let valid = || InspectionProfileDocument {
+            format: INSPECTION_PROFILE_FORMAT.into(),
+            version: INSPECTION_PROFILE_VERSION,
+            name: "Mobile".into(),
+            disable_new_rules: false,
+            rules: BTreeMap::new(),
+        };
+        assert!(InspectionProfileDocument::parse_json(&valid().to_json().unwrap()).is_ok());
+        for source in [
+            "{}",
+            r#"{"format":"other","version":1,"name":"Mobile"}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":2,"name":"Mobile"}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":""}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","extra":true}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","rules":{"arkts-no-var":{"enabled":true,"severity":"Error","unknown":1}}}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","rules":{"arkts-no-var":{"enabled":true}}}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","rules":{"arkts-no-var":{"enabled":true,"severity":"Error","scopes":[{"files":[],"enabled":true,"severity":"Warning"}]}}}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","rules":{"arkts-no-var":{"enabled":true,"severity":"Error","scopes":[{"files":["\n"],"enabled":true,"severity":"Warning"}]}}}"#,
+            r#"{"format":"open-deveco-inspection-profile","version":1,"name":"Mobile","rules":{"":{"enabled":true,"severity":"Error"}}}"#,
+        ] {
+            assert!(
+                InspectionProfileDocument::parse_json(source).is_err(),
+                "should reject {source}"
+            );
+        }
+        let mut long_name = valid();
+        long_name.name = "x".repeat(101);
+        assert!(long_name.validate().is_err());
+        let mut control_name = valid();
+        control_name.name = "Mo\nbile".into();
+        assert!(control_name.validate().is_err());
+        let mut too_many = valid();
+        for index in 0..=MAX_INSPECTION_PROFILE_RULES {
+            too_many.rules.insert(
+                format!("rule-{index}"),
+                InspectionProfileRule {
+                    enabled: true,
+                    severity: crate::DiagnosticSeverity::Warning,
+                    scopes: Vec::new(),
+                },
+            );
+        }
+        assert!(too_many.validate().is_err());
+    }
 
     #[test]
     fn existing_saved_profiles_keep_their_policy_at_defaults() {
