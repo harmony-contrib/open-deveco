@@ -957,7 +957,7 @@ fn merge_session_files(
                 continue;
             }
             s.files[index].pinned = pinned;
-            s.join_group(index, GroupId::PRIMARY);
+            s.join_group_appended(index, GroupId::PRIMARY);
         }
         return true;
     }

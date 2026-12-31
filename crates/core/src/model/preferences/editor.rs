@@ -242,6 +242,15 @@ pub enum TabPolicy {
     Unchanged,
     Unused,
 }
+/// Where a newly opened tab joins its editor group. `End` appends to the end
+/// of the group while `NextToCurrent` places it immediately after the active
+/// tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabInsertion {
+    #[default]
+    End,
+    NextToCurrent,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AfterClose {
     Left,
@@ -267,6 +276,9 @@ pub struct EditorTabs {
     pub full_path: bool,
     pub alphabetical: bool,
     pub preview: bool,
+    /// Placement of tabs opened into an editor group. Legacy settings missing
+    /// this field keep appending new tabs at the end.
+    pub insertion: TabInsertion,
     /// Show pinned tabs in their own row above regular tabs. Legacy settings
     /// missing this field keep the shared-row behavior.
     pub pinned_separate_row: bool,
@@ -318,6 +330,7 @@ impl Default for EditorTabs {
             full_path: true,
             alphabetical: false,
             preview: true,
+            insertion: TabInsertion::End,
             pinned_separate_row: false,
         }
     }
@@ -649,6 +662,7 @@ mod tests {
             let decoded: CloseButtonPosition = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, value);
         }
+        assert_eq!(options.editor_tabs.insertion, TabInsertion::End);
         assert!(!options.editor_tabs.pinned_separate_row);
         assert!(!options.editor_tabs.pinned_row_enabled());
         assert!(options.valid());
@@ -694,10 +708,16 @@ mod tests {
         assert!(tabs.layout_enabled());
         assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
         let legacy_tabs: EditorTabs = serde_json::from_str(r#"{"position":"Top"}"#).unwrap();
+        assert_eq!(legacy_tabs.insertion, TabInsertion::End);
         assert!(!legacy_tabs.pinned_separate_row);
         assert!(!legacy_tabs.pinned_row_enabled());
         tabs.mark_modified = false;
         assert!(!tabs.mark_modified);
+        for value in [TabInsertion::End, TabInsertion::NextToCurrent] {
+            let encoded = serde_json::to_string(&value).unwrap();
+            let decoded: TabInsertion = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, value);
+        }
         tabs.pinned_separate_row = true;
         for position in [TabPosition::Top, TabPosition::Bottom] {
             tabs.position = position;

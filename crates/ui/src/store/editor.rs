@@ -2106,7 +2106,7 @@ pub(crate) fn move_tab(
                 .iter()
                 .position(|&i| i == index)
                 .unwrap_or_default();
-            s.join_group(index, to);
+            s.join_group_appended(index, to);
             remove_tab(s, index, from, false, &mut deferred);
             let left = s.group_tabs(from);
             if left.is_empty() && s.groups.leaf_count() > 1 {
@@ -2326,7 +2326,7 @@ fn split_into(
                 log::warn!("LSP split editor open: {err}");
             }
         }
-        s.join_group(index, target);
+        s.join_group_appended(index, target);
         s.sync_focused_group();
         let source_cursor = if target == s.groups.focused {
             (s.cursor_line, s.cursor_column)
@@ -2336,7 +2336,7 @@ fn split_into(
         let Some(mut new_group) = s.groups.split_group(target, dir) else {
             return;
         };
-        s.join_group(index, new_group);
+        s.join_group_appended(index, new_group);
         if let Some(group) = s.groups.group_mut(new_group) {
             group.active = Some(index);
             group.cursor = source_cursor;
@@ -4467,6 +4467,171 @@ mod tab_tests {
             Closing::Right,
             Some(TabTarget::GitReview),
         ));
+    }
+
+    #[test]
+    fn tab_insertion_applies_to_primary_and_split_open_paths() -> Result<(), String> {
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_test_files(&[
+                ("A.ets", "a", false, false),
+                ("B.ets", "b", false, false),
+                ("C.ets", "c", false, false),
+                ("D.ets", "d", false, false),
+            ]);
+            let status = signal(String::from("ready"));
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    nsh_base::button()
+                        .test_id("open-primary")
+                        .on_press(move || {
+                            state().update(|s| {
+                                s.open_tabs = vec![0, 1, 2];
+                                s.groups = Default::default();
+                                s.active_file_index = Some(1);
+                                if let Some(group) = s.groups.group_mut(GroupId::PRIMARY) {
+                                    group.active = Some(1);
+                                }
+                                let tabs = &mut s.preferences.editor_options.editor_tabs;
+                                tabs.insertion =
+                                    open_deveco_core::model::TabInsertion::NextToCurrent;
+                            });
+                            select_file(3);
+                            let order = state().with_untracked(|s| s.group_tabs(GroupId::PRIMARY));
+                            assert_eq!(order, vec![0, 1, 3, 2]);
+                            status.set(format!("primary {order:?}"));
+                        })
+                        .child(text("Open primary")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("open-split")
+                        .on_press(move || {
+                            state().update(|s| {
+                                s.open_tabs = vec![0, 1, 2];
+                                s.groups = Default::default();
+                                s.active_file_index = Some(0);
+                                let split = s
+                                    .groups
+                                    .split_group(GroupId::PRIMARY, SplitDirection::Right)
+                                    .unwrap();
+                                for index in 0..3 {
+                                    s.join_group_appended(index, split);
+                                }
+                                s.groups.focused = split;
+                                s.active_file_index = Some(1);
+                                s.split_mode = Some(SplitDirection::Right);
+                                s.split_file_index = Some(1);
+                                if let Some(group) = s.groups.group_mut(split) {
+                                    group.active = Some(1);
+                                }
+                                let tabs = &mut s.preferences.editor_options.editor_tabs;
+                                tabs.insertion =
+                                    open_deveco_core::model::TabInsertion::NextToCurrent;
+                            });
+                            select_file(3);
+                            let (primary, split, active) = state().with_untracked(|s| {
+                                (
+                                    s.group_tabs(GroupId::PRIMARY),
+                                    s.group_tabs(GroupId::SPLIT),
+                                    s.active_file_index,
+                                )
+                            });
+                            assert_eq!(primary, vec![0, 1, 2]);
+                            assert_eq!(split, vec![0, 1, 3, 2]);
+                            assert_eq!(active, Some(3));
+                            status.set(format!("split {split:?}"));
+                        })
+                        .child(text("Open split")),
+                )
+                .child(text(move || status.get()))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("ready")?;
+        app.press("id:open-primary")?;
+        app.wait_for("primary [0, 1, 3, 2]")?;
+        app.press("id:open-split")?;
+        app.wait_for("split [0, 1, 3, 2]")?;
+        Ok(())
+    }
+
+    #[test]
+    fn preview_tab_reuse_follows_insertion_policy() -> Result<(), String> {
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_test_files(&[
+                ("A.ets", "a", false, false),
+                ("B.ets", "b", false, false),
+                ("C.ets", "c", false, false),
+                ("P.ets", "p", false, false),
+                ("D.ets", "d", false, false),
+            ]);
+            let status = signal(String::from("ready"));
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    nsh_base::button()
+                        .test_id("open-preview")
+                        .on_press(move || {
+                            state().update(|s| {
+                                s.open_tabs = vec![0, 1, 2, 3];
+                                s.groups = Default::default();
+                                s.active_file_index = Some(1);
+                                if let Some(group) = s.groups.group_mut(GroupId::PRIMARY) {
+                                    group.active = Some(1);
+                                    group.preview = Some(3);
+                                }
+                                let tabs = &mut s.preferences.editor_options.editor_tabs;
+                                tabs.preview = true;
+                                tabs.insertion =
+                                    open_deveco_core::model::TabInsertion::NextToCurrent;
+                            });
+                            crate::store::preview_file(4);
+                            let (order, preview, active, old_open) = state().with_untracked(|s| {
+                                (
+                                    s.group_tabs(GroupId::PRIMARY),
+                                    s.groups
+                                        .group(GroupId::PRIMARY)
+                                        .and_then(|group| group.preview),
+                                    s.active_file_index,
+                                    s.open_tabs.contains(&3),
+                                )
+                            });
+                            assert_eq!(order, vec![0, 1, 4, 2]);
+                            assert_eq!(preview, Some(4));
+                            assert_eq!(active, Some(4));
+                            assert!(!old_open);
+                            assert!(crate::store::preview_tab(GroupId::PRIMARY, 4));
+                            status.set(format!("preview {order:?}"));
+                        })
+                        .child(text("Open preview")),
+                )
+                .child(text(move || status.get()))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("ready")?;
+        app.press("id:open-preview")?;
+        app.wait_for("preview [0, 1, 4, 2]")?;
+        Ok(())
     }
 
     #[test]

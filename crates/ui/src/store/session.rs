@@ -251,7 +251,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
             if !s.groups.has_group(GroupId::SPLIT) {
                 s.groups.split_group(GroupId::PRIMARY, direction);
             }
-            s.join_group(idx, GroupId::SPLIT);
+            s.join_group_appended(idx, GroupId::SPLIT);
             s.set_group_active(GroupId::SPLIT, Some(idx));
             s.split_mode = Some(direction);
             if let Some(ratio) = s.split_ratio {
