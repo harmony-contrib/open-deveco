@@ -68,6 +68,43 @@ fn license() -> String {
     )
 }
 
+/// Product information copied by the About dialog and Welcome shortcuts.
+/// Keeps local paths out so the summary can be pasted into issue reports.
+fn clipboard_text() -> String {
+    format!(
+        "{}\n{}\n{}\n{}",
+        product(),
+        details(),
+        authors_text(),
+        license()
+    )
+}
+
+/// One-step copy for Welcome brand header and its options menu, with notice
+/// feedback on success or failure.
+pub(crate) fn copy_about() {
+    let result = set_clipboard_text(clipboard_text());
+    // Menus unmount before the host answers the write; keep the feedback
+    // task on the app owner so it is not cancelled with the menu item.
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            if matches!(result.await, ClipboardWrite::Failed) {
+                crate::store::notices::post(
+                    crate::store::notices::Level::Error,
+                    nsh_core::t!("maintenance.copy_failed"),
+                    None,
+                );
+            } else {
+                crate::store::notices::post(
+                    crate::store::notices::Level::Success,
+                    nsh_core::t!("maintenance.about_copied"),
+                    None,
+                );
+            }
+        });
+    });
+}
+
 fn content() -> impl IntoElement {
     crate::modals::dismiss_on_escape(close);
     let copy = element_ref();
@@ -170,13 +207,7 @@ fn content() -> impl IntoElement {
                 .child(secondary_button(tr("modals.close"), close))
                 .child(
                     primary_button(tr("maintenance.copy_close"), move || {
-                        let result = set_clipboard_text(format!(
-                            "{}\n{}\n{}\n{}",
-                            product(),
-                            details(),
-                            authors_text(),
-                            license()
-                        ));
+                        let result = set_clipboard_text(clipboard_text());
                         copying.set(true);
                         spawn(async move {
                             if matches!(result.await, ClipboardWrite::Failed) {
