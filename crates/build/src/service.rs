@@ -509,17 +509,26 @@ impl BuildService for BuildRunner {
             };
         }
         let mut dynamic_signing = false;
-        let config = if req.sign && matches!(req.task, BuildTask::Build | BuildTask::Rebuild) {
+        let config = if matches!(req.task, BuildTask::Build | BuildTask::Rebuild)
+            && (req.sign
+                || (matches!(
+                    target,
+                    BuildTarget::Hap | BuildTarget::Hsp | BuildTarget::App
+                ) && signing::has_dynamic_signing_script(&req.workspace_root)))
+        {
             match self.product_config(&req.workspace_root, &req.product_name) {
-                Ok(cfg) => Some(cfg),
+                Ok(cfg) if req.sign => Some(cfg),
+                Ok(_) => None,
                 Err(CoreError::InvalidInput(msg))
                     if msg == signing::MISSING_SIGNING_CONFIG
                         && signing::has_dynamic_signing_script(&req.workspace_root) =>
                 {
                     dynamic_signing = true;
+                    req.sign = true;
                     None
                 }
-                Err(err) => return Err(err),
+                Err(err) if req.sign => return Err(err),
+                Err(_) => None,
             }
         } else {
             None
@@ -568,7 +577,16 @@ impl BuildService for BuildRunner {
             let args = if wrapper {
                 hvigor::assembly(&req)?
             } else {
-                arkdown::build_args(&req)?
+                let mut args = arkdown::build_args(&req)?;
+                if dynamic_signing
+                    && matches!(
+                        target,
+                        BuildTarget::Hap | BuildTarget::Hsp | BuildTarget::App
+                    )
+                {
+                    args.push("--sign".into());
+                }
+                args
             };
             steps.push((program, args));
         }

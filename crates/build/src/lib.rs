@@ -445,7 +445,8 @@ echo "  $out""#,
                 .contains(crate::signing::MISSING_SIGNING_CONFIG)
         );
 
-        // Dynamic hvigorfile.ts injecting signingConfigs is delegated to arkdown/hvigor.
+        // Dynamic hvigorfile.ts injecting signingConfigs is delegated to arkdown/hvigor
+        // with `--sign` even when the Build request does not set `req.sign`.
         fs::write(
             root.join("hvigorfile.ts"),
             r#"
@@ -462,14 +463,37 @@ rootNode.afterNodeEvaluate(node => {
 "#,
         )
         .unwrap();
+        let arg_tool = script(
+            &root,
+            "arkdown",
+            r#"
+echo "args=$*"
+echo "store=$OHOS_STORE_PASSWORD key=$OHOS_KEY_PASSWORD"
+out=entry/build/default/outputs/default/entry-unsigned.hap
+echo now > "$out"
+echo "Build outputs (1):"
+echo "  $out""#,
+        );
+        let unsigned_req = BuildRequest {
+            sign: false,
+            toolchain: ToolchainSettings {
+                arkdown_path: Some(arg_tool),
+                ..Default::default()
+            },
+            ..req.clone()
+        };
         assert!(crate::signing::has_dynamic_signing_script(&root));
         // An unsigned package produced under dynamic signing must fail instead of silently succeeding.
-        let err = runner.run_build(&req).unwrap_err();
+        let err = runner.run_build(&unsigned_req).unwrap_err();
         assert!(
             err.to_string().contains("0.1.10+"),
             "unexpected error: {err}"
         );
         let output = runner.drain_output().join("\n");
+        assert!(
+            output.contains("--sign"),
+            "expected --sign to be passed for dynamic signing build: {output}"
+        );
         assert!(
             !output.contains("super-secret-store") && !output.contains("super-secret-key"),
             "password leaked in build logs: {output}"
