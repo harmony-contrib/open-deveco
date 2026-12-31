@@ -42,6 +42,7 @@ fn validate(settings: &PortableIdeSettings) -> CoreResult<()> {
                 .as_ref()
                 .is_some_and(|options| !options.valid())
             || !font(&p.font)
+            || !font(&p.fallback_font)
     }) {
         return Err(invalid("unsupported editor dimensions or font"));
     }
@@ -145,6 +146,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = IdePreferences {
             editor_font: "Mono".into(),
+            fallback_font: "PingFang SC".into(),
             inspection_profiles: [(
                 "/private/project".into(),
                 open_deveco_core::model::InspectionProfiles {
@@ -222,6 +224,7 @@ mod tests {
             };
             transfer.apply_to(&mut local);
             assert_eq!(local.editor_font, "Mono");
+            assert_eq!(local.fallback_font, "PingFang SC");
             assert_eq!(local.git, "/local/git");
             assert!(
                 local
@@ -289,6 +292,20 @@ mod tests {
             .unwrap()
             .line_width = 0;
         assert!(validate(&PortableIdeSettings::from(&source)).is_err());
+    }
+
+    #[test]
+    fn unsafe_fallback_fonts_are_rejected_by_portable_validation() {
+        let mut source = IdePreferences::default();
+        for invalid in ["/private/font", "bad\\font", "line\nbreak"] {
+            source.fallback_font = invalid.into();
+            assert!(
+                validate(&PortableIdeSettings::from(&source)).is_err(),
+                "{invalid}"
+            );
+        }
+        source.fallback_font = "PingFang SC".into();
+        assert!(validate(&PortableIdeSettings::from(&source)).is_ok());
     }
 
     #[test]

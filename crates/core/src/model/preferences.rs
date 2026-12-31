@@ -212,6 +212,10 @@ pub struct IdePreferences {
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
     pub editor_font: String,
+    /// Fallback font family for characters missing from the primary editor
+    /// font. Empty uses the platform fallback.
+    #[serde(default)]
+    pub fallback_font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
     /// Editor text weight selected in the Font page's typography settings.
@@ -289,6 +293,7 @@ impl Default for IdePreferences {
             breadcrumb_members: true,
             maintenance: Default::default(),
             editor_font: String::new(),
+            fallback_font: String::new(),
             font_size: 14,
             line_height_percent: 150,
             font_weight: DEFAULT_FONT_WEIGHT,
@@ -496,6 +501,21 @@ mod interface_tests {
         assert_eq!(old.font_size, 16);
         assert!(!old.notifications.do_not_disturb);
         assert!(old.notifications.muted_groups.is_empty());
+    }
+
+    #[test]
+    fn fallback_font_defaults_and_round_trips_backward_compatibly() {
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert!(old.fallback_font.is_empty());
+        let prefs = IdePreferences {
+            editor_font: "JetBrains Mono".into(),
+            fallback_font: "PingFang SC".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.editor_font, "JetBrains Mono");
+        assert_eq!(restored.fallback_font, "PingFang SC");
     }
 
     #[test]

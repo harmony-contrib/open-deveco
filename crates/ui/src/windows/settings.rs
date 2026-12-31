@@ -2765,6 +2765,21 @@ mod tests {
                     }))
                     .child(text(|| {
                         format!(
+                            "Fallback draft [{}]",
+                            store::draft_pref(|p| p.fallback_font.clone())
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "Applied fallback [{}]",
+                            store::editor_pref(|p| p.fallback_font.clone())
+                        )
+                    }))
+                    .child(secondary_button("Set missing fallback", || {
+                        store::edit_pref(|p| p.fallback_font = "Missing Fallback".into());
+                    }))
+                    .child(text(|| {
+                        format!(
                             "Draft weights {} {}",
                             store::draft_pref(|p| p.font_weight),
                             store::draft_pref(|p| p.bold_font_weight)
@@ -2812,6 +2827,20 @@ mod tests {
             ..EngineConfig::new(nsh_testing::windowed_root::<PageRevertFixture>())
         })
         .expect("page revert settings")
+    }
+
+    fn fallback_fixture() -> Headless {
+        let scale = crate::InterfaceScale::default();
+        scale.load_fonts(|| {
+            ["JetBrains Mono", "Menlo", "PingFang SC"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PageRevertFixture>());
+        config.context = config.context.clone().with(scale);
+        config.viewport = Size::new(px(1120.), px(900.));
+        Headless::start(config).expect("fallback font settings")
     }
 
     #[test]
@@ -2902,6 +2931,107 @@ mod tests {
         app.press(selector)?;
         app.wait_for(option)?;
         app.press(option)
+    }
+
+    fn wait_font_family(app: &mut Headless, selector: &str, expected: &str) -> Result<(), String> {
+        app.wait_until(
+            &format!("font family `{expected}` at {selector}"),
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen.span_style(selector).is_ok_and(|style| {
+                    style
+                        .font_family
+                        .is_some_and(|family| family.name().as_ref() == expected)
+                })
+            },
+        )
+    }
+
+    #[test]
+    fn fallback_font_previews_apply_clear_and_warn_when_unavailable() -> Result<(), String> {
+        let mut app = fallback_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Page Font")?;
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.fallback_font")?;
+        app.wait_for("Fallback font")?;
+        app.wait_for("text:/Used for characters and symbols/")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "monospace",
+        )?;
+
+        app.type_text("id:prefs.family", "JetBrains Mono")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono",
+        )?;
+
+        app.press("id:prefs.fallback_font")?;
+        app.wait_for("PingFang SC")?;
+        app.press("PingFang SC")?;
+        app.wait_for("Fallback draft [PingFang SC]")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono, PingFang SC",
+        )?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-code >> text:/const message/",
+            "JetBrains Mono, PingFang SC",
+        )?;
+
+        // Choosing None clears the fallback and previews the primary alone.
+        app.press("id:prefs.fallback_font")?;
+        app.wait_for("None")?;
+        app.press("None")?;
+        app.wait_for("Fallback draft []")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono",
+        )?;
+
+        // Apply persists the selected fallback for later editor surfaces.
+        app.press("id:prefs.fallback_font")?;
+        app.wait_for("PingFang SC")?;
+        app.press("PingFang SC")?;
+        app.wait_for("Fallback draft [PingFang SC]")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("Applied fallback [PingFang SC]")?;
+        app.wait_for("Saved")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono, PingFang SC",
+        )?;
+
+        // An unavailable fallback warns but keeps the primary family first
+        // in the stack so NSH skips the missing name and uses its platform
+        // fallback.
+        app.press("Set missing fallback")?;
+        app.wait_for("Fallback draft [Missing Fallback]")?;
+        app.wait_for("id:prefs.fallback_note")?;
+        app.wait_for("text:/Fallback font Missing Fallback is unavailable/")?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono, Missing Fallback",
+        )?;
+        app.press("id:prefs.fallback_font")?;
+        app.wait_for("None")?;
+        app.press("None")?;
+        app.wait_for("Fallback draft []")?;
+        app.wait_for_gone("id:prefs.fallback_note", std::time::Duration::from_secs(1))?;
+        wait_font_family(
+            &mut app,
+            "id:font-preview-mixed >> text:/中文/",
+            "JetBrains Mono",
+        )?;
+        Ok(())
     }
 
     #[test]

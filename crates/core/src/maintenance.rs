@@ -174,6 +174,10 @@ pub struct PortableEditorSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_options: Option<crate::model::EditorOptions>,
     pub font: String,
+    /// Fallback font family for glyphs missing from the primary font.
+    /// Missing in older exports.
+    #[serde(default)]
+    pub fallback_font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
     /// Weight of the editor's main text. Missing in older exports.
@@ -219,6 +223,7 @@ impl From<&crate::IdePreferences> for PortableIdeSettings {
             editor: Some(PortableEditorSettings {
                 editor_options: Some(p.editor_options.clone()),
                 font: p.editor_font.clone(),
+                fallback_font: p.fallback_font.clone(),
                 font_size: p.font_size,
                 line_height_percent: p.line_height_percent,
                 font_weight: p.font_weight,
@@ -256,6 +261,7 @@ impl PortableIdeSettings {
                 prefs.editor_options.clone_from(options);
             }
             prefs.editor_font.clone_from(&editor.font);
+            prefs.fallback_font.clone_from(&editor.fallback_font);
             prefs.font_size = editor.font_size;
             prefs.line_height_percent = editor.line_height_percent;
             prefs.font_weight = editor.font_weight;
@@ -286,6 +292,7 @@ mod tests {
         )
         .unwrap();
         let editor = legacy.editor.unwrap();
+        assert!(editor.fallback_font.is_empty());
         assert_eq!(editor.font_weight, crate::model::DEFAULT_FONT_WEIGHT);
         assert_eq!(
             editor.bold_font_weight,
@@ -294,12 +301,14 @@ mod tests {
         let prefs = crate::IdePreferences {
             font_weight: 300,
             bold_font_weight: 600,
+            fallback_font: "Noto Sans CJK SC".into(),
             ..Default::default()
         };
         let mut restored = crate::IdePreferences::default();
         PortableIdeSettings::from(&prefs).apply_to(&mut restored);
         assert_eq!(restored.font_weight, 300);
         assert_eq!(restored.bold_font_weight, 600);
+        assert_eq!(restored.fallback_font, "Noto Sans CJK SC");
     }
 
     #[test]

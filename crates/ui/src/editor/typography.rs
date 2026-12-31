@@ -134,6 +134,116 @@ pub(crate) fn font_weight_label(weight: u16) -> SharedString {
     }
 }
 
+const GENERIC_FONT_FAMILIES: &[&str] = &[
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "math",
+    "emoji",
+    "fangsong",
+    "-apple-system",
+    "blinkmacsystemfont",
+];
+
+fn is_generic_font_family(name: &str) -> bool {
+    GENERIC_FONT_FAMILIES
+        .iter()
+        .any(|generic| name.eq_ignore_ascii_case(generic))
+}
+
+fn strip_matching_quotes(name: &str) -> &str {
+    let name = name.trim();
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        name[1..name.len() - 1].trim()
+    } else {
+        name
+    }
+}
+
+fn format_fallback_family(name: &str) -> String {
+    if is_generic_font_family(name) {
+        return name.to_owned();
+    }
+    if name.contains([',', '"', '\'', '\\']) {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        name.to_owned()
+    }
+}
+
+fn family_matches(family: nsh_core::FamilyName<'_>, target: &str) -> bool {
+    use nsh_core::FamilyName;
+    match family {
+        FamilyName::Named(name) => name.eq_ignore_ascii_case(target),
+        FamilyName::System => matches!(
+            target.to_ascii_lowercase().as_str(),
+            "system-ui" | "sans-serif" | "ui-sans-serif" | "-apple-system" | "blinkmacsystemfont"
+        ),
+        FamilyName::Serif => matches!(target.to_ascii_lowercase().as_str(), "serif" | "ui-serif"),
+        FamilyName::Monospace => matches!(
+            target.to_ascii_lowercase().as_str(),
+            "monospace" | "ui-monospace"
+        ),
+        FamilyName::Rounded => target.eq_ignore_ascii_case("ui-rounded"),
+        _ => false,
+    }
+}
+
+/// The CSS font-family list an editor code view draws in: the configured
+/// primary family first (or `monospace` when unset), followed by the
+/// configured fallback family when it is not already listed. A character the
+/// primary family lacks is drawn by the next installed family in the list,
+/// while installed primary glyphs keep the primary family. Unavailable names
+/// stay in the list so NSH and the platform skip them and use the platform
+/// fallback, and switching either font back remains lossless.
+pub(crate) fn font_family_stack(primary: &str, fallback: &str) -> SharedString {
+    let primary = primary.trim();
+    let base = primary.trim_end_matches(',').trim_end();
+    let base = if base.is_empty() { "monospace" } else { base };
+    let fallback = strip_matching_quotes(fallback);
+    if fallback.is_empty()
+        || nsh_core::font_families(base).any(|family| family_matches(family, fallback))
+    {
+        return SharedString::from(base.to_owned());
+    }
+    let family = format_fallback_family(fallback);
+    SharedString::from(format!("{base}, {family}"))
+}
+
+/// Editor element font family. `None` keeps the existing theme/UI default when
+/// neither a primary nor a fallback font is configured.
+pub(crate) fn editor_font_family(primary: &str, fallback: &str) -> Option<SharedString> {
+    if primary.trim().is_empty() && fallback.trim().is_empty() {
+        None
+    } else {
+        Some(font_family_stack(primary, fallback))
+    }
+}
+
+/// Whether a configured fallback names a generic family or an installed
+/// family. An empty installed list means the host has not reported fonts, so
+/// no unavailable-font warning is shown.
+pub(crate) fn fallback_font_available(fallback: &str, installed: &[String]) -> bool {
+    let fallback = strip_matching_quotes(fallback);
+    fallback.is_empty()
+        || installed.is_empty()
+        || is_generic_font_family(fallback)
+        || installed
+            .iter()
+            .any(|font| font.eq_ignore_ascii_case(fallback))
+}
+
 pub(crate) fn main_font_weight() -> FontWeight {
     FontWeight(store::editor_pref(|p| {
         resolve_font_weight(&p.editor_font, p.font_weight)
@@ -250,5 +360,74 @@ mod tests {
         }
         assert_eq!(standard_font_weight(450), 400);
         assert_eq!(font_weight_key(900), "prefs.weight_black");
+    }
+
+    #[test]
+    fn font_family_stack_preserves_primary_and_appends_fallback() {
+        assert_eq!(font_family_stack("", ""), "monospace");
+        assert_eq!(font_family_stack("Menlo", ""), "Menlo");
+        assert_eq!(
+            font_family_stack("JetBrains Mono", "PingFang SC"),
+            "JetBrains Mono, PingFang SC"
+        );
+        assert_eq!(
+            font_family_stack("", "PingFang SC"),
+            "monospace, PingFang SC"
+        );
+        assert_eq!(
+            font_family_stack("Menlo, monospace", "monospace"),
+            "Menlo, monospace"
+        );
+        assert_eq!(font_family_stack("Menlo", "menlo"), "Menlo");
+    }
+
+    #[test]
+    fn font_family_stack_keeps_unavailable_fallback_and_quotes_commas() {
+        assert_eq!(
+            font_family_stack("Menlo", "Missing Fallback SC"),
+            "Menlo, Missing Fallback SC"
+        );
+        assert_eq!(
+            font_family_stack("Menlo", "ACME, Inc"),
+            "Menlo, \"ACME, Inc\""
+        );
+        let stack = font_family_stack("Menlo", "ACME, Inc");
+        let families: Vec<_> = nsh_core::font_families(&stack).collect();
+        assert_eq!(
+            families,
+            [
+                nsh_core::FamilyName::Named("Menlo"),
+                nsh_core::FamilyName::Named("ACME, Inc")
+            ]
+        );
+    }
+
+    #[test]
+    fn editor_font_family_matches_preview_stack_and_clears_to_none() {
+        assert_eq!(editor_font_family("", ""), None);
+        assert_eq!(editor_font_family("Menlo", "").unwrap(), "Menlo");
+        assert_eq!(
+            editor_font_family("JetBrains Mono", "PingFang SC").unwrap(),
+            font_family_stack("JetBrains Mono", "PingFang SC")
+        );
+        assert_eq!(
+            editor_font_family("JetBrains Mono", "").unwrap(),
+            "JetBrains Mono"
+        );
+        assert_eq!(
+            editor_font_family("", "PingFang SC").unwrap(),
+            "monospace, PingFang SC"
+        );
+    }
+
+    #[test]
+    fn fallback_font_availability_handles_generics_installed_and_missing() {
+        let installed = ["Menlo".to_owned(), "PingFang SC".to_owned()];
+        assert!(fallback_font_available("", &installed));
+        assert!(fallback_font_available("PingFang SC", &installed));
+        assert!(fallback_font_available("pingfang sc", &installed));
+        assert!(fallback_font_available("monospace", &installed));
+        assert!(!fallback_font_available("Missing Fallback SC", &installed));
+        assert!(fallback_font_available("Missing Fallback SC", &[]));
     }
 }

@@ -630,11 +630,7 @@ fn sticky(split: crate::store::GroupId, handle: Handle, state: Sticky) -> View {
         .flex_col()
         .font_family(|| {
             store::editor_pref(|p| {
-                if p.editor_font.is_empty() {
-                    SharedString::from("monospace")
-                } else {
-                    SharedString::from(p.editor_font.clone())
-                }
+                crate::editor::typography::font_family_stack(&p.editor_font, &p.fallback_font)
             })
         })
         .bg(|| crate::theme::role("editor-background"));

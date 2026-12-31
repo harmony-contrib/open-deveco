@@ -267,8 +267,10 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                 .custom_theme(crate::theme::terminal)
                 .font_family(|| {
                     store::editor_pref(|p| {
-                        (!p.editor_font.is_empty())
-                            .then(|| SharedString::from(p.editor_font.clone()))
+                        crate::editor::typography::editor_font_family(
+                            &p.editor_font,
+                            &p.fallback_font,
+                        )
                     })
                 })
                 .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))

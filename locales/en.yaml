@@ -4239,6 +4239,10 @@ prefs:
   editor: "Editor"
   font: "Font"
   family: "Font family"
+  fallback_font: "Fallback font"
+  fallback_none: "None"
+  fallback_hint: "Used for characters and symbols the main font does not support."
+  fallback_unavailable: "Fallback font %{font} is unavailable; the system fallback is used."
   size: "Size"
   height: "Line height (%)"
   ligatures: "Enable ligatures"
@@ -6262,7 +6266,7 @@ ide_maintenance:
   bottom: "Bottom"
   hidden: "Hidden"
   appearance_values: "Zoom %{zoom}% · %{font} %{size} pt · Red-green correction %{contrast}"
-  editor_values: "%{font} %{size} pt · Line height %{height}% · Main weight %{weight} · Bold weight %{bold} · Tab width %{width} · Spaces %{spaces} · Wrap %{wrap} · Ligatures %{ligatures} · Spelling %{spell} · Inlay hints %{hints} · Debug values %{debug}"
+  editor_values: "%{font} %{size} pt · Fallback %{fallback} · Line height %{height}% · Main weight %{weight} · Bold weight %{bold} · Tab width %{width} · Spaces %{spaces} · Wrap %{wrap} · Ligatures %{ligatures} · Spelling %{spell} · Inlay hints %{hints} · Debug values %{debug}"
   workspace_values: "Breadcrumbs %{position} · Members %{members}"
 
 tool_console:

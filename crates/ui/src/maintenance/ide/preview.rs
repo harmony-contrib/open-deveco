@@ -27,6 +27,7 @@ fn summary(value: &PortableIdeSettings, index: usize) -> Option<String> {
             nsh_core::t!(
                 "ide_maintenance.editor_values",
                 font = font(&v.font),
+                fallback = font(&v.fallback_font),
                 size = v.font_size,
                 height = v.line_height_percent,
                 weight = crate::editor::typography::font_weight_label(v.font_weight),

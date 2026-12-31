@@ -1189,6 +1189,7 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         }),
         Font => state().with(|s| {
             s.pref_draft.editor_font != s.preferences.editor_font
+                || s.pref_draft.fallback_font != s.preferences.fallback_font
                 || s.pref_draft.font_size != s.preferences.font_size
                 || s.pref_draft.line_height_percent != s.preferences.line_height_percent
                 || s.pref_draft.font_weight != s.preferences.font_weight
@@ -1404,6 +1405,7 @@ pub(crate) fn revert_settings_page(page: SettingsPage) {
             }
             Font => {
                 s.pref_draft.editor_font = saved.editor_font.clone();
+                s.pref_draft.fallback_font = saved.fallback_font.clone();
                 s.pref_draft.font_size = saved.font_size;
                 s.pref_draft.line_height_percent = saved.line_height_percent;
                 s.pref_draft.font_weight = saved.font_weight;
@@ -2321,6 +2323,7 @@ pub(crate) fn merge_preferences(
         breadcrumbs,
         breadcrumb_members,
         editor_font,
+        fallback_font,
         font_size,
         line_height_percent,
         font_weight,
@@ -2531,6 +2534,7 @@ fn effective_latest_preferences(
         breadcrumb_members,
         save_actions,
         editor_font,
+        fallback_font,
         font_size,
         line_height_percent,
         font_weight,
@@ -3126,10 +3130,12 @@ mod tests {
         draft.interface.font_size = 18;
         draft.tree_view.show_members = true;
         draft.bold_font_weight = 600;
+        draft.fallback_font = "Local Fallback".into();
         let mut incoming = base.clone();
         incoming.breadcrumbs = BreadcrumbPosition::Bottom;
         incoming.breadcrumb_members = false;
         incoming.editor_font = "Menlo".into();
+        incoming.fallback_font = "PingFang SC".into();
         incoming.font_weight = 300;
         incoming.bold_font_weight = 800;
         incoming.tree_view.show_members = false;
@@ -3138,6 +3144,7 @@ mod tests {
         assert_eq!(draft.breadcrumbs, BreadcrumbPosition::Bottom);
         assert!(!draft.breadcrumb_members);
         assert_eq!(draft.editor_font, "Menlo");
+        assert_eq!(draft.fallback_font, "Local Fallback");
         assert_eq!(draft.font_weight, 300);
         assert_eq!(draft.bold_font_weight, 600);
         assert!(draft.tree_view.show_members);
@@ -3155,11 +3162,13 @@ mod tests {
         incoming.breadcrumb_members = true;
         incoming.tree_view.show_members = true;
         incoming.interface.red_green = true;
+        incoming.fallback_font = "PingFang SC".into();
         merge_preferences(&mut draft, &base, &incoming);
         assert_eq!(draft.breadcrumbs, BreadcrumbPosition::Hidden);
         assert!(!draft.breadcrumb_members);
         assert!(draft.tree_view.show_members);
         assert!(draft.interface.red_green);
+        assert_eq!(draft.fallback_font, "PingFang SC");
     }
 
     #[test]
