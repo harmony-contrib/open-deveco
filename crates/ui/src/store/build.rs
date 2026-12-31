@@ -782,22 +782,44 @@ fn dispatch_run_config(active: open_deveco_core::RunConfiguration) {
     }
 }
 
-fn execute_before_launch_steps(
-    services: &open_deveco_core::AppServices,
+/// Ordered Before-Launch steps for a configuration.
+///
+/// Configurations saved before the ordered list existed can still carry the
+/// legacy `sync_before_build` and `clean_before_build` flags. They run before
+/// the listed steps unless an equivalent step is already listed, so the same
+/// sync or clean never executes twice.
+pub(super) fn before_launch_steps(
+    cfg: &open_deveco_core::RunConfiguration,
+) -> Vec<open_deveco_core::BeforeLaunchStep> {
+    use open_deveco_core::BeforeLaunchStep;
+    let mut steps = Vec::new();
+    if cfg.sync_before_build
+        && !cfg
+            .before_launch
+            .iter()
+            .any(|step| matches!(step, BeforeLaunchStep::SyncProject))
+    {
+        steps.push(BeforeLaunchStep::SyncProject);
+    }
+    if cfg.clean_before_build
+        && !cfg
+            .before_launch
+            .iter()
+            .any(|step| matches!(step, BeforeLaunchStep::CleanBuild))
+    {
+        steps.push(BeforeLaunchStep::CleanBuild);
+    }
+    steps.extend(cfg.before_launch.iter().cloned());
+    steps
+}
+
+fn before_launch_base_request(
     root: &std::path::Path,
     cfg: &open_deveco_core::RunConfiguration,
-    all_configs: &[open_deveco_core::RunConfiguration],
-    modules: &[open_deveco_core::ModuleInfo],
-    cancel: &execution::Cancellation,
-    depth: usize,
-) -> Result<Vec<String>, String> {
-    if depth > 4 {
-        return Err("Before-Launch configuration nesting depth exceeded".into());
-    }
-    let mut logs = Vec::new();
+) -> open_deveco_core::BuildRequest {
     let toolchain = current_toolchain();
     let memory = state().with(|s| s.preferences.developer_tools.memory.clone());
-    let base_req = open_deveco_core::BuildRequest {
+    open_deveco_core::BuildRequest {
         workspace_root: root.to_owned(),
         module_name: cfg.module_name.clone(),
         product_name: cfg.product_name.clone(),
@@ -807,19 +829,69 @@ fn execute_before_launch_steps(
         sign: cfg.sign,
         extra_args: cfg.extra_args.clone(),
         environment: cfg.environment.clone(),
-        toolchain: toolchain.clone(),
+        toolchain,
         memory,
         ..Default::default()
-    };
-    for step in &cfg.before_launch {
+    }
+}
+
+/// Execute an application configuration's ordered Before-Launch pipeline using
+/// the exact build request snapshot that will be deployed.
+pub(super) fn execute_app_before_launch_steps(
+    services: &open_deveco_core::AppServices,
+    req: &open_deveco_core::BuildRequest,
+    cfg: &open_deveco_core::RunConfiguration,
+    all_configs: &[open_deveco_core::RunConfiguration],
+    modules: &[open_deveco_core::ModuleInfo],
+    cancel: &execution::Cancellation,
+) -> Result<Vec<String>, String> {
+    execute_before_launch_steps_with_request(services, cfg, all_configs, modules, cancel, req, 0)
+}
+
+fn execute_before_launch_steps(
+    services: &open_deveco_core::AppServices,
+    root: &std::path::Path,
+    cfg: &open_deveco_core::RunConfiguration,
+    all_configs: &[open_deveco_core::RunConfiguration],
+    modules: &[open_deveco_core::ModuleInfo],
+    cancel: &execution::Cancellation,
+    depth: usize,
+) -> Result<Vec<String>, String> {
+    let base_req = before_launch_base_request(root, cfg);
+    execute_before_launch_steps_with_request(
+        services,
+        cfg,
+        all_configs,
+        modules,
+        cancel,
+        &base_req,
+        depth,
+    )
+}
+
+fn execute_before_launch_steps_with_request(
+    services: &open_deveco_core::AppServices,
+    cfg: &open_deveco_core::RunConfiguration,
+    all_configs: &[open_deveco_core::RunConfiguration],
+    modules: &[open_deveco_core::ModuleInfo],
+    cancel: &execution::Cancellation,
+    base_req: &open_deveco_core::BuildRequest,
+    depth: usize,
+) -> Result<Vec<String>, String> {
+    if depth > 4 {
+        return Err("Before-Launch configuration nesting depth exceeded".into());
+    }
+    let root = base_req.workspace_root.as_path();
+    let mut logs = Vec::new();
+    for step in before_launch_steps(cfg) {
         if cancel.requested() {
             return Err("Before-Launch cancelled".into());
         }
-        match step {
+        match &step {
             open_deveco_core::BeforeLaunchStep::SyncProject => {
                 let rep = services
                     .build
-                    .run_sync_for(&base_req)
+                    .run_sync_for(base_req)
                     .map_err(|e| e.to_string())?;
                 logs.extend(rep.logs);
                 if !rep.success {
