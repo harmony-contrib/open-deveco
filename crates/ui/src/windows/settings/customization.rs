@@ -299,11 +299,13 @@ fn language(id: &str) -> SharedString {
 }
 
 fn item(
+    test_id: impl AsRef<str>,
     label: impl Fn() -> String + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
+        .test_id(test_id.as_ref())
         .w_full()
         .min_w(px(0.))
         .h(px(26.))
