@@ -274,9 +274,30 @@ pub struct LanguageStyle {
     pub import_sort: bool,
     pub line_width: u16,
     pub keep_indents_on_empty_lines: bool,
+    /// Maximum consecutive blank lines kept in script code.
+    pub keep_blank_lines_in_code: u8,
+    /// Minimum blank lines between the import block and the following code.
+    pub blank_lines_after_imports: u8,
+    /// Minimum blank lines around class, interface, struct and enum declarations.
+    pub blank_lines_around_class: u8,
+    /// Minimum blank lines around class fields.
+    pub blank_lines_around_field: u8,
+    /// Minimum blank lines around class methods.
+    pub blank_lines_around_method: u8,
+    /// Minimum blank lines around top-level and nested function declarations.
+    pub blank_lines_around_function: u8,
+    /// Minimum blank lines around interface fields.
+    pub blank_lines_around_field_in_interface: u8,
+    /// Minimum blank lines around interface methods.
+    pub blank_lines_around_method_in_interface: u8,
+    /// Minimum blank lines around ArkUI struct fields.
+    pub blank_lines_around_field_in_struct: u8,
+    /// Minimum blank lines around ArkUI struct methods and component statements.
+    pub blank_lines_around_method_in_struct: u8,
 }
 impl Default for LanguageStyle {
     fn default() -> Self {
+        let blank = crate::BlankLineRules::default();
         Self {
             tab_width: 2,
             indent_width: 2,
@@ -289,6 +310,16 @@ impl Default for LanguageStyle {
             import_sort: false,
             line_width: 100,
             keep_indents_on_empty_lines: false,
+            keep_blank_lines_in_code: blank.keep_in_code,
+            blank_lines_after_imports: blank.after_imports,
+            blank_lines_around_class: blank.around_class,
+            blank_lines_around_field: blank.around_field,
+            blank_lines_around_method: blank.around_method,
+            blank_lines_around_function: blank.around_function,
+            blank_lines_around_field_in_interface: blank.around_field_in_interface,
+            blank_lines_around_method_in_interface: blank.around_method_in_interface,
+            blank_lines_around_field_in_struct: blank.around_field_in_struct,
+            blank_lines_around_method_in_struct: blank.around_method_in_struct,
         }
     }
 }
@@ -308,6 +339,16 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             import_sort: bool,
             line_width: u16,
             keep_indents_on_empty_lines: bool,
+            keep_blank_lines_in_code: u8,
+            blank_lines_after_imports: u8,
+            blank_lines_around_class: u8,
+            blank_lines_around_field: u8,
+            blank_lines_around_method: u8,
+            blank_lines_around_function: u8,
+            blank_lines_around_field_in_interface: u8,
+            blank_lines_around_method_in_interface: u8,
+            blank_lines_around_field_in_struct: u8,
+            blank_lines_around_method_in_struct: u8,
         }
         impl Default for Raw {
             fn default() -> Self {
@@ -324,6 +365,19 @@ impl<'de> Deserialize<'de> for LanguageStyle {
                     import_sort: default.import_sort,
                     line_width: default.line_width,
                     keep_indents_on_empty_lines: default.keep_indents_on_empty_lines,
+                    keep_blank_lines_in_code: default.keep_blank_lines_in_code,
+                    blank_lines_after_imports: default.blank_lines_after_imports,
+                    blank_lines_around_class: default.blank_lines_around_class,
+                    blank_lines_around_field: default.blank_lines_around_field,
+                    blank_lines_around_method: default.blank_lines_around_method,
+                    blank_lines_around_function: default.blank_lines_around_function,
+                    blank_lines_around_field_in_interface: default
+                        .blank_lines_around_field_in_interface,
+                    blank_lines_around_method_in_interface: default
+                        .blank_lines_around_method_in_interface,
+                    blank_lines_around_field_in_struct: default.blank_lines_around_field_in_struct,
+                    blank_lines_around_method_in_struct: default
+                        .blank_lines_around_method_in_struct,
                 }
             }
         }
@@ -348,6 +402,16 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             import_sort: raw.import_sort,
             line_width: raw.line_width,
             keep_indents_on_empty_lines: raw.keep_indents_on_empty_lines,
+            keep_blank_lines_in_code: raw.keep_blank_lines_in_code,
+            blank_lines_after_imports: raw.blank_lines_after_imports,
+            blank_lines_around_class: raw.blank_lines_around_class,
+            blank_lines_around_field: raw.blank_lines_around_field,
+            blank_lines_around_method: raw.blank_lines_around_method,
+            blank_lines_around_function: raw.blank_lines_around_function,
+            blank_lines_around_field_in_interface: raw.blank_lines_around_field_in_interface,
+            blank_lines_around_method_in_interface: raw.blank_lines_around_method_in_interface,
+            blank_lines_around_field_in_struct: raw.blank_lines_around_field_in_struct,
+            blank_lines_around_method_in_struct: raw.blank_lines_around_method_in_struct,
         })
     }
 }
@@ -356,6 +420,22 @@ impl LanguageStyle {
         (1..=16).contains(&self.tab_width)
             && (1..=16).contains(&self.indent_width)
             && (40..=320).contains(&self.line_width)
+            && self.blank_line_rules().valid()
+    }
+
+    pub fn blank_line_rules(self) -> crate::BlankLineRules {
+        crate::BlankLineRules {
+            keep_in_code: self.keep_blank_lines_in_code,
+            after_imports: self.blank_lines_after_imports,
+            around_class: self.blank_lines_around_class,
+            around_field: self.blank_lines_around_field,
+            around_method: self.blank_lines_around_method,
+            around_function: self.blank_lines_around_function,
+            around_field_in_interface: self.blank_lines_around_field_in_interface,
+            around_method_in_interface: self.blank_lines_around_method_in_interface,
+            around_field_in_struct: self.blank_lines_around_field_in_struct,
+            around_method_in_struct: self.blank_lines_around_method_in_struct,
+        }
     }
 }
 
@@ -471,6 +551,49 @@ mod tests {
                 .unwrap();
         let migrated = legacy_prefs.editor_options.code_style.arkts.unwrap();
         assert_eq!((migrated.tab_width, migrated.indent_width), (6, 6));
+        assert_eq!(migrated.keep_blank_lines_in_code, 2);
+        assert_eq!(migrated.blank_lines_after_imports, 1);
+        assert_eq!(migrated.blank_lines_around_field_in_struct, 0);
+    }
+
+    #[test]
+    fn language_style_blank_line_rules_validate_and_round_trip() {
+        let mut style = LanguageStyle {
+            keep_blank_lines_in_code: 4,
+            blank_lines_after_imports: 2,
+            blank_lines_around_class: 1,
+            blank_lines_around_field: 1,
+            blank_lines_around_method: 2,
+            blank_lines_around_function: 2,
+            blank_lines_around_field_in_interface: 1,
+            blank_lines_around_method_in_interface: 2,
+            blank_lines_around_field_in_struct: 1,
+            blank_lines_around_method_in_struct: 2,
+            ..Default::default()
+        };
+        assert!(style.valid());
+        let saved = serde_json::to_value(style).unwrap();
+        assert_eq!(saved["keep_blank_lines_in_code"], 4);
+        assert_eq!(saved["blank_lines_around_field_in_struct"], 1);
+        let restored: LanguageStyle = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, style);
+        assert_eq!(restored.blank_line_rules().keep_in_code, 4);
+        assert_eq!(restored.blank_line_rules().around_method_in_struct, 2);
+
+        // Profiles saved before blank-line settings existed keep DevEco defaults.
+        let legacy: LanguageStyle =
+            serde_json::from_str(r#"{"indent_width":4,"keep_indents_on_empty_lines":true}"#)
+                .unwrap();
+        assert_eq!(legacy.keep_blank_lines_in_code, 2);
+        assert_eq!(legacy.blank_lines_after_imports, 1);
+        assert_eq!(legacy.blank_lines_around_class, 1);
+        assert_eq!(legacy.blank_lines_around_method_in_struct, 1);
+
+        style.keep_blank_lines_in_code = crate::MAX_BLANK_LINES + 1;
+        assert!(!style.valid());
+        style.keep_blank_lines_in_code = 2;
+        style.blank_lines_around_field_in_struct = crate::MAX_BLANK_LINES + 1;
+        assert!(!style.valid());
     }
 }
 
