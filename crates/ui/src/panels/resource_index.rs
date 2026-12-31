@@ -91,6 +91,7 @@ fn busy() -> bool {
 }
 fn load() {
     let root = store::current_project_root();
+    let mut reset_draft = false;
     state().update(|m| {
         if m.root.as_ref() != Some(&root) {
             *m = Manager {
@@ -98,12 +99,15 @@ fn load() {
                 generation: m.generation,
                 ..Default::default()
             };
-            draft().set(None);
+            reset_draft = true;
         }
         m.generation += 1;
         m.message.clear();
         m.busy = true;
     });
+    if reset_draft {
+        draft().set(None);
+    }
     let id = state().with_untracked(|m| m.generation);
     let project = app_services().project;
     crate::plugins::background_task(
