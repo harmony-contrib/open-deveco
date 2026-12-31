@@ -723,6 +723,9 @@ navigation:
   spaces: "spaces"
   tabs: "Tab width"
   default: "Use Editor Settings"
+  default_hint: "Clear this file's indentation override"
+  configure_indents: "Configure Indents for %{language}…"
+  configure_indents_hint: "Edit %{language} code style defaults"
   lock: "Make editor read-only"
   unlock: "Enable editing"
 
@@ -6097,6 +6100,7 @@ editor_options:
   recent: "Activate most recently opened tab"
   indents: "Tabs and Indents"
   detect_indent: "Detect indentation from file content"
+  keep_indents_on_empty_lines: "Keep indents on empty lines"
   width: "Hard wrap at column"
   punctuation: "Punctuation"
   semicolons: "Use semicolon to terminate statements"

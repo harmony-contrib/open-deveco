@@ -723,6 +723,9 @@ navigation:
   spaces: "空格"
   tabs: "定位字元寬度"
   default: "使用編輯器設定"
+  default_hint: "清除目前檔案的縮排覆寫，改用編輯器設定"
+  configure_indents: "為 %{language} 設定縮排…"
+  configure_indents_hint: "編輯 %{language} 程式碼樣式的預設值"
   lock: "設為唯讀"
   unlock: "允許編輯"
 
@@ -6097,6 +6100,7 @@ editor_options:
   recent: "啟用最近開啟的分頁"
   indents: "定位字元與縮排"
   detect_indent: "依檔案內容偵測縮排"
+  keep_indents_on_empty_lines: "空行時保持縮排"
   width: "強制換行欄"
   punctuation: "標點符號"
   semicolons: "使用分號結束陳述式"

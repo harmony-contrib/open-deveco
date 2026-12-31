@@ -723,6 +723,9 @@ navigation:
   spaces: "空格"
   tabs: "制表符宽度"
   default: "使用编辑器设置"
+  default_hint: "清除当前文件的缩进覆盖，改用编辑器设置"
+  configure_indents: "为 %{language} 配置缩进…"
+  configure_indents_hint: "编辑 %{language} 代码样式的默认值"
   lock: "设为只读"
   unlock: "允许编辑"
 
@@ -6097,6 +6100,7 @@ editor_options:
   recent: "激活最近打开的标签页"
   indents: "制表符与缩进"
   detect_indent: "根据文件内容检测缩进"
+  keep_indents_on_empty_lines: "空行时保持缩进"
   width: "强制换行列"
   punctuation: "标点符号"
   semicolons: "使用分号结束语句"

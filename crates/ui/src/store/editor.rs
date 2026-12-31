@@ -704,7 +704,7 @@ fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
     resolve_editor_mode(s, file).0
 }
 
-fn resolve_editor_mode(s: &IdeState, file: &FileEntry) -> (SharedString, SharedString) {
+pub(super) fn resolve_editor_mode(s: &IdeState, file: &FileEntry) -> (SharedString, SharedString) {
     if let Some(mode) = s.formats.get(&file.full_path).and_then(|o| o.language) {
         if let Some(syntax_id) = syntax_overrides()
             .and_then(|overrides| overrides.with(|m| m.0.get(&file.full_path).copied()))
