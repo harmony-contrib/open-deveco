@@ -13,6 +13,7 @@ pub(crate) enum Ending {
     Cr,
 }
 impl Ending {
+    pub(crate) const ALL: [Self; 3] = [Self::Lf, Self::Crlf, Self::Cr];
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Lf => "LF",
@@ -162,6 +163,9 @@ pub(crate) fn ending() -> Ending {
             })
             .unwrap_or_default()
     })
+}
+pub(crate) fn ending_overridden() -> bool {
+    state().with(|s| file(s, s.groups.focused).is_some_and(|f| options(s, f).ending.is_some()))
 }
 pub(crate) fn bom() -> bool {
     state().with(|s| {
@@ -359,10 +363,17 @@ pub(crate) fn convert_to_encoding(target: FileEncoding) {
     });
 }
 pub(crate) fn set_ending(value: Ending) {
-    if locked(focused_group()) {
+    if locked(focused_group()) || ending() == value {
         return;
     }
     edit(|o| o.ending = Some(value));
+    super::update_active_content(super::active_content());
+}
+pub(crate) fn reset_ending() {
+    if locked(focused_group()) || !ending_overridden() {
+        return;
+    }
+    edit(|o| o.ending = None);
     super::update_active_content(super::active_content());
 }
 pub(crate) fn toggle_bom() {
