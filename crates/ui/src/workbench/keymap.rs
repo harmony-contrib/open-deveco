@@ -754,7 +754,7 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
     // The pending chord belongs to this field and is already disposed at
     // cleanup. Only the window's recording flag outlives it.
     cleanup(move || recording.set(Recording(false)));
-    view().flex_1().min_w(px(0.)).child(dynamic(move || {
+    view().flex_1().min_w(px(96.)).child(dynamic(move || {
         if typing.get() {
             return text_field()
                 .test_id("keymap.manual")
@@ -1085,6 +1085,9 @@ pub(crate) fn settings_page() -> impl IntoElement {
         })
     };
     view()
+        .test_id("keymap.page")
+        .w_full()
+        .min_w(px(0.))
         .flex_col()
         .flex_1()
         .min_h(px(0.))
@@ -1092,55 +1095,91 @@ pub(crate) fn settings_page() -> impl IntoElement {
         .py_2()
         .gap_2()
         .child(
+            // Presets and document actions share one wrap-capable row: when
+            // the content pane narrows or the sidebar grows, actions move to
+            // their own right-aligned line instead of leaving the viewport.
             view()
+                .test_id("keymap.header")
+                .w_full()
+                .min_w(px(0.))
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(preset(
-                    KeymapPreset::DevEco,
-                    "workbench.deveco",
-                    "keymap.preset.deveco",
-                ))
-                .child(preset(
-                    KeymapPreset::VsCode,
-                    "workbench.vscode",
-                    "keymap.preset.vscode",
-                ))
-                .child(preset(
-                    KeymapPreset::Eclipse,
-                    "workbench.eclipse",
-                    "keymap.preset.eclipse",
-                ))
-                .child(preset(
-                    KeymapPreset::VisualStudio,
-                    "workbench.visual_studio",
-                    "keymap.preset.visual_studio",
-                ))
-                .child(view().flex_1())
                 .child(
-                    secondary_button(tr("workbench.export"), move || {
-                        let json = export_keymap(&settings());
-                        store::copy_text_to_clipboard("keymap.json", json);
-                        editor.message.set(String::new());
-                        editor.notice.set(nsh_core::t!("workbench.exported"));
-                    })
-                    .test_id("keymap.export"),
+                    view()
+                        .test_id("keymap.header.presets")
+                        .min_w(px(0.))
+                        .max_w(relative(1.))
+                        .flex_shrink(1.)
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(preset(
+                            KeymapPreset::DevEco,
+                            "workbench.deveco",
+                            "keymap.preset.deveco",
+                        ))
+                        .child(preset(
+                            KeymapPreset::VsCode,
+                            "workbench.vscode",
+                            "keymap.preset.vscode",
+                        ))
+                        .child(preset(
+                            KeymapPreset::Eclipse,
+                            "workbench.eclipse",
+                            "keymap.preset.eclipse",
+                        ))
+                        .child(preset(
+                            KeymapPreset::VisualStudio,
+                            "workbench.visual_studio",
+                            "keymap.preset.visual_studio",
+                        )),
                 )
-                .child(secondary_button(tr("workbench.restore"), move || {
-                    let mut prefs = settings();
-                    prefs.overrides.remove(&prefs.preset);
-                    editor.result(save(prefs));
-                })),
+                .child(
+                    view()
+                        .test_id("keymap.header.actions")
+                        .ml(auto())
+                        .min_w(px(0.))
+                        .max_w(relative(1.))
+                        .flex_shrink(1.)
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            secondary_button(tr("workbench.export"), move || {
+                                let json = export_keymap(&settings());
+                                store::copy_text_to_clipboard("keymap.json", json);
+                                editor.message.set(String::new());
+                                editor.notice.set(nsh_core::t!("workbench.exported"));
+                            })
+                            .test_id("keymap.export"),
+                        )
+                        .child(
+                            secondary_button(tr("workbench.restore"), move || {
+                                let mut prefs = settings();
+                                prefs.overrides.remove(&prefs.preset);
+                                editor.result(save(prefs));
+                            })
+                            .test_id("keymap.restore"),
+                        ),
+                ),
         )
         .child(
             view()
+                .test_id("keymap.toolbar")
                 .w_full()
+                .min_w(px(0.))
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
                     text_field()
                         .flex_1()
+                        .min_w(px(140.))
                         .test_id("keymap.filter")
                         .placeholder(tr_string("workbench.filter"))
                         .value(move || query.get())
@@ -1178,7 +1217,10 @@ pub(crate) fn settings_page() -> impl IntoElement {
                         } else {
                             theme().border
                         }
-                    }),
+                    })
+                    .min_w(px(0.))
+                    .max_w(relative(1.))
+                    .flex_shrink(1.),
                 ),
         )
         .child(when(
@@ -1425,7 +1467,10 @@ pub(crate) fn settings_page() -> impl IntoElement {
         )
         .child(
             view()
+                .w_full()
+                .min_w(px(0.))
                 .flex_row()
+                .flex_wrap()
                 .gap_1()
                 .items_center()
                 .child(shortcut_field(editor))
@@ -1736,6 +1781,33 @@ mod tests {
         );
         app.press("id:keymap.export")?;
         app.wait_for("Keymap exported")
+    }
+
+    #[test]
+    fn wrapped_header_keeps_keyboard_focus_order_and_export_activation() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KeymapSettingsHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(397.), px(620.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.export")?;
+        app.wait_for("id:keymap.restore")?;
+        app.type_text("id:keymap.filter", "x")?;
+        // Wrapped presets and actions keep DOM order, so reverse Tab from the
+        // filter reaches Restore Defaults and then Export Keymap.
+        app.press_key("shift+tab")?;
+        app.press_key("shift+tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:keymap.notice")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Keymap exported")),
+            "focused Export Keymap should run on Return"
+        );
+        Ok(())
     }
 
     #[test]
