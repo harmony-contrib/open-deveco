@@ -80,6 +80,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.css",
             "prefs.tab",
             "prefs.spaces",
+            "editor_options.keep_indents_on_empty_lines",
             "prefs.wrap",
             "editor_options.indents",
             "editor_options.width",
@@ -362,10 +363,7 @@ fn supports_import_sort(language: LanguageId) -> bool {
 
 fn style_page() -> View {
     use LanguageId::*;
-    let language = use_context::<super::PageSelection>()
-        .unwrap_or_default()
-        .style;
-    let selected = move || language.get();
+    let selected = store::code_style_language;
     let style = move || profile(selected());
     macro_rules! toggle {
         ($key:literal,$field:ident) => {
@@ -386,7 +384,7 @@ fn style_page() -> View {
         (Css, "editor_options.css"),
     ] {
         tabs = tabs.child(
-            secondary_button(tr(label), move || language.set(id))
+            secondary_button(tr(label), move || store::set_code_style_language(id))
                 .selected(move || selected() == id)
                 .bg(move || {
                     if selected() == id {
@@ -410,6 +408,10 @@ fn style_page() -> View {
             move |n| update(selected(), |s| s.tab_width = n as u8),
         ))
         .child(toggle!("prefs.spaces", spaces))
+        .child(toggle!(
+            "editor_options.keep_indents_on_empty_lines",
+            keep_indents_on_empty_lines
+        ))
         .child(option_checkbox(
             "prefs.wrap",
             || store::draft_pref(|p| p.wrap),
@@ -477,6 +479,7 @@ fn style_page() -> View {
                 .w_full()
                 .h(px(300.))
                 .read_only(true)
+                .show_whitespaces(true)
                 .tab_size(move || Some(style().tab_width.into()))
                 .soft_wrap(|| store::draft_pref(|p| p.wrap))
                 .fixed_code_typography(13., 20.)
@@ -566,16 +569,21 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
         ","
     };
     let width = s.line_width as usize;
+    let blank = if s.keep_indents_on_empty_lines {
+        format!("{indent}\n")
+    } else {
+        String::new()
+    };
     match language {
         LanguageId::Css => {
             let sep = if s.brace_next_line { "\n" } else { " " };
             return format!(
-                ".card{sep}{{\n{indent}color: {q}HarmonyOS{q}{semi}\n{indent}padding: 8px{semi}\n}}"
+                ".card{sep}{{\n{blank}{indent}color: {q}HarmonyOS{q}{semi}\n{indent}padding: 8px{semi}\n}}"
             );
         }
         LanguageId::Hml => {
             return format!(
-                "<resources>\n{indent}<string name={q}app_name{q}>{q}OpenHarmony{q}</string>\n{indent}<color name={q}primary{q}>{q}#1759c1{q}</color>\n</resources>"
+                "<resources>\n{blank}{indent}<string name={q}app_name{q}>{q}OpenHarmony{q}</string>\n{indent}<color name={q}primary{q}>{q}#1759c1{q}</color>\n</resources>"
             );
         }
         _ => {}
@@ -589,7 +597,7 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
             "int minimum, int maximum".to_owned()
         };
         return format!(
-            "int clampValue(int value, {param}){sep}{{\n{indent}return std::clamp(value, minimum, maximum);\n}}"
+            "int clampValue(int value, {param}){sep}{{\n{blank}{indent}return std::clamp(value, minimum, maximum);\n}}"
         );
     }
     let second = format!("{{{gap}name: {q}OpenHarmony{q}{gap}}}");
@@ -619,11 +627,11 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     let prefix = imports.join("\n");
     if language == LanguageId::Json5 {
         format!(
-            "{prefix}{{\n{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}"
+            "{prefix}{{\n{blank}{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}"
         )
     } else {
         format!(
-            "{prefix}function devices() {{\n{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
+            "{prefix}function devices() {{\n{blank}{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
         )
     }
 }
@@ -859,5 +867,195 @@ mod tests {
         }
         ui.press("ArkTS")?;
         ui.wait_for("Sort imports")
+    }
+
+    #[test]
+    fn keep_indents_on_empty_lines_changes_every_language_preview() {
+        let off = LanguageStyle::default();
+        let on = LanguageStyle {
+            tab_width: 3,
+            keep_indents_on_empty_lines: true,
+            ..off
+        };
+        for language in [
+            LanguageId::ArkTs,
+            LanguageId::TypeScript,
+            LanguageId::Json5,
+            LanguageId::Cpp,
+            LanguageId::Hml,
+            LanguageId::Css,
+        ] {
+            let before = example(language, off);
+            let after = example(language, on);
+            assert!(!before.contains("\n   \n"), "{language:?}: {before}");
+            assert!(after.contains("\n   \n"), "{language:?}: {after}");
+        }
+    }
+
+    #[component]
+    fn CodeStyleFlowFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::seed_plugin_editor_arkts("first\nsecond\nthird");
+        store::format::set_indent(None);
+        store::set_code_style_language(LanguageId::ArkTs);
+        store::set_editor_cursor_pos(2, 3);
+        crate::workbench::bind(false);
+        let language = store::code_style_language;
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(text(|| {
+                format!(
+                    "File {}",
+                    store::active_file_path()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default()
+                )
+            }))
+            .child(text(|| {
+                format!(
+                    "Content {}",
+                    store::active_content().as_str().replace('\n', "|")
+                )
+            }))
+            .child(text(|| {
+                format!("Indent {:?}", store::format::indent(store::focused_group()))
+            }))
+            .child(text(|| format!("Page {:?}", store::settings_page())))
+            .child(text(move || format!("StyleLang {:?}", language())))
+            .child(text(move || {
+                let language = language();
+                let style = store::draft_pref(|p| p.editor_options.code_style.get(language));
+                format!(
+                    "Draft {:?} keep={} single={}",
+                    language,
+                    style.is_some_and(|style| style.keep_indents_on_empty_lines),
+                    style.is_none_or(|style| style.single_quotes),
+                )
+            }))
+            .child(
+                view()
+                    .w_full()
+                    .h(px(300.))
+                    .flex_shrink_0()
+                    .flex_col()
+                    .child(crate::editor::editor_pane())
+                    .child(crate::editor::status::controls()),
+            )
+            .child(when(store::show_settings_modal, move || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(super::super::settings_window_content())
+            }))
+    }
+
+    fn code_style_flow() -> Headless {
+        Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1400.), px(1500.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CodeStyleFlowFixture>())
+        })
+        .expect("code style flow")
+    }
+
+    #[test]
+    fn status_indent_menu_opens_current_language_settings_and_cancel_restores_editor()
+    -> Result<(), String> {
+        let mut ui = code_style_flow();
+        ui.wait_for("Cursor 2:3")?;
+        ui.wait_for("File active.ets")?;
+        ui.wait_for("Indent (2, true)")?;
+
+        // File-level quick values keep overriding the language defaults.
+        ui.press("id:status-indent")?;
+        ui.press("4 spaces")?;
+        ui.wait_for("Indent (4, true)")?;
+        ui.wait_for("id:status-indent >> 4 spaces")?;
+        ui.wait_for("Cursor 2:3")?;
+
+        // The menu distinguishes language defaults from clearing the file override.
+        ui.press("id:status-indent")?;
+        ui.wait_for("Configure Indents for ArkTS…")?;
+        ui.wait_for("Edit ArkTS code style defaults")?;
+        ui.wait_for("Use Editor Settings")?;
+        ui.wait_for("Clear this file's indentation override")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("Page CodeStyle")?;
+        ui.wait_for("StyleLang ArkTs")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.wait_for("id:settings-cancel")?;
+
+        // Draft edits update the preview and stay isolated per language tab.
+        ui.press("Keep indents on empty lines")?;
+        ui.wait_for("Draft ArkTs keep=true single=true")?;
+        ui.press("Use single quotes")?;
+        ui.wait_for("Draft ArkTs keep=true single=false")?;
+        ui.press("TypeScript")?;
+        ui.wait_for("StyleLang TypeScript")?;
+        ui.wait_for("Draft TypeScript keep=false single=true")?;
+        ui.press("Keep indents on empty lines")?;
+        ui.wait_for("Draft TypeScript keep=true single=true")?;
+        ui.press("ArkTS")?;
+        ui.wait_for("StyleLang ArkTs")?;
+        ui.wait_for("Draft ArkTs keep=true single=false")?;
+
+        // Cancel discards drafts while preserving the editor, cursor, and file override.
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
+        ui.wait_for("Draft ArkTs keep=false single=true")?;
+        ui.wait_for("Indent (4, true)")?;
+        ui.wait_for("Cursor 2:3")?;
+        ui.wait_for("File active.ets")?;
+        ui.press_key("q")?;
+        ui.wait_for("Content first|seqcond|third")?;
+
+        // Reopening from the menu shows saved defaults, not discarded drafts.
+        ui.press("id:status-indent")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("StyleLang ArkTs")?;
+        ui.wait_for("Draft ArkTs keep=false single=true")?;
+        ui.press("TypeScript")?;
+        ui.wait_for("Draft TypeScript keep=false single=true")?;
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
+
+        // Use Editor Settings still clears only the current file's override.
+        ui.press("id:status-indent")?;
+        ui.wait_for("Clear this file's indentation override")?;
+        ui.press("Use Editor Settings")?;
+        ui.wait_for("Indent (2, true)")?;
+        ui.wait_for("id:status-indent >> 2 spaces")?;
+        Ok(())
+    }
+
+    #[test]
+    fn status_indent_menu_opens_the_current_files_language_page() -> Result<(), String> {
+        let mut ui = code_style_flow();
+        ui.wait_for("Cursor 2:3")?;
+        ui.press("id:status-language")?;
+        ui.press("TypeScript")?;
+        ui.wait_for("id:status-language >> TypeScript")?;
+
+        ui.press("id:status-indent")?;
+        ui.wait_for("Configure Indents for TypeScript…")?;
+        ui.wait_for("Edit TypeScript code style defaults")?;
+        ui.press("Configure Indents for TypeScript…")?;
+        ui.wait_for("Page CodeStyle")?;
+        ui.wait_for("StyleLang TypeScript")?;
+        ui.wait_for("Draft TypeScript keep=false single=true")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.press("Keep indents on empty lines")?;
+        ui.wait_for("Draft TypeScript keep=true single=true")?;
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
+        ui.wait_for("Draft ArkTs keep=false single=true")
     }
 }

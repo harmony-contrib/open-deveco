@@ -2,7 +2,8 @@
 use crate::{
     controls::{
         context_menu_radio_action, context_submenu, hint_tooltip, icon_button, icon_menu_action,
-        icon_menu_check_action, icon_menu_radio_action, lucide_icon, menu_divider, popup_menu,
+        icon_menu_action_detail, icon_menu_check_action, icon_menu_radio_action, lucide_icon,
+        menu_divider, popup_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -13,7 +14,7 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::FileEncoding;
+use open_deveco_core::{FileEncoding, LanguageId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusWidget {
@@ -331,6 +332,40 @@ fn indent_source_line() -> SharedString {
     );
     nsh_core::t!("navigation.indent_source", source = source).into()
 }
+fn style_language_label(language: LanguageId) -> String {
+    let key = match language {
+        LanguageId::ArkTs => "editor_options.arkts",
+        LanguageId::TypeScript => "editor_options.typescript",
+        LanguageId::Json5 => "editor_options.json5",
+        LanguageId::Cpp => "editor_options.cpp",
+        LanguageId::Hml => "editor_options.xml",
+        LanguageId::Css => "editor_options.css",
+        _ => "editor_options.arkts",
+    };
+    nsh_core::t!(key)
+}
+fn configure_indents_label() -> SharedString {
+    format::active_style_language()
+        .map(|language| {
+            nsh_core::t!(
+                "navigation.configure_indents",
+                language = style_language_label(language)
+            )
+            .into()
+        })
+        .unwrap_or_default()
+}
+fn configure_indents_hint() -> SharedString {
+    format::active_style_language()
+        .map(|language| {
+            nsh_core::t!(
+                "navigation.configure_indents_hint",
+                language = style_language_label(language)
+            )
+            .into()
+        })
+        .unwrap_or_default()
+}
 
 pub(crate) fn column_selection_indicator() -> impl IntoElement {
     let active = move || store::column_selection_mode();
@@ -575,13 +610,26 @@ pub(crate) fn controls() -> impl IntoElement {
                                         }),
                                 )
                                 .child(menu_divider())
+                                .child(when(
+                                    move || format::active_style_language().is_some(),
+                                    move || {
+                                        icon_menu_action_detail(
+                                            Some(Lucide::Settings),
+                                            configure_indents_label,
+                                            configure_indents_hint,
+                                            format::open_code_style_settings,
+                                        )
+                                        .test_id("status-indent-configure")
+                                    },
+                                ))
                                 .child(
-                                    icon_menu_action(
+                                    icon_menu_action_detail(
                                         Some(Lucide::SlidersHorizontal),
                                         tr("navigation.default"),
-                                        None,
+                                        tr("navigation.default_hint"),
                                         || format::set_indent(None),
                                     )
+                                    .test_id("status-indent-default")
                                     .disabled(|| format::locked(store::focused_group())),
                                 )
                                 .child(icon_menu_action(

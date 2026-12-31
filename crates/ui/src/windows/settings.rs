@@ -375,7 +375,6 @@ fn settings_window_content() -> impl IntoElement {
 // selection and must not remount text fields or child dialogs on every edit.
 #[derive(Clone, Copy)]
 struct PageSelection {
-    style: Signal<open_deveco_core::LanguageId>,
     palette: Signal<&'static str>,
     role: Signal<&'static str>,
     live: Signal<usize>,
@@ -388,7 +387,6 @@ struct PageSelection {
 impl Default for PageSelection {
     fn default() -> Self {
         Self {
-            style: signal(open_deveco_core::LanguageId::ArkTs),
             palette: signal("arkts"),
             role: signal("keyword"),
             live: signal(0),

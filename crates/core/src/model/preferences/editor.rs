@@ -271,6 +271,7 @@ pub struct LanguageStyle {
     pub brace_next_line: bool,
     pub import_sort: bool,
     pub line_width: u16,
+    pub keep_indents_on_empty_lines: bool,
 }
 impl Default for LanguageStyle {
     fn default() -> Self {
@@ -284,6 +285,7 @@ impl Default for LanguageStyle {
             brace_next_line: false,
             import_sort: false,
             line_width: 100,
+            keep_indents_on_empty_lines: false,
         }
     }
 }

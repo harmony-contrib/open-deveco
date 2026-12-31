@@ -2,7 +2,7 @@
 //! representation in FileEntry so save, diffs and local history agree.
 use super::{FileEntry, GroupId, IdeState, focused_group, state};
 use nsh_core::prelude::*;
-use open_deveco_core::FileEncoding;
+use open_deveco_core::{FileEncoding, LanguageId};
 use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -514,6 +514,53 @@ pub(crate) fn indent_resolution(split: impl Into<GroupId>) -> IndentResolution {
 pub(crate) fn indent(split: impl Into<GroupId>) -> (u32, bool) {
     let resolution = indent_resolution(split);
     (resolution.width, resolution.spaces)
+}
+
+fn style_language_for_syntax(syntax: &str) -> Option<LanguageId> {
+    match syntax {
+        "arkts" => Some(LanguageId::ArkTs),
+        "typescript" | "tsx" | "javascript" | "jsx" => Some(LanguageId::TypeScript),
+        "json5" | "json" => Some(LanguageId::Json5),
+        "cpp" | "c" | "c++" => Some(LanguageId::Cpp),
+        "hml" | "xml" | "html" => Some(LanguageId::Hml),
+        "css" => Some(LanguageId::Css),
+        _ => None,
+    }
+}
+
+fn style_language_for_language(language: LanguageId) -> Option<LanguageId> {
+    match language {
+        LanguageId::ArkTs
+        | LanguageId::TypeScript
+        | LanguageId::Json5
+        | LanguageId::Cpp
+        | LanguageId::Hml
+        | LanguageId::Css => Some(language),
+        _ => None,
+    }
+}
+
+fn style_language(s: &IdeState, f: &FileEntry) -> Option<LanguageId> {
+    let (syntax, _) = super::editor::resolve_editor_mode(s, f);
+    style_language_for_syntax(syntax.as_str()).or_else(|| style_language_for_language(f.language))
+}
+
+/// Code style page for the language displayed in the focused editor, if that
+/// language has configurable code style settings.
+pub(crate) fn active_style_language() -> Option<LanguageId> {
+    state().with(|s| {
+        let f = file(s, s.groups.focused)?;
+        style_language(s, f)
+    })
+}
+
+/// Open the language's code style page without touching this file's override.
+pub(crate) fn open_code_style_settings() {
+    let Some(language) = active_style_language() else {
+        return;
+    };
+    super::select_settings_page(super::SettingsPage::CodeStyle);
+    super::set_code_style_language(language);
 }
 
 pub(crate) fn detect_indent_enabled() -> bool {

@@ -1631,9 +1631,22 @@ struct Pending {
     language: Option<LanguageOption>,
     log: Option<LogRecordLevel>,
     keys: Option<open_deveco_core::KeymapSettings>,
+    code_style_language: Option<open_deveco_core::LanguageId>,
 }
 fn pending() -> Signal<Pending> {
     crate::projects::local::<Pending>()
+}
+
+/// Language page shown by Editor > Code Style. Status-bar entry points select
+/// the active file's language without changing any saved defaults.
+pub fn code_style_language() -> open_deveco_core::LanguageId {
+    pending()
+        .with(|p| p.code_style_language)
+        .unwrap_or(open_deveco_core::LanguageId::ArkTs)
+}
+
+pub fn set_code_style_language(language: open_deveco_core::LanguageId) {
+    pending().update(|p| p.code_style_language = Some(language));
 }
 
 pub(crate) fn draft_ohpm_registry() -> String {
@@ -1825,6 +1838,9 @@ pub fn close_settings_modal() {
     if sdk_changed {
         super::sdk::refresh_sdk_installed();
     }
+    // Closing settings returns keyboard focus to the editor that was active
+    // before the dialog, so its caret and file-level overrides stay usable.
+    crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
 }
 
 pub fn show_settings_modal() -> bool {
