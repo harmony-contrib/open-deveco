@@ -1511,6 +1511,8 @@ settings:
   title: "設定"
   search: "搜尋設定"
   no_results: "沒有符合的設定"
+  no_results_hint: "目前搜尋或篩選沒有符合的設定。清除篩選可返回先前的設定頁。"
+  clear_filters: "清除篩選"
   appearance: "外觀與行為"
   logging: "記錄"
   unsaved: "設定有尚未儲存的變更"

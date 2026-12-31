@@ -1511,6 +1511,8 @@ settings:
   title: "Settings"
   search: "Search settings"
   no_results: "No matching settings"
+  no_results_hint: "No settings match the current search or filter. Clear the filters to return to the previous page."
+  clear_filters: "Clear Filters"
   appearance: "Appearance & Behavior"
   logging: "Logs"
   unsaved: "Unsaved settings changes"

@@ -245,124 +245,23 @@ fn settings_window_content() -> impl IntoElement {
                                     .h_full()
                                     .flex_col()
                                     .child(when(
-                                        || {
-                                            !matches!(
-                                                store::settings_page(),
-                                                SettingsPage::Plugins | SettingsPage::PluginConfig
-                                            )
+                                        move || {
+                                            settings_no_results(query)
+                                                || !matches!(
+                                                    store::settings_page(),
+                                                    SettingsPage::Plugins
+                                                        | SettingsPage::PluginConfig
+                                                )
                                         },
                                         move || navigation::heading(query),
                                     ))
                                     .child(when(
-                                        || store::settings_page() == SettingsPage::ArkUiX,
-                                        move || page(arkui_x::content(setup)),
+                                        move || !settings_no_results(query),
+                                        move || page_content(query, setup),
                                     ))
                                     .child(when(
-                                        || store::settings_page() == SettingsPage::Appearance,
-                                        move || page(appearance(query)),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Keymap,
-                                        crate::workbench::settings_page,
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Plugins,
-                                        crate::plugins::settings_plugins,
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::PluginConfig,
-                                        move || page(crate::plugins::settings_plugin_page()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Tools,
-                                        || page(mcp::tools()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::ActionsOnSave,
-                                        move || {
-                                            page(options::controls(
-                                                SettingsPage::ActionsOnSave,
-                                                query,
-                                            ))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Mcp,
-                                        || page(mcp::settings()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Exposed,
-                                        || page(mcp::exposed()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Assistant,
-                                        || page(crate::panels::assistant::settings()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Toolchains,
-                                        move || page(toolchains(query)),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Sdk,
-                                        move || page(sdk_manager(query)),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Logging,
-                                        move || page(logging(query)),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::System,
-                                        || page(crate::maintenance::system_settings()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Updates,
-                                        || page(crate::maintenance::update_settings()),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Editor,
-                                        move || {
-                                            page(options::controls(SettingsPage::Editor, query))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Font,
-                                        move || page(options::controls(SettingsPage::Font, query)),
-                                    ))
-                                    .child(preference_page())
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Inspections,
-                                        move || {
-                                            page(options::controls(
-                                                SettingsPage::Inspections,
-                                                query,
-                                            ))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Git,
-                                        move || page(options::controls(SettingsPage::Git, query)),
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Terminal,
-                                        move || {
-                                            page(options::controls(SettingsPage::Terminal, query))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Languages,
-                                        move || {
-                                            page(options::controls(SettingsPage::Languages, query))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Network,
-                                        move || {
-                                            page(options::controls(SettingsPage::Network, query))
-                                        },
-                                    ))
-                                    .child(when(
-                                        || store::settings_page() == SettingsPage::Build,
-                                        move || page(options::controls(SettingsPage::Build, query)),
+                                        move || settings_no_results(query),
+                                        move || no_results_page(query),
                                     )),
                             ),
                         ),
@@ -370,6 +269,157 @@ fn settings_window_content() -> impl IntoElement {
         )
         .child(settings_footer())
         .child(when(move || setup.get(), move || arkui_x::setup(setup)))
+}
+
+fn settings_no_results(query: Signal<String>) -> bool {
+    navigation::no_results(&query.get(), store::settings_modified_only())
+}
+
+fn page_content(query: Signal<String>, setup: Signal<bool>) -> impl IntoElement {
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(when(
+            || store::settings_page() == SettingsPage::ArkUiX,
+            move || page(arkui_x::content(setup)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Appearance,
+            move || page(appearance(query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Keymap,
+            crate::workbench::settings_page,
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Plugins,
+            crate::plugins::settings_plugins,
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::PluginConfig,
+            move || page(crate::plugins::settings_plugin_page()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Tools,
+            || page(mcp::tools()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::ActionsOnSave,
+            move || page(options::controls(SettingsPage::ActionsOnSave, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Mcp,
+            || page(mcp::settings()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Exposed,
+            || page(mcp::exposed()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Assistant,
+            || page(crate::panels::assistant::settings()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Toolchains,
+            move || page(toolchains(query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Sdk,
+            move || page(sdk_manager(query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Logging,
+            move || page(logging(query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::System,
+            || page(crate::maintenance::system_settings()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Updates,
+            || page(crate::maintenance::update_settings()),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Editor,
+            move || page(options::controls(SettingsPage::Editor, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Font,
+            move || page(options::controls(SettingsPage::Font, query)),
+        ))
+        .child(preference_page())
+        .child(when(
+            || store::settings_page() == SettingsPage::Inspections,
+            move || page(options::controls(SettingsPage::Inspections, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Git,
+            move || page(options::controls(SettingsPage::Git, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Terminal,
+            move || page(options::controls(SettingsPage::Terminal, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Languages,
+            move || page(options::controls(SettingsPage::Languages, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Network,
+            move || page(options::controls(SettingsPage::Network, query)),
+        ))
+        .child(when(
+            || store::settings_page() == SettingsPage::Build,
+            move || page(options::controls(SettingsPage::Build, query)),
+        ))
+}
+
+fn no_results_page(query: Signal<String>) -> impl IntoElement {
+    let clear = move || {
+        query.set(String::new());
+        store::clear_settings_filters();
+    };
+    view()
+        .test_id("settings-no-results")
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .p_6()
+        .child(
+            view()
+                .w_full()
+                .max_w(px(360.0))
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(lucide_icon(Lucide::Search, 28.0, || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("settings.no_results"))
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(tr("settings.no_results_hint"))
+                        .w_full()
+                        .whitespace_normal()
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    primary_button(tr("settings.clear_filters"), clear)
+                        .test_id("settings-clear-filters"),
+                ),
+        )
 }
 
 // Subscribe only to navigation. Building the page reads its draft for initial
@@ -1586,8 +1636,8 @@ mod tests {
                 app.press_key("a")?;
                 app.wait_for("discarded-sdk-path a")?;
                 app.press_key("escape")?;
-                app.wait_for("discarded-sdk-path a")?;
                 assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+                app.wait_for_gone("id:cross.location", std::time::Duration::from_secs(1))?;
                 app.press_key("escape")?;
             } else {
                 app.wait_for_gone("discarded-sdk-path", std::time::Duration::from_secs(1))?;
@@ -2984,6 +3034,144 @@ mod tests {
         Ok(())
     }
 
+    fn open_font_page(app: &mut Headless) -> Result<(), String> {
+        app.press("id:prefs.editor")?;
+        app.wait_for("id:prefs.font")?;
+        app.press("id:prefs.font")?;
+        app.wait_for("id:prefs.family")?;
+        Ok(())
+    }
+
+    #[test]
+    fn search_without_matches_shows_empty_content_and_restores_manual_page_and_draft()
+    -> Result<(), String> {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        open_font_page(&mut app)?;
+        assert!(app.screen().selected("id:prefs.font")?);
+        app.type_text("id:prefs.family", "DraftFont")?;
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+
+        type_search_chars(&mut app, "nothingZZZ123")?;
+        app.wait_for("id:settings-no-results")?;
+        app.wait_for("id:settings-clear-filters")?;
+        app.wait_for("id:settings-sidebar-no-results")?;
+        assert!(app.screen().layout("id:prefs.family")?.is_none());
+        assert!(app.screen().layout("id:appearance.font_size")?.is_none());
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("nothingZZZ123")
+        );
+
+        app.press("id:settings-clear-filters")?;
+        app.wait_for("id:prefs.family")?;
+        assert!(app.screen().layout("id:settings-no-results")?.is_none());
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+        assert!(app.screen().selected("id:prefs.font")?);
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_no_results_back_forward_restores_empty_state_and_manual_draft() -> Result<(), String>
+    {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        open_font_page(&mut app)?;
+        app.type_text("id:prefs.family", "DraftFont")?;
+
+        type_search_chars(&mut app, "nothingZZZ123")?;
+        app.wait_for("id:settings-no-results")?;
+        app.press("id:settings-back")?;
+        app.wait_for("id:prefs.family")?;
+        assert!(app.screen().selected("id:prefs.font")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+
+        app.press("id:settings-forward")?;
+        app.wait_for("id:settings-no-results")?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("nothingZZZ123")
+        );
+        assert!(app.screen().layout("id:prefs.family")?.is_none());
+
+        app.press("id:settings-clear-filters")?;
+        app.wait_for("id:prefs.family")?;
+        assert!(app.screen().selected("id:prefs.font")?);
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+        assert!(app.screen().layout("id:settings-no-results")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn modified_only_without_matches_shows_empty_content_and_restores_manual_page()
+    -> Result<(), String> {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        open_font_page(&mut app)?;
+        assert!(app.screen().selected("id:prefs.font")?);
+
+        app.press("id:settings-modified-filter")?;
+        app.wait_for("id:settings-no-results")?;
+        app.wait_for("id:settings-sidebar-no-results")?;
+        assert!(app.screen().layout("id:prefs.family")?.is_none());
+        assert!(app.screen().layout("id:settings.appearance")?.is_none());
+
+        app.press("id:settings-clear-filters")?;
+        app.wait_for("id:prefs.family")?;
+        assert!(app.screen().layout("id:settings-no-results")?.is_none());
+        assert!(app.screen().selected("id:prefs.font")?);
+        Ok(())
+    }
+
+    #[test]
+    fn modified_only_auto_selection_restores_manual_page_and_keeps_draft() -> Result<(), String> {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        open_font_page(&mut app)?;
+        app.type_text("id:prefs.family", "DraftFont")?;
+        app.press("id:settings.appearance")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+
+        app.press("id:settings-modified-filter")?;
+        app.wait_for("id:prefs.family")?;
+        assert!(app.screen().selected("id:prefs.font")?);
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+
+        app.press("id:settings-modified-filter")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert!(app.screen().layout("id:prefs.family")?.is_none());
+        app.press("id:prefs.font")?;
+        app.wait_for("id:prefs.family")?;
+        assert_eq!(
+            app.screen().input_text("id:prefs.family")?,
+            Some("DraftFont")
+        );
+        Ok(())
+    }
+
     #[test]
     fn revert_changes_restores_only_the_active_page_and_keeps_drafts_and_history()
     -> Result<(), String> {
@@ -3412,15 +3600,26 @@ mod tests {
                 .is_none()
         );
 
-        // The modified-only filter hides the clean Updates page and its ancestors.
+        // With no modified pages, the modified-only filter shows the empty
+        // state instead of keeping the clean Updates page editable.
         app.press("id:settings-modified-filter")?;
+        app.wait_for("id:settings-no-results")?;
         app.wait_for_gone("id:maintenance.updates", std::time::Duration::from_secs(1))?;
+        app.press("id:settings-clear-filters")?;
+        app.wait_for("id:maintenance.updates")?;
+        app.wait_for("Stop ignoring version 2.0.0")?;
 
         // Restoring the reminder marks Updates dirty and keeps it visible when filtering.
         app.press("Stop ignoring version 2.0.0")?;
-        app.wait_for("id:maintenance.updates")?;
         app.wait_for("id:modified-maintenance.updates")?;
         app.wait_for("Unsaved settings changes")?;
+        app.press("id:settings-modified-filter")?;
+        app.wait_for("id:maintenance.updates")?;
+        assert!(
+            app.screen()
+                .layout("id:modified-maintenance.updates")?
+                .is_some()
+        );
 
         // Cancelling restores the saved ignored version and clears the dirty state.
         app.press("id:settings-cancel")?;
@@ -3454,6 +3653,9 @@ mod tests {
         )?;
 
         app.press("id:settings-modified-filter")?;
+        app.wait_for("id:settings-no-results")?;
+        app.wait_for_gone("id:maintenance.updates", std::time::Duration::from_secs(1))?;
+        app.press("id:settings-clear-filters")?;
         app.wait_for("id:maintenance.updates")?;
         assert!(
             app.screen()

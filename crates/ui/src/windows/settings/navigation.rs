@@ -243,6 +243,16 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
             .any(|k| nsh_core::t!(*k).to_lowercase().contains(q))
 }
 
+/// Whether the active search query and modified-only filter hide every
+/// settings page. The content area shows a dedicated empty state instead of
+/// an unrelated editable page when this is true.
+pub(super) fn no_results(query: &str, modified_only: bool) -> bool {
+    let term = query.trim().to_lowercase();
+    !PAGES.into_iter().any(|page| {
+        (!modified_only || store::settings_page_modified(page)) && matches_page(page, &term)
+    })
+}
+
 fn page_breadcrumb(page: SettingsPage) -> String {
     let mut chain: Vec<String> = parents(page).map(|p| nsh_core::t!(label(p))).collect();
     chain.reverse();
@@ -334,12 +344,13 @@ fn item(
     page: SettingsPage,
     expanded: Signal<Vec<SettingsPage>>,
     query: Signal<String>,
-    modified_only: Signal<bool>,
 ) -> impl IntoElement {
     let selected = move || store::settings_page() == page;
     let has_children = PAGES.iter().any(|p| parent(*p) == Some(page));
     let expanded_here = move || {
-        expanded.with(|v| v.contains(&page)) || query.with(|s| !s.is_empty()) || modified_only.get()
+        expanded.with(|v| v.contains(&page))
+            || query.with(|s| !s.is_empty())
+            || store::settings_modified_only()
     };
     let mut line = view()
         .pl(px(16. * parents(page).count() as f32))
@@ -609,10 +620,9 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
             }
         });
     });
-    let modified_only = signal(false);
     let term = move || query.get().trim().to_lowercase();
     let visible_match = move |page: SettingsPage, q: &str| {
-        let mod_ok = !modified_only.get() || store::settings_page_modified(page);
+        let mod_ok = !store::settings_modified_only() || store::settings_page_modified(page);
         mod_ok && matches_page(page, q)
     };
     let plugin_expanded = signal(Vec::<String>::new());
@@ -621,7 +631,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
         tree = tree.child(when(
             move || {
                 let q = term();
-                if q.is_empty() && !modified_only.get() {
+                if q.is_empty() && !store::settings_modified_only() {
                     parents(page).all(|p| expanded.with(|v| v.contains(&p)))
                 } else {
                     visible_match(page, &q)
@@ -630,7 +640,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                             .any(|p| parents(*p).any(|p| p == page) && visible_match(*p, &q))
                 }
             },
-            move || item(page, expanded, query, modified_only),
+            move || item(page, expanded, query),
         ));
         if page == Plugins {
             tree = tree.child(dynamic(move || {
@@ -639,9 +649,10 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
         }
     }
     tree = tree.child(when(
-        move || !PAGES.iter().any(|p| visible_match(*p, &term())),
+        move || no_results(&term(), store::settings_modified_only()),
         || {
             text(tr("settings.no_results"))
+                .test_id("settings-sidebar-no-results")
                 .p_3()
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground)
@@ -681,7 +692,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                     let q = term();
                                     if !q.is_empty()
                                         && let Some(page) =
-                                            first_match(&q, modified_only.get_untracked())
+                                            first_match(&q, store::settings_modified_only())
                                     {
                                         store::select_settings_search_page(page);
                                     }
@@ -706,15 +717,15 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                     icon_button(
                         Lucide::ListFilter,
                         tr("settings.modified_only"),
-                        move || modified_only.get(),
+                        store::settings_modified_only,
                         move || {
-                            let only = !modified_only.get_untracked();
-                            modified_only.set(only);
-                            if only
-                                && !visible_match(store::settings_page(), &term())
-                                && let Some(page) = first_match(&term(), true)
+                            let only = !store::settings_modified_only();
+                            store::set_settings_modified_only(only);
+                            let q = term();
+                            if !visible_match(store::settings_page(), &q)
+                                && let Some(page) = first_match(&q, only)
                             {
-                                store::select_settings_page(page);
+                                store::select_settings_search_page(page);
                             }
                         },
                     )
@@ -752,13 +763,20 @@ fn restore_history_query(query: Signal<String>) {
     let restored = store::settings_query();
     query.set(restored.clone());
     let term = restored.trim().to_lowercase();
-    if !term.is_empty() && !page_visible_for_query(store::settings_page(), &term) {
+    if !term.is_empty()
+        && store::settings_current_location_is_manual()
+        && !page_visible_for_query(store::settings_page(), &term)
+    {
         query.set(String::new());
         store::set_settings_query(String::new());
+    }
+    if store::settings_modified_only() && !store::settings_page_modified(store::settings_page()) {
+        store::clear_settings_modified_filter();
     }
 }
 
 pub(super) fn heading(query: Signal<String>) -> impl IntoElement {
+    let filtered_out = move || no_results(&query.get(), store::settings_modified_only());
     view()
         .w_full()
         .min_h(px(44.))
@@ -770,7 +788,10 @@ pub(super) fn heading(query: Signal<String>) -> impl IntoElement {
         .justify_between()
         .gap_3()
         .child(
-            text(|| {
+            text(move || {
+                if filtered_out() {
+                    return nsh_core::t!("settings.title").to_string();
+                }
                 let page = store::settings_page();
                 let mut trail = std::iter::once(page)
                     .chain(parents(page))
@@ -791,7 +812,9 @@ pub(super) fn heading(query: Signal<String>) -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(when(
-                    || store::settings_page_modified(store::settings_page()),
+                    move || {
+                        !filtered_out() && store::settings_page_modified(store::settings_page())
+                    },
                     || {
                         secondary_icon_button(
                             Lucide::RotateCcw,
@@ -802,7 +825,7 @@ pub(super) fn heading(query: Signal<String>) -> impl IntoElement {
                     },
                 ))
                 .child(when(
-                    || store::settings_page() == Toolchains,
+                    move || !filtered_out() && store::settings_page() == Toolchains,
                     || {
                         secondary_icon_button(
                             Lucide::Sparkles,
@@ -888,7 +911,10 @@ mod tests {
         ui.wait_for_gone("id:settings.logging", std::time::Duration::from_secs(1))?;
         ui.press("id:settings-modified-filter")?;
         ui.wait_for("id:settings.logging")?;
-        assert!(!ui.screen().selected("id:settings.logging")?);
+        assert!(ui.screen().selected("id:settings.logging")?);
+        ui.clear("id:settings-search")?;
+        ui.wait_for("id:settings.logging")?;
+        assert!(ui.screen().selected("id:settings.logging")?);
         Ok(())
     }
 

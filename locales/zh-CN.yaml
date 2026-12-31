@@ -1511,6 +1511,8 @@ settings:
   title: "设置"
   search: "搜索设置"
   no_results: "没有匹配的设置"
+  no_results_hint: "当前搜索或筛选没有匹配的设置。清除筛选可返回之前的设置页。"
+  clear_filters: "清除筛选"
   appearance: "外观与行为"
   logging: "日志"
   unsaved: "设置有未保存的更改"
