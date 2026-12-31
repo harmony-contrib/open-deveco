@@ -137,6 +137,17 @@ mod tests {
                 store::focus_group(true);
                 store::close_tab(0);
             }))
+            .child(secondary_button("Mark off", || {
+                store::quick_preference(|p| {
+                    p.editor_options.editor_tabs.mark_modified = false;
+                })
+            }))
+            .child(text(|| {
+                format!(
+                    "mark {}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.mark_modified) as u8
+                )
+            }))
             .child(when(is_open, dialog))
     }
 
@@ -163,6 +174,26 @@ mod tests {
         ui.wait_for("Tabs [1] dirty false content [abc]")?;
         ui.press("Reopen")?;
         ui.wait_for("Tabs [1, 0] dirty false content [draft]")
+    }
+
+    #[test]
+    fn hidden_modified_marker_keeps_close_confirmation_for_the_last_view() -> Result<(), String> {
+        let mut ui = start();
+        ui.wait_for("mark 1")?;
+        ui.press("Mark off")?;
+        ui.wait_for("mark 0")?;
+        ui.wait_for("Tabs [0, 1] dirty true content [draft]")?;
+        ui.press("Close one")?;
+        ui.wait_for("id:close-save")?;
+        ui.wait_for("id:close-discard")?;
+        ui.wait_for("id:close-cancel")?;
+        ui.press("id:close-cancel")?;
+        ui.wait_for_gone("id:close-dirty", std::time::Duration::from_secs(1))?;
+        ui.wait_for("Tabs [0, 1] dirty true content [draft]")?;
+        ui.press("Close one")?;
+        ui.wait_for("id:close-save")?;
+        ui.press("id:close-save")?;
+        ui.wait_for("Tabs [1] dirty false content [abc]")
     }
 
     #[test]

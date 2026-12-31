@@ -65,6 +65,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.close_left",
             "editor_options.close_right",
             "editor_options.close_none",
+            "editor_options.mark_modified",
             "editor_options.pinned_separate_row",
             "editor_options.icons",
             "editor_options.extensions",
@@ -513,6 +514,7 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                     })
                 },
             ))
+            .child(tab_appearance!("mark_modified", mark_modified))
             .child(
                 option_checkbox_with_state(
                     "editor_options.pinned_separate_row",
@@ -1414,6 +1416,24 @@ mod tests {
                     }))
                     .child(text(|| {
                         format!(
+                            "mark saved {}",
+                            store::editor_pref(|prefs| prefs
+                                .editor_options
+                                .editor_tabs
+                                .mark_modified) as u8
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "mark draft {}",
+                            store::draft_pref(|prefs| prefs
+                                .editor_options
+                                .editor_tabs
+                                .mark_modified) as u8
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
                             "pinned row {}{}",
                             store::editor_pref(|prefs| {
                                 prefs.editor_options.editor_tabs.pinned_separate_row as u8
@@ -1664,6 +1684,7 @@ mod tests {
         ui.wait_for("id:editor_options.tab_bar_hidden")?;
         for control in [
             "editor_options.layout",
+            "editor_options.mark_modified",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -1695,6 +1716,7 @@ mod tests {
         ui.wait_for("Multiple rows")?;
         assert!(ui.press("Show file icon").is_err());
         assert!(ui.press("id:editor_options.layout").is_err());
+        assert!(ui.press("id:editor_options.mark_modified").is_err());
         ui.wait_for("tabs appearance draft 000001")?;
         ui.wait_for("tabs draft None MultipleRows")?;
 
@@ -1716,6 +1738,7 @@ mod tests {
         )?;
         for control in [
             "editor_options.layout",
+            "editor_options.mark_modified",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -1744,6 +1767,7 @@ mod tests {
         ui.wait_for("tabs draft None Squeeze")?;
         ui.wait_for("id:editor_options.tab_bar_hidden")?;
         assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        assert!(!ui.screen().enabled("id:editor_options.mark_modified")?);
         assert!(!ui.screen().enabled("id:editor_options.icons")?);
         ui.wait_for("Squeeze tabs")?;
         ui.wait_for("tabs appearance draft 011101")?;
@@ -1786,6 +1810,7 @@ mod tests {
             std::time::Duration::from_secs(1),
         )?;
         assert!(ui.screen().enabled("id:editor_options.layout")?);
+        assert!(ui.screen().enabled("id:editor_options.mark_modified")?);
         assert!(ui.screen().enabled("id:editor_options.icons")?);
         assert!(ui.screen().enabled("id:editor_options.extensions")?);
         assert!(ui.screen().enabled("id:editor_options.parent")?);
@@ -1797,6 +1822,61 @@ mod tests {
         ui.wait_for("tabs saved Bottom Squeeze")?;
         ui.wait_for("tabs appearance saved 011101")?;
         ui.wait_for("tabs closing saved Unchanged Right 30")?;
+        ui.wait_for("Saved")
+    }
+
+    #[test]
+    fn mark_modified_apply_cancel_and_reopen_match_saved_settings() -> Result<(), String> {
+        let checked = |ui: &Headless| -> Result<bool, String> {
+            Ok(ui
+                .screen()
+                .accessibility_state("id:editor_options.mark_modified")?
+                .checked
+                == Some(nsh_core::Checked::True))
+        };
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("mark saved 1")?;
+        ui.wait_for("mark draft 1")?;
+        assert!(ui.screen().enabled("id:editor_options.mark_modified")?);
+        assert!(checked(&ui)?);
+
+        ui.press("id:editor_options.mark_modified")?;
+        ui.wait_for("mark draft 0")?;
+        ui.wait_for("mark saved 1")?;
+        assert!(!checked(&ui)?);
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.mark_modified",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("mark saved 1")?;
+        ui.wait_for("mark draft 1")?;
+        assert!(checked(&ui)?);
+
+        ui.press("id:editor_options.mark_modified")?;
+        ui.wait_for("mark draft 0")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("mark saved 0")?;
+        ui.wait_for("mark draft 0")?;
+        ui.wait_for("Saved")?;
+        assert!(!checked(&ui)?);
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.mark_modified",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("mark saved 0")?;
+        ui.wait_for("mark draft 0")?;
+        assert!(!checked(&ui)?);
+
+        ui.press("id:editor_options.mark_modified")?;
+        ui.wait_for("mark draft 1")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("mark saved 1")?;
+        ui.wait_for("mark draft 1")?;
+        assert!(checked(&ui)?);
         ui.wait_for("Saved")
     }
 
