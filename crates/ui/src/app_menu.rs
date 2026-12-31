@@ -2127,6 +2127,9 @@ pub(crate) fn install() {
     }
     let bar = menus(true);
     effect(move || {
+        // Recording a shortcut must drop native key equivalents immediately:
+        // macOS checks them before the focused view hears the key.
+        let _recording = crate::workbench::recording();
         if crate::projects::active() {
             set_application_menu(bar().into_iter().map(Item::native).collect::<Vec<_>>());
         }

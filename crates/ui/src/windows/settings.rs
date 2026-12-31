@@ -6572,4 +6572,149 @@ mod tests {
         set_escape_locale(crate::i18n::LanguageOption::ZhCn);
         Ok(())
     }
+
+    #[component]
+    fn KeymapShortcutSettingsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::mcp::test_support::prepare_test_workspace(std::path::PathBuf::from(
+            "/samples/keymap-shortcut-settings",
+        ));
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        crate::app_menu::install();
+        let stolen = signal(false);
+        nsh_core::element::on_key_with(
+            "cmd+d",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| stolen.set(true),
+        );
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Keymap);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || format!("Stolen {}", stolen.get())).test_id("keymap.stolen"))
+            .child(when(store::show_settings_modal, settings_window_content))
+    }
+
+    fn visible_keymap_rows(app: &Headless) -> usize {
+        crate::workbench::ACTIONS
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                app.screen()
+                    .matches(&format!("id:keymap.row-{index}"))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    #[test]
+    fn full_settings_modal_finds_actions_by_shortcut_from_empty_and_miss_filters()
+    -> Result<(), String> {
+        const MATCHED: &str = "Matched action: Duplicate Line";
+        const NO_MATCH: &str = "No action uses this shortcut";
+        let gone = std::time::Duration::from_secs(1);
+        set_escape_locale(crate::i18n::LanguageOption::En);
+        let duplicate = crate::workbench::ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.duplicate")
+            .unwrap();
+        let row = format!("id:keymap.row-{duplicate}");
+
+        for (label, start) in [("empty", None), ("miss", Some("ZQQZ"))] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<KeymapShortcutSettingsFixture>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.viewport = Size::new(px(1100.), px(820.));
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.wait_for("id:settings-footer")?;
+            app.wait_for("id:keymap.page")?;
+            app.wait_for("id:keymap.filter")?;
+            let initial = visible_keymap_rows(&app);
+            assert!(
+                initial > 2,
+                "{label}: expected full keymap list, got {initial}"
+            );
+
+            if let Some(query) = start {
+                app.type_text("id:keymap.filter", query)?;
+                app.wait_for_gone("id:keymap.row-0", gone)?;
+                assert_eq!(
+                    visible_keymap_rows(&app),
+                    0,
+                    "{label}: no rows for miss filter"
+                );
+            }
+
+            app.press("id:keymap.find-shortcut")?;
+            app.wait_for("id:keymap.find-shortcut-field")?;
+            app.press("id:keymap.find-shortcut-field")?;
+            app.press_key("cmd+d")?;
+            app.wait_until(
+                "shortcut lookup updates filter",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    screen.input_text("id:keymap.filter").ok().flatten() == Some("Duplicate Line")
+                },
+            )?;
+            app.wait_for(&row)?;
+            assert!(
+                app.screen().selected(&row)?,
+                "{label}: Duplicate Line row should be selected"
+            );
+            assert!(
+                app.screen()
+                    .texts()
+                    .iter()
+                    .any(|shown| shown.contains(MATCHED)),
+                "{label}: matched notice missing: {:?}",
+                app.screen().texts()
+            );
+            let matched = visible_keymap_rows(&app);
+            assert!(
+                matched > 0 && matched < initial,
+                "{label}: results should shrink from {initial}, got {matched}"
+            );
+            assert!(
+                !app.screen()
+                    .texts()
+                    .iter()
+                    .any(|shown| shown.contains("Stolen true")),
+                "{label}: app cmd+d binding must not steal the recorded shortcut"
+            );
+
+            app.press_key("cmd+alt+shift+k")?;
+            app.wait_until(
+                "unknown shortcut reports no match",
+                std::time::Duration::from_secs(2),
+                |screen| screen.texts().iter().any(|shown| shown.contains(NO_MATCH)),
+            )?;
+            assert!(
+                !app.screen()
+                    .texts()
+                    .iter()
+                    .any(|shown| shown.contains(MATCHED)),
+                "{label}: stale matched notice should clear on a miss"
+            );
+            assert!(
+                !app.screen()
+                    .texts()
+                    .iter()
+                    .any(|shown| shown.contains("Stolen true")),
+                "{label}: unknown combo must not reach app bindings"
+            );
+
+            app.press("id:keymap.find-shortcut")?;
+            app.wait_for_gone("id:keymap.find-shortcut-field", gone)?;
+        }
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
 }
