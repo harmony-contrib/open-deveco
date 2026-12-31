@@ -2272,6 +2272,7 @@ status:
   opened_file: "已開啟檔案: "
   saved_file: "已儲存檔案: "
   save_file_failed: "儲存檔案失敗"
+  encoding_pending: "儲存後寫入檔案"
   collapsed_all: "已摺疊全部目錄"
   located_file: "已定位檔案: "
   closed_other_tabs: "已關閉其他分頁"

@@ -35,6 +35,11 @@ pub(super) struct Options {
     ending: Option<Ending>,
     bom: Option<bool>,
     encoding: Option<FileEncoding>,
+    /// Encoding currently on disk while `encoding` selects a pending conversion.
+    persisted_encoding: Option<FileEncoding>,
+    /// The document was clean when the pending encoding conversion began, and
+    /// no text change has happened since.
+    encoding_only_dirty: bool,
     indent: Option<(u32, bool)>,
     locked: bool,
     pub(super) language: Option<open_deveco_core::LanguageId>,
@@ -259,23 +264,32 @@ pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Vec<u8> {
             .collect(),
     }
 }
+fn effective_encoding(s: &IdeState, f: &FileEntry) -> FileEncoding {
+    let opts = options(s, f);
+    if let Some(encoding) = opts.encoding {
+        return encoding;
+    }
+    if let Some(encoding) = encoding_rule_for(
+        &s.preferences.editor_options.file_encodings,
+        &s.project.root,
+        &f.full_path,
+    ) {
+        return encoding;
+    }
+    if opts.bom.unwrap_or_else(|| {
+        f.content
+            .as_deref()
+            .is_some_and(|text| text.starts_with('\u{feff}'))
+    }) {
+        FileEncoding::Utf8Bom
+    } else {
+        FileEncoding::Utf8
+    }
+}
 pub(crate) fn encoding() -> FileEncoding {
     state().with(|s| {
         file(s, s.groups.focused)
-            .map(|f| {
-                let opts = options(s, f);
-                opts.encoding.unwrap_or_else(|| {
-                    if opts.bom.unwrap_or_else(|| {
-                        f.content
-                            .as_deref()
-                            .is_some_and(|t| t.starts_with('\u{feff}'))
-                    }) {
-                        FileEncoding::Utf8Bom
-                    } else {
-                        FileEncoding::Utf8
-                    }
-                })
-            })
+            .map(|f| effective_encoding(s, f))
             .unwrap_or(FileEncoding::Utf8)
     })
 }
@@ -297,6 +311,14 @@ pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding
                 FileEncoding::Utf8
             }
         })
+}
+/// Encoding used to decode bytes on disk. While a conversion is pending, disk
+/// still holds the previous encoding until a save commits the new one.
+pub(crate) fn disk_encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding {
+    s.formats
+        .get(path)
+        .and_then(|o| o.persisted_encoding)
+        .unwrap_or_else(|| encoding_for(s, path))
 }
 pub(crate) fn reload_auto_encoding() {
     let Some(path) =
@@ -325,6 +347,8 @@ pub(crate) fn reload_with_encoding(target: FileEncoding) {
         let opts = s.formats.entry(path.clone()).or_default();
         opts.encoding = Some(target);
         opts.bom = Some(target == FileEncoding::Utf8Bom);
+        opts.persisted_encoding = None;
+        opts.encoding_only_dirty = false;
         let prev = if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == path) {
             let prev = entry.content.clone();
             entry.content = Some(decoded.clone().into());
@@ -346,20 +370,80 @@ pub(crate) fn convert_to_encoding(target: FileEncoding) {
     if locked(focused_group()) {
         return;
     }
+    let Some((path, before, persisted, was_pending, was_dirty, encoding_only_dirty)) = state()
+        .with_untracked(|s| {
+            let file = file(s, s.groups.focused)?;
+            let options = options(s, file);
+            let before = effective_encoding(s, file);
+            let persisted = options.persisted_encoding.unwrap_or(before);
+            Some((
+                file.full_path.clone(),
+                before,
+                persisted,
+                options.persisted_encoding.is_some(),
+                file.dirty,
+                options.encoding_only_dirty,
+            ))
+        })
+    else {
+        return;
+    };
+    if before == target {
+        return;
+    }
+    let pending = target != persisted;
     edit(|o| {
         o.encoding = Some(target);
         o.bom = Some(target == FileEncoding::Utf8Bom);
+        o.persisted_encoding = pending.then_some(persisted);
+        if pending {
+            if !was_pending {
+                o.encoding_only_dirty = !was_dirty;
+            }
+        } else {
+            o.encoding_only_dirty = false;
+        }
     });
-    super::update_active_content(super::active_content());
+    let content_before = super::active_content();
+    super::update_active_content(content_before.clone());
+    let content_changed = super::active_content() != content_before;
+    let encoding_only = !pending && encoding_only_dirty && !content_changed;
+    let matches_baseline = !pending
+        && (encoding_only
+            || super::editor::disk_baseline(&path).is_some_and(|baseline| {
+                state().with_untracked(|s| {
+                    s.files
+                        .iter()
+                        .find(|f| f.full_path == path)
+                        .and_then(|f| f.content.as_deref())
+                        == Some(baseline.as_str())
+                })
+            }));
     state().update(|s| {
-        s.status_message = super::StatusText::DebugNotice(
+        if pending {
+            if let Some(file) = s.files.iter_mut().find(|f| f.full_path == path) {
+                file.dirty = true;
+            }
+        } else if matches_baseline
+            && let Some(file) = s.files.iter_mut().find(|f| f.full_path == path)
+        {
+            file.dirty = false;
+        }
+        let message = if pending {
+            format!(
+                "{} → {} · {}",
+                nsh_core::t!("navigation.convert"),
+                target.label(),
+                nsh_core::t!("status.encoding_pending")
+            )
+        } else {
             format!(
                 "{} → {}",
                 nsh_core::t!("navigation.convert"),
                 target.label()
             )
-            .into(),
-        );
+        };
+        s.status_message = super::StatusText::DebugNotice(message.into());
     });
 }
 pub(crate) fn set_ending(value: Ending) {
@@ -637,7 +721,39 @@ pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
     if let Some(options) = formats.get_mut(path) {
         options.bom = None;
         options.encoding = None;
+        options.persisted_encoding = None;
+        options.encoding_only_dirty = false;
         options.ending = None;
+    }
+}
+
+pub(super) fn mark_saved(formats: &mut Formats, path: &std::path::Path) {
+    if let Some(options) = formats.get_mut(path) {
+        options.persisted_encoding = None;
+        options.encoding_only_dirty = false;
+    }
+}
+
+pub(super) fn clear_encoding_only_dirty(formats: &mut Formats, path: &std::path::Path) {
+    if let Some(options) = formats.get_mut(path) {
+        options.encoding_only_dirty = false;
+    }
+}
+
+pub(super) fn has_pending_encoding(formats: &Formats, path: &std::path::Path) -> bool {
+    formats
+        .get(path)
+        .is_some_and(|options| options.persisted_encoding.is_some())
+}
+
+/// Restore the disk encoding if a pending conversion is abandoned by a reload.
+pub(super) fn discard_pending_encoding(formats: &mut Formats, path: &std::path::Path) {
+    if let Some(options) = formats.get_mut(path)
+        && let Some(persisted) = options.persisted_encoding.take()
+    {
+        options.encoding = Some(persisted);
+        options.bom = Some(persisted == FileEncoding::Utf8Bom);
+        options.encoding_only_dirty = false;
     }
 }
 
@@ -760,6 +876,41 @@ mod tests {
 
         assert_eq!(resolved_indent(None, 2, true, &plain), (2, true));
         assert_eq!(resolved_tab_width(None, 2, &plain), 2);
+    }
+
+    #[test]
+    fn disk_encoding_tracks_persisted_encoding_while_conversion_is_pending() {
+        let path = std::path::PathBuf::from("/tmp/encoding-pending.txt");
+        let mut state = IdeState::default();
+        state.files.push(FileEntry {
+            full_path: path.clone(),
+            path: "encoding-pending.txt".into(),
+            display_name: "encoding-pending.txt".into(),
+            language: LanguageId::PlainText,
+            content: Some("text".into()),
+            dirty: false,
+            pinned: false,
+        });
+        state.formats.insert(
+            path.clone(),
+            Options {
+                encoding: Some(FileEncoding::Utf16Le),
+                bom: Some(false),
+                persisted_encoding: Some(FileEncoding::Utf8),
+                ..Default::default()
+            },
+        );
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf16Le);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf8);
+
+        mark_saved(&mut state.formats, &path);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf16Le);
+
+        state.formats.get_mut(&path).unwrap().encoding = Some(FileEncoding::Utf16Le);
+        state.formats.get_mut(&path).unwrap().persisted_encoding = Some(FileEncoding::Utf8);
+        discard_pending_encoding(&mut state.formats, &path);
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf8);
     }
 
     #[test]
