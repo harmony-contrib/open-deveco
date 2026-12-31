@@ -61,6 +61,17 @@ pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
     }
 }
 
+pub(crate) fn include_error_message(error: &open_deveco_core::model::IncludeError) -> String {
+    match error {
+        open_deveco_core::model::IncludeError::Missing { include } => {
+            nsh_core::t!("customization.missing_include", include = include)
+        }
+        open_deveco_core::model::IncludeError::Cyclic { path } => {
+            nsh_core::t!("customization.cyclic_include", path = path.join(" -> "))
+        }
+    }
+}
+
 pub(crate) fn localize_build_error(raw: &str) -> String {
     let trimmed = raw.trim();
     let body = trimmed.strip_prefix("process failed: ").unwrap_or(trimmed);

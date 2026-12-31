@@ -250,7 +250,7 @@ fn new_items(directory: Option<String>, labels: [&'static str; 2]) -> Vec<AnyEle
     let templates = store::editor_pref(|p| {
         p.customization
             .file_templates
-            .items
+            .items()
             .iter()
             .filter(|v| {
                 v.file.extension != "ets"

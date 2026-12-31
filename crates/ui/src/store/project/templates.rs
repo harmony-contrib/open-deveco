@@ -1,12 +1,13 @@
 //! The tree retains the chosen template until the current New File edit ends.
 use super::*;
 use crate::editor::templates::render;
-use open_deveco_core::model::FileTemplate;
+use open_deveco_core::model::{FileTemplate, FileTemplateInclude, expand_file_template_includes};
 
 #[derive(Clone)]
 struct Choice {
     header: String,
     template: FileTemplate,
+    includes: Vec<FileTemplateInclude>,
 }
 
 fn choice() -> Signal<Option<Choice>> {
@@ -21,21 +22,29 @@ pub(crate) fn begin_plugin_template(parent: String, template: FileTemplate) {
     if tree_view::external(&parent) {
         return;
     }
-    let header = editor_pref(|p| p.customization.file_templates.header.clone());
+    let (header, includes) = editor_pref(|p| {
+        let templates = &p.customization.file_templates;
+        (templates.header().to_owned(), templates.includes().to_vec())
+    });
     begin_new_entry(parent, false);
-    choice().set(Some(Choice { header, template }));
+    choice().set(Some(Choice {
+        header,
+        template,
+        includes,
+    }));
 }
 
 pub(crate) fn begin_template(parent: String, name: &str) {
     let Some(plan) = editor_pref(|p| {
         let templates = &p.customization.file_templates;
         templates
-            .items
+            .items()
             .iter()
             .find(|template| template.name == name)
             .cloned()
             .map(|template| Choice {
-                header: templates.header.clone(),
+                header: templates.header().to_owned(),
+                includes: templates.includes().to_vec(),
                 template,
             })
     }) else {
@@ -91,11 +100,11 @@ pub(crate) fn valid_extension(suffix: &str) -> bool {
 }
 
 pub(crate) fn arkts_templates() -> Vec<FileTemplate> {
-    editor_pref(|p| arkts_choices(&p.customization.file_templates.items))
+    editor_pref(|p| arkts_choices(p.customization.file_templates.items()))
 }
 
 pub(crate) fn file_templates(extension: &str) -> Vec<FileTemplate> {
-    editor_pref(|p| file_choices(&p.customization.file_templates.items, extension))
+    editor_pref(|p| file_choices(p.customization.file_templates.items(), extension))
 }
 
 fn file_choices(all: &[FileTemplate], extension: &str) -> Vec<FileTemplate> {
@@ -158,8 +167,20 @@ pub(crate) fn create_arkts(
         done(Err(nsh_core::t!("customization.bad_file")));
         return;
     };
-    let header = editor_pref(|p| p.customization.file_templates.header.clone());
-    create_plan(root, paths, Choice { header, template }, done);
+    let (header, includes) = editor_pref(|p| {
+        let templates = &p.customization.file_templates;
+        (templates.header().to_owned(), templates.includes().to_vec())
+    });
+    create_plan(
+        root,
+        paths,
+        Choice {
+            header,
+            template,
+            includes,
+        },
+        done,
+    );
 }
 
 pub(super) fn create(root: &Path, name: &Path) -> bool {
@@ -180,6 +201,34 @@ pub(super) fn create(root: &Path, name: &Path) -> bool {
     true
 }
 
+fn render_template_body(
+    header: &str,
+    body: &str,
+    path: &Path,
+    project: &str,
+    live: bool,
+) -> (String, Option<usize>) {
+    let prefix = if header.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", header.trim_end())
+    };
+    render(&format!("{prefix}{body}"), path, project, live)
+}
+
+#[cfg(test)]
+fn render_generated_file(
+    header: &str,
+    file: &open_deveco_core::model::TemplateFile,
+    includes: &[FileTemplateInclude],
+    path: &Path,
+    project: &str,
+    live: bool,
+) -> Result<(String, Option<usize>), open_deveco_core::model::IncludeError> {
+    let body = expand_file_template_includes(&file.text, includes)?;
+    Ok(render_template_body(header, &body, path, project, live))
+}
+
 fn create_plan(
     root: &Path,
     paths: Vec<PathBuf>,
@@ -195,6 +244,20 @@ fn create_plan(
         .iter()
         .map(|path| plan.template.reformat.then(|| formatting_style(path)))
         .collect::<Vec<_>>();
+    let bodies = match std::iter::once(&plan.template.file)
+        .chain(&plan.template.children)
+        .map(|file| {
+            expand_file_template_includes(&file.text, &plan.includes)
+                .map_err(|error| crate::i18n::include_error_message(&error))
+        })
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(bodies) => bodies,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     crate::plugins::background_task(
         move |_| {
             let mut files = Vec::new();
@@ -205,22 +268,9 @@ fn create_plan(
                     .validate_template_targets(&root, &paths)
                     .map_err(|e| e.to_string())?;
             }
-            for ((path, options), file) in paths
-                .into_iter()
-                .zip(styles)
-                .zip(std::iter::once(&plan.template.file).chain(&plan.template.children))
-            {
-                let header = if plan.header.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}\n", plan.header.trim_end())
-                };
-                let (mut text, caret) = render(
-                    &format!("{header}{}", file.text),
-                    &path,
-                    &project,
-                    plan.template.live,
-                );
+            for ((path, options), body) in paths.into_iter().zip(styles).zip(bodies) {
+                let (mut text, caret) =
+                    render_template_body(&plan.header, &body, &path, &project, plan.template.live);
                 if files.is_empty()
                     && let Some(index) = caret
                 {
@@ -270,7 +320,7 @@ fn create_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use open_deveco_core::model::TemplateFile;
+    use open_deveco_core::model::{IncludeError, TemplateFile};
     #[test]
     fn arkts_picker_uses_configured_defaults_once_and_always_offers_an_empty_fallback() {
         let mut settings = open_deveco_core::model::FileTemplates::default();
@@ -324,5 +374,72 @@ mod tests {
             template.children[0].extension = extension.into();
             assert!(paths(Path::new("entry/Thing"), &template).is_none());
         }
+    }
+
+    #[test]
+    fn generated_files_expand_includes_in_order_and_report_missing_or_cycles() {
+        let includes = vec![
+            FileTemplateInclude {
+                name: "Banner".into(),
+                text: "// ${NAME}\n".into(),
+            },
+            FileTemplateInclude {
+                name: "Body".into(),
+                text: "class ${NAME} {}".into(),
+            },
+            FileTemplateInclude {
+                name: "Both".into(),
+                text: "#parse(\"Banner\")#parse(\"Body\")".into(),
+            },
+        ];
+        let file = TemplateFile {
+            extension: "ets".into(),
+            text: "#parse(\"Both\")#parse(\"Body\")".into(),
+        };
+        let (text, caret) = render_generated_file(
+            "// header",
+            &file,
+            &includes,
+            Path::new("entry/One.ets"),
+            "Demo",
+            false,
+        )
+        .unwrap();
+        assert_eq!(text, "// header\n// One\nclass One {}class One {}");
+        assert_eq!(caret, None);
+
+        assert_eq!(
+            render_generated_file("", &file, &[], Path::new("entry/One.ets"), "Demo", false,),
+            Err(IncludeError::Missing {
+                include: "Both".into(),
+            })
+        );
+        let cyclic = vec![
+            FileTemplateInclude {
+                name: "A".into(),
+                text: "#parse(\"B\")".into(),
+            },
+            FileTemplateInclude {
+                name: "B".into(),
+                text: "#parse(\"A\")".into(),
+            },
+        ];
+        let cyclic_file = TemplateFile {
+            extension: "ets".into(),
+            text: "#parse(\"A\")".into(),
+        };
+        assert_eq!(
+            render_generated_file(
+                "",
+                &cyclic_file,
+                &cyclic,
+                Path::new("entry/One.ets"),
+                "Demo",
+                false,
+            ),
+            Err(IncludeError::Cyclic {
+                path: vec!["A".into(), "B".into(), "A".into()],
+            })
+        );
     }
 }

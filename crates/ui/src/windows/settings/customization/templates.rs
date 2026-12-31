@@ -1,6 +1,7 @@
 use super::*;
 use open_deveco_core::model::{
-    LiveTemplateVariable, effective_template_variables, rename_template_variables,
+    FileTemplateInclude, LiveTemplateVariable, effective_template_variables,
+    expand_file_template_includes, rename_template_variables, valid_file_template_scheme_name,
     valid_template_variable_name,
 };
 
@@ -1083,7 +1084,7 @@ impl File {
     fn get(self) -> FileTemplate {
         draft(|p| {
             p.file_templates
-                .items
+                .items()
                 .get(self.0.get())
                 .cloned()
                 .unwrap_or_default()
@@ -1098,7 +1099,7 @@ impl File {
     }
     fn update(self, f: impl FnOnce(&mut FileTemplate)) {
         edit(|p| {
-            if let Some(t) = p.file_templates.items.get_mut(self.0.get_untracked()) {
+            if let Some(t) = p.file_templates.items_mut().get_mut(self.0.get_untracked()) {
                 f(t);
             }
         });
@@ -1126,8 +1127,9 @@ impl File {
         if duplicate {
             next.name.push_str(" (2)");
         }
-        edit(|p| p.file_templates.items.push(next));
-        self.select(draft(|p| p.file_templates.items.len() - 1), None);
+        edit(|p| p.file_templates.items_mut().push(next));
+        let len = draft(|p| p.file_templates.items().len());
+        self.select(len.saturating_sub(1), None);
     }
     fn child(self) {
         self.update(|t| t.children.push(TemplateFile::default()));
@@ -1144,12 +1146,13 @@ impl File {
         } else {
             let i = self.0.get_untracked();
             edit(|p| {
-                if i < p.file_templates.items.len() {
-                    p.file_templates.items.remove(i);
+                let items = p.file_templates.items_mut();
+                if i < items.len() {
+                    items.remove(i);
                 }
             });
             self.select(
-                i.min(draft(|p| p.file_templates.items.len().saturating_sub(1))),
+                i.min(draft(|p| p.file_templates.items().len().saturating_sub(1))),
                 None,
             );
         }
@@ -1157,18 +1160,14 @@ impl File {
     fn restore(self) {
         let name = self.get().name;
         edit(|p| {
+            let items = p.file_templates.items_mut();
             for t in FileTemplates::default().items {
-                if let Some(i) = p
-                    .file_templates
-                    .items
-                    .iter()
-                    .position(|item| item.name == t.name)
-                {
+                if let Some(i) = items.iter().position(|item| item.name == t.name) {
                     if name == t.name {
-                        p.file_templates.items[i] = t;
+                        items[i] = t;
                     }
                 } else {
-                    p.file_templates.items.push(t);
+                    items.push(t);
                 }
             }
         });
@@ -1178,7 +1177,7 @@ impl File {
         let counts = computed(|| {
             draft(|p| {
                 p.file_templates
-                    .items
+                    .items()
                     .iter()
                     .map(|t| t.children.len())
                     .collect::<Vec<_>>()
@@ -1191,7 +1190,7 @@ impl File {
                     move || {
                         draft(|p| {
                             p.file_templates
-                                .items
+                                .items()
                                 .get(i)
                                 .map(|t| t.name.clone())
                                 .filter(|s| !s.is_empty())
@@ -1206,7 +1205,7 @@ impl File {
                         move || {
                             draft(|p| {
                                 p.file_templates
-                                    .items
+                                    .items()
                                     .get(i)
                                     .and_then(|t| t.children.get(j))
                                     .map(|f| format!("\u{24}{{NAME}}.{}", f.extension))
@@ -1225,10 +1224,11 @@ impl File {
 pub(super) fn files() -> impl IntoElement {
     let pages = use_context::<super::super::PageSelection>().unwrap_or_default();
     let current = File(pages.file, pages.child);
+    let include_index = pages.include;
     let counts = computed(|| {
         draft(|p| {
             p.file_templates
-                .items
+                .items()
                 .iter()
                 .map(|t| t.children.len())
                 .collect::<Vec<_>>()
@@ -1246,8 +1246,197 @@ pub(super) fn files() -> impl IntoElement {
             current.1.set(None);
         }
     });
-    let empty = || draft(|p| p.file_templates.items.is_empty());
+    let include_count = computed(|| draft(|p| p.file_templates.includes().len()));
+    effect(move || {
+        let count = include_count.get();
+        if include_index.get_untracked() >= count {
+            include_index.set(count.saturating_sub(1));
+        }
+    });
+    let schemes = computed(|| {
+        draft(|p| {
+            let templates = &p.file_templates;
+            (
+                templates.active_scheme.clone(),
+                templates
+                    .schemes
+                    .iter()
+                    .map(|scheme| scheme.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+    });
+    let include_names = computed(|| {
+        draft(|p| {
+            p.file_templates
+                .includes()
+                .iter()
+                .map(|include| include.name.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    let template_issue = computed(move || {
+        let index = current.0.get();
+        let child = current.1.get();
+        draft(|p| {
+            let templates = &p.file_templates;
+            let template = templates.items().get(index)?;
+            let file = child
+                .and_then(|child| template.children.get(child))
+                .unwrap_or(&template.file);
+            expand_file_template_includes(&file.text, templates.includes()).err()
+        })
+    });
+    let include_issue = computed(move || {
+        let index = include_index.get();
+        draft(|p| {
+            let templates = &p.file_templates;
+            let include = templates.includes().get(index)?;
+            expand_file_template_includes(&include.text, templates.includes()).err()
+        })
+    });
+    let scheme_issues = computed(|| draft(|p| p.file_templates.include_diagnostics()));
+    let empty = || draft(|p| p.file_templates.items().is_empty());
+    let include_empty = || draft(|p| p.file_templates.includes().is_empty());
+
+    let scheme_open = signal(false);
+    let scheme_name = signal(String::new());
+    let scheme_attempted = signal(false);
+
+    let include_actions = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            icon_button(
+                Lucide::Plus,
+                tr("customization.create_include"),
+                || false,
+                move || {
+                    let base = nsh_core::t!("customization.include");
+                    let mut candidate = base.clone();
+                    let mut suffix = 2usize;
+                    while draft(|p| {
+                        p.file_templates
+                            .includes()
+                            .iter()
+                            .any(|include| include.name.eq_ignore_ascii_case(&candidate))
+                    }) {
+                        candidate = format!("{base} {suffix}");
+                        suffix += 1;
+                    }
+                    edit(|p| {
+                        p.file_templates.includes_mut().push(FileTemplateInclude {
+                            name: candidate.clone(),
+                            text: String::new(),
+                        });
+                    });
+                    let index = draft(|p| p.file_templates.includes().len().saturating_sub(1));
+                    include_index.set(index);
+                },
+            )
+            .test_id("include-add"),
+        )
+        .child(
+            icon_button(
+                Lucide::Trash,
+                tr("customization.remove"),
+                || false,
+                move || {
+                    let index = include_index.get_untracked();
+                    edit(|p| {
+                        let includes = p.file_templates.includes_mut();
+                        if index < includes.len() {
+                            includes.remove(index);
+                        }
+                    });
+                    let len = draft(|p| p.file_templates.includes().len());
+                    include_index.set(index.min(len.saturating_sub(1)));
+                },
+            )
+            .test_id("include-remove")
+            .disabled(include_empty),
+        );
+
     column()
+        .child(
+            row()
+                .child(text(tr("customization.scheme")).text_size(px(13.)))
+                .child(dynamic(move || {
+                    let (active, names) = schemes.get();
+                    let mut menu = crate::theme::combo("customization.scheme", move || {
+                        let active = schemes.get().0;
+                        if active.is_empty() {
+                            tr("customization.default_scheme")()
+                        } else {
+                            SharedString::from(active)
+                        }
+                    });
+                    let default_selected = active.is_empty();
+                    menu = menu.child(
+                        icon_menu_radio_action(
+                            move || default_selected,
+                            tr("customization.default_scheme"),
+                            move || {
+                                edit(|p| p.file_templates.select_scheme(""));
+                                pages.file.set(0);
+                                pages.child.set(None);
+                                include_index.set(0);
+                            },
+                        )
+                        .test_id("scheme-default"),
+                    );
+                    for name in names {
+                        let selected = active == name;
+                        let select_name = name.clone();
+                        let label = SharedString::from(name.clone());
+                        menu = menu.child(
+                            icon_menu_radio_action(
+                                move || selected,
+                                label,
+                                move || {
+                                    edit(|p| p.file_templates.select_scheme(&select_name));
+                                    pages.file.set(0);
+                                    pages.child.set(None);
+                                    include_index.set(0);
+                                },
+                            )
+                            .test_id(&format!("scheme-{name}")),
+                        );
+                    }
+                    menu
+                }))
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("customization.new_scheme"),
+                        || false,
+                        move || {
+                            scheme_name.set(String::new());
+                            scheme_attempted.set(false);
+                            scheme_open.set(true);
+                        },
+                    )
+                    .test_id("template-scheme-add"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Trash,
+                        tr("customization.delete_scheme"),
+                        || false,
+                        move || {
+                            edit(|p| {
+                                p.file_templates.delete_active_scheme();
+                            });
+                            pages.file.set(0);
+                            pages.child.set(None);
+                            include_index.set(0);
+                        },
+                    )
+                    .test_id("template-scheme-remove")
+                    .disabled(move || draft(|p| p.file_templates.active_scheme().is_none())),
+                ),
+        )
         .child(
             row()
                 .child(
@@ -1305,6 +1494,21 @@ pub(super) fn files() -> impl IntoElement {
                         move || current.file().text,
                         move |v| current.update_file(|f| f.text = v),
                     ))
+                    .child(when(
+                        move || template_issue.get().is_some(),
+                        move || {
+                            text(move || {
+                                template_issue
+                                    .get()
+                                    .map(|error| crate::i18n::include_error_message(&error))
+                                    .unwrap_or_default()
+                            })
+                            .test_id("template-include-error")
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                        },
+                    ))
                     .child(
                         row()
                             .child(option_checkbox(
@@ -1322,8 +1526,257 @@ pub(super) fn files() -> impl IntoElement {
         ))
         .child(area(
             "customization.header",
-            || draft(|p| p.file_templates.header.clone()),
-            |v| edit(|p| p.file_templates.header = v),
+            || draft(|p| p.file_templates.header().to_owned()),
+            |v| edit(|p| *p.file_templates.header_mut() = v),
         ))
+        .child(
+            column()
+                .child(section_header(
+                    tr("customization.includes"),
+                    Some(include_actions.into_element()),
+                ))
+                .child(hint("customization.include_hint"))
+                .child(table(
+                    dynamic(move || {
+                        let mut rows = view().w_full().flex_col();
+                        for (i, name) in include_names.get().into_iter().enumerate() {
+                            let label = name.clone();
+                            rows = rows.child(item(
+                                move || {
+                                    if label.is_empty() {
+                                        nsh_core::t!("customization.untitled")
+                                    } else {
+                                        label.clone()
+                                    }
+                                },
+                                move || include_index.get() == i,
+                                move || include_index.set(i),
+                            ));
+                        }
+                        rows
+                    }),
+                    112.,
+                ))
+                .child(when(
+                    move || !include_empty(),
+                    move || {
+                        column()
+                            .child(field(
+                                "customization.include_name",
+                                move || {
+                                    let index = include_index.get();
+                                    draft(|p| {
+                                        p.file_templates
+                                            .includes()
+                                            .get(index)
+                                            .map(|include| include.name.clone())
+                                            .unwrap_or_default()
+                                    })
+                                },
+                                move |value| {
+                                    edit(|p| {
+                                        if let Some(include) = p
+                                            .file_templates
+                                            .includes_mut()
+                                            .get_mut(include_index.get_untracked())
+                                        {
+                                            include.name = value;
+                                        }
+                                    });
+                                },
+                            ))
+                            .child(area(
+                                "customization.include_text",
+                                move || {
+                                    let index = include_index.get();
+                                    draft(|p| {
+                                        p.file_templates
+                                            .includes()
+                                            .get(index)
+                                            .map(|include| include.text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                },
+                                move |value| {
+                                    edit(|p| {
+                                        if let Some(include) = p
+                                            .file_templates
+                                            .includes_mut()
+                                            .get_mut(include_index.get_untracked())
+                                        {
+                                            include.text = value;
+                                        }
+                                    });
+                                },
+                            ))
+                            .child(when(
+                                move || include_issue.get().is_some(),
+                                move || {
+                                    text(move || {
+                                        include_issue
+                                            .get()
+                                            .map(|error| crate::i18n::include_error_message(&error))
+                                            .unwrap_or_default()
+                                    })
+                                    .test_id("include-error")
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive)
+                                },
+                            ))
+                    },
+                ))
+                .child(when(
+                    move || !scheme_issues.get().is_empty(),
+                    move || {
+                        dynamic(move || {
+                            let issues = scheme_issues.get();
+                            let mut list = view()
+                                .test_id("include-diagnostics")
+                                .w_full()
+                                .flex_col()
+                                .gap_1();
+                            for issue in issues {
+                                let source = issue.source;
+                                let error = issue.error;
+                                list = list.child(
+                                    text(move || {
+                                        let message = crate::i18n::include_error_message(&error);
+                                        nsh_core::t!(
+                                            "customization.include_diagnostic",
+                                            source = source,
+                                            message = message
+                                        )
+                                    })
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive),
+                                );
+                            }
+                            list
+                        })
+                    },
+                )),
+        )
         .child(hint("customization.variables"))
+        .child(tool_window(
+            "settings-file-template-scheme",
+            WindowKind::Dialog,
+            (380., 210.),
+            tr_string("customization.create_scheme_title"),
+            move || scheme_open.get(),
+            move |open| scheme_open.set(open),
+            move || {
+                let close = move || {
+                    scheme_attempted.set(false);
+                    scheme_open.set(false);
+                };
+                crate::modals::dismiss_on_escape(close);
+                let issue = computed(move || {
+                    let value = scheme_name.get();
+                    let name = value.trim();
+                    if !valid_file_template_scheme_name(name)
+                        || draft(|p| p.file_templates.scheme_exists(name))
+                    {
+                        Some("customization.bad_scheme")
+                    } else {
+                        None
+                    }
+                });
+                let valid = move || issue.get().is_none();
+                let confirm = move || {
+                    let name = scheme_name.get_untracked().trim().to_owned();
+                    if !valid_file_template_scheme_name(&name)
+                        || draft(|p| p.file_templates.scheme_exists(&name))
+                    {
+                        scheme_attempted.set(true);
+                        return;
+                    }
+                    edit(|p| {
+                        p.file_templates.create_scheme(&name);
+                    });
+                    pages.file.set(0);
+                    pages.child.set(None);
+                    include_index.set(0);
+                    scheme_attempted.set(false);
+                    scheme_open.set(false);
+                };
+                let dialog = nsh_core::element::desktop::current_window();
+                let name_ref = element_ref();
+                let opened = std::cell::Cell::new(false);
+                effect(move || {
+                    if let Some(state) = dialog.state()
+                        && state.visible
+                        && !opened.replace(true)
+                    {
+                        if !state.focused {
+                            dialog.focus();
+                        }
+                        nsh_core::element::after_render(move || name_ref.focus());
+                    }
+                });
+                let show_issue = move || {
+                    (scheme_attempted.get() || !scheme_name.get().trim().is_empty())
+                        && issue.get().is_some()
+                };
+                view()
+                    .size_full()
+                    .flex_col()
+                    .bg(|| theme().background)
+                    .child(window_title_bar(
+                        Lucide::FolderPlus,
+                        tr("customization.create_scheme_title"),
+                        None,
+                    ))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                text(tr("customization.scheme_hint"))
+                                    .text_size(px(13.))
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                text_field()
+                                    .test_id("customization.scheme_name")
+                                    .element_ref(&name_ref)
+                                    .w_full()
+                                    .auto_focus(true)
+                                    .label(tr("customization.scheme_name"))
+                                    .value(move || scheme_name.get())
+                                    .on_change(move |value: &str| scheme_name.set(value.to_owned()))
+                                    .on_submit(move |_: &str| confirm()),
+                            )
+                            .child(when(show_issue, move || {
+                                text(tr(issue.get().unwrap_or("customization.bad_scheme")))
+                                    .test_id("scheme-dialog-error")
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive)
+                            }))
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        secondary_button(tr("modals.cancel"), close)
+                                            .test_id("scheme-dialog-cancel")
+                                            .min_w(px(72.)),
+                                    )
+                                    .child(
+                                        primary_button(tr("modals.ok"), confirm)
+                                            .test_id("scheme-dialog-ok")
+                                            .disabled(move || !valid())
+                                            .min_w(px(72.)),
+                                    ),
+                            ),
+                    )
+            },
+        ))
 }
