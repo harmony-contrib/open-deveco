@@ -755,23 +755,63 @@ fn update_save(f: impl FnOnce(&mut open_deveco_core::SaveActions)) {
 
 fn actions_on_save(query: Signal<String>) -> View {
     use open_deveco_core::SaveActions;
+    // Below this width the trailing columns move under their checkbox and
+    // wrap independently; English and Russian labels both fit at 600pt.
+    const WIDE_MIN_WIDTH: f32 = 600.;
+    let compact = signal(false);
     let row = |key: &'static str, get: fn(SaveActions) -> bool, set: fn(&mut SaveActions, bool)| {
-        let mut line = view()
+        let (row_id, checkbox_id, controls_id, detail_id, trigger_id) = match key {
+            "vision.reformat" => (
+                "save.reformat",
+                "save.reformat-checkbox",
+                "save.reformat-controls",
+                "save.reformat-filetype",
+                "save.reformat-trigger",
+            ),
+            "vision.optimize_save" => (
+                "save.optimize",
+                "save.optimize-checkbox",
+                "save.optimize-controls",
+                "save.optimize-filetype",
+                "save.optimize-trigger",
+            ),
+            _ => (
+                "save.cleanup",
+                "save.cleanup-checkbox",
+                "save.cleanup-controls",
+                "save.cleanup-filetype",
+                "save.cleanup-trigger",
+            ),
+        };
+        let has_scope = key == "vision.reformat";
+        let checkbox = option_checkbox(
+            key,
+            move || get(save_options()),
+            move |v| update_save(|a| set(a, v)),
+        )
+        .test_id(checkbox_id)
+        .style_when(compact, |s| s.w_full());
+        let mut controls = view()
+            .min_w(px(0.))
             .flex_row()
-            .w_full()
-            .gap_3()
+            .flex_wrap()
             .items_center()
-            .h(px(38.))
-            .px_2()
-            .child(option_checkbox(
-                key,
-                move || get(save_options()),
-                move |v| update_save(|a| set(a, v)),
-            ))
-            .child(view().flex_1());
-        if key == "vision.reformat" {
+            .test_id(controls_id)
+            .style_with(move |s| {
+                if compact.get() {
+                    let s = s.w_full().pl(px(24.)).gap_x(px(8.)).gap_y(px(2.));
+                    if has_scope {
+                        s.justify_between()
+                    } else {
+                        s.justify_end()
+                    }
+                } else {
+                    s.gap_x(px(12.)).gap_y(px(2.))
+                }
+            });
+        if has_scope {
             let inactive = || !save_options().reformat;
-            line = line.child(
+            controls = controls.child(
                 view()
                     .test_id("save.reformat-scope")
                     .disabled(inactive)
@@ -785,7 +825,7 @@ fn actions_on_save(query: Signal<String>) -> View {
                                 "vision.whole"
                             })()
                         },
-                        || px(172.),
+                        || px(220.),
                         [("vision.whole", false), ("vision.changed", true)]
                             .into_iter()
                             .map(|(key, val)| {
@@ -805,25 +845,66 @@ fn actions_on_save(query: Signal<String>) -> View {
         } else {
             "vision.types"
         };
-        highlight(
-            query,
-            key,
-            line.child(
+        let fields = view()
+            .min_w(px(0.))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .style_with(move |s| {
+                if compact.get() {
+                    s.gap_x(px(8.)).gap_y(px(2.))
+                } else {
+                    s.gap_x(px(12.)).gap_y(px(2.))
+                }
+            })
+            .child(
                 text(tr(detail))
+                    .test_id(detail_id)
                     .text_size(px(12.))
                     .text_color(|| theme().muted_foreground),
             )
             .child(
                 text(tr("vision.any"))
+                    .test_id(trigger_id)
                     .text_size(px(12.))
                     .text_color(|| theme().muted_foreground),
-            ),
+            );
+        highlight(
+            query,
+            key,
+            view()
+                .test_id(row_id)
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(38.))
+                .px_2()
+                .style_with(move |s| {
+                    if compact.get() {
+                        s.flex_col().items_start().justify_start().gap_1().py_1()
+                    } else {
+                        s.flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                    }
+                })
+                .child(checkbox)
+                .child(controls.child(fields)),
         )
     };
     view()
+        .test_id("save.actions")
         .w_full()
+        .min_w(px(0.))
         .flex_col()
         .gap_1()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let next = bounds.size.width.0 < WIDE_MIN_WIDTH * crate::controls::text_scale();
+            if compact.get_untracked() != next {
+                compact.set(next);
+            }
+        })
         .child(
             text(tr("vision.project"))
                 .text_size(px(12.))

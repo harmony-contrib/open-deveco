@@ -4475,4 +4475,482 @@ mod tests {
         set_escape_locale(crate::i18n::LanguageOption::ZhCn);
         Ok(())
     }
+
+    #[component]
+    fn SaveActionsSettingsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::select_settings_page(SettingsPage::ActionsOnSave);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        nsh_base::button()
+                            .test_id("save.locale-en")
+                            .on_press(|| crate::i18n::apply_locale(crate::i18n::LanguageOption::En))
+                            .child(text("EN")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("save.locale-ru")
+                            .on_press(|| crate::i18n::apply_locale(crate::i18n::LanguageOption::Ru))
+                            .child(text("RU")),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    fn start_save_actions_settings(viewport: Size<Points>) -> Headless {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<SaveActionsSettingsFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = viewport;
+        Headless::start(config).expect("save actions settings fixture")
+    }
+
+    fn set_save_actions_locale(
+        app: &mut Headless,
+        lang: crate::i18n::LanguageOption,
+    ) -> Result<(), String> {
+        let id = match lang {
+            crate::i18n::LanguageOption::En => "save.locale-en",
+            crate::i18n::LanguageOption::Ru => "save.locale-ru",
+            _ => return Err(format!("unsupported save actions test locale {lang:?}")),
+        };
+        app.press(&format!("id:{id}"))
+    }
+
+    type SaveActionRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+    );
+    const SAVE_ACTION_ROWS: [SaveActionRow; 3] = [
+        (
+            "save.reformat",
+            "save.reformat-checkbox",
+            "save.reformat-controls",
+            Some("save.reformat-scope"),
+            "save.reformat-filetype",
+            "save.reformat-trigger",
+        ),
+        (
+            "save.optimize",
+            "save.optimize-checkbox",
+            "save.optimize-controls",
+            None,
+            "save.optimize-filetype",
+            "save.optimize-trigger",
+        ),
+        (
+            "save.cleanup",
+            "save.cleanup-checkbox",
+            "save.cleanup-controls",
+            None,
+            "save.cleanup-filetype",
+            "save.cleanup-trigger",
+        ),
+    ];
+
+    fn save_element_bounds(
+        app: &Headless,
+        selector: &str,
+    ) -> Result<nsh_core::geometry::Bounds<Points>, String> {
+        let layout = app
+            .screen()
+            .layout(selector)?
+            .ok_or_else(|| format!("missing layout for {selector}"))?;
+        assert!(
+            !layout.clipped,
+            "{selector} is clipped: {:?}",
+            layout.bounds
+        );
+        assert!(
+            layout.bounds.size.width > px(0.) && layout.bounds.size.height > px(0.),
+            "{selector} has no visible bounds: {:?}",
+            layout.bounds
+        );
+        Ok(layout.bounds)
+    }
+
+    fn assert_inside(
+        outer_name: &str,
+        outer: nsh_core::geometry::Bounds<Points>,
+        inner_name: &str,
+        inner: nsh_core::geometry::Bounds<Points>,
+    ) {
+        assert!(
+            inner.left() >= outer.left() - px(0.5)
+                && inner.right() <= outer.right() + px(0.5)
+                && inner.top() >= outer.top() - px(0.5)
+                && inner.bottom() <= outer.bottom() + px(0.5),
+            "{inner_name} leaves {outer_name}: {inner:?} outside {outer:?}"
+        );
+    }
+
+    fn assert_apart(
+        first_name: &str,
+        first: nsh_core::geometry::Bounds<Points>,
+        second_name: &str,
+        second: nsh_core::geometry::Bounds<Points>,
+    ) {
+        let overlap_x =
+            first.left() + px(0.5) < second.right() && second.left() + px(0.5) < first.right();
+        let overlap_y =
+            first.top() + px(0.5) < second.bottom() && second.top() + px(0.5) < first.bottom();
+        assert!(
+            !(overlap_x && overlap_y),
+            "{first_name} overlaps {second_name}: {first:?} vs {second:?}"
+        );
+    }
+
+    fn assert_save_actions_layout(
+        app: &Headless,
+        viewport_width: f32,
+        compact: bool,
+        columns_aligned: bool,
+    ) -> Result<(), String> {
+        let scroll = app
+            .screen()
+            .layout("id:settings-page-scroll")?
+            .ok_or_else(|| "missing settings page scroll".to_owned())?;
+        let actions = save_element_bounds(app, "id:save.actions")?;
+        assert_inside(
+            "settings page scroll",
+            scroll.bounds,
+            "save actions",
+            actions,
+        );
+        assert!(
+            actions.left() >= px(-0.5) && actions.right() <= px(viewport_width + 0.5),
+            "save actions overflow the viewport: {actions:?}"
+        );
+        let mut detail_rights = Vec::new();
+        let mut trigger_rights = Vec::new();
+        for (row_id, checkbox_id, controls_id, scope_id, detail_id, trigger_id) in SAVE_ACTION_ROWS
+        {
+            let row = save_element_bounds(app, &format!("id:{row_id}"))?;
+            assert_inside("settings page scroll", scroll.bounds, row_id, row);
+            assert!(
+                row.left() >= px(-0.5) && row.right() <= px(viewport_width + 0.5),
+                "{row_id} overflows the viewport: {row:?}"
+            );
+            bounds_containing_text(app, row_id)?;
+
+            let checkbox = save_element_bounds(app, &format!("id:{checkbox_id}"))?;
+            let controls = save_element_bounds(app, &format!("id:{controls_id}"))?;
+            let detail = save_element_bounds(app, &format!("id:{detail_id}"))?;
+            let trigger = save_element_bounds(app, &format!("id:{trigger_id}"))?;
+            assert_inside(row_id, row, checkbox_id, checkbox);
+            assert_inside(row_id, row, controls_id, controls);
+            assert_inside(controls_id, controls, detail_id, detail);
+            assert_inside(controls_id, controls, trigger_id, trigger);
+            bounds_containing_text(app, checkbox_id)?;
+            bounds_containing_text(app, controls_id)?;
+
+            let mut items = vec![("file type", detail), ("trigger", trigger)];
+            if let Some(scope_id) = scope_id {
+                let scope = save_element_bounds(app, &format!("id:{scope_id}"))?;
+                assert_inside(controls_id, controls, scope_id, scope);
+                bounds_containing_text(app, scope_id)?;
+                items.push(("scope", scope));
+            }
+            for (index, (first_name, first)) in items.iter().enumerate() {
+                for (second_name, second) in items.iter().skip(index + 1) {
+                    assert_apart(first_name, *first, second_name, *second);
+                }
+            }
+
+            if compact {
+                assert!(
+                    controls.top() >= checkbox.bottom() - px(0.5),
+                    "{row_id} should stack controls below its checkbox: {checkbox:?} {controls:?}"
+                );
+                assert!(
+                    checkbox.top() < controls.top(),
+                    "{row_id} checkbox should stay above the stacked controls: {checkbox:?} {controls:?}"
+                );
+                for (name, bounds) in &items {
+                    assert!(
+                        bounds.left() >= checkbox.left() + px(16.),
+                        "{row_id} {name} should align under the checkbox label: {bounds:?} vs {checkbox:?}"
+                    );
+                }
+            } else {
+                assert!(
+                    controls.left() >= checkbox.right() - px(0.5),
+                    "{row_id} should keep controls beside the checkbox: {checkbox:?} {controls:?}"
+                );
+                let same_line = checkbox.top() + px(0.5) < controls.bottom()
+                    && controls.top() + px(0.5) < checkbox.bottom();
+                assert!(
+                    same_line,
+                    "{row_id} checkbox and controls should share a line: {checkbox:?} {controls:?}"
+                );
+            }
+            detail_rights.push(detail.right().0);
+            trigger_rights.push(trigger.right().0);
+        }
+        if columns_aligned {
+            for (name, rights) in [("file type", detail_rights), ("trigger", trigger_rights)] {
+                let min = rights.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = rights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    max - min <= 1.5,
+                    "{name} columns do not align across action rows: {rights:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_save_actions_stacked(app: &mut Headless) -> Result<(), String> {
+        app.wait_until(
+            "save action controls stacked below checkbox",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let checkbox = screen.layout("id:save.reformat-checkbox").ok().flatten();
+                let controls = screen.layout("id:save.reformat-controls").ok().flatten();
+                matches!(
+                    (checkbox, controls),
+                    (Some(checkbox), Some(controls))
+                        if controls.bounds.top() >= checkbox.bounds.bottom() - px(0.5)
+                )
+            },
+        )
+    }
+
+    fn wait_save_actions_inline(app: &mut Headless) -> Result<(), String> {
+        app.wait_until(
+            "save action controls beside checkbox",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let checkbox = screen.layout("id:save.reformat-checkbox").ok().flatten();
+                let controls = screen.layout("id:save.reformat-controls").ok().flatten();
+                matches!(
+                    (checkbox, controls),
+                    (Some(checkbox), Some(controls))
+                        if controls.bounds.left() >= checkbox.bounds.right() - px(0.5)
+                )
+            },
+        )
+    }
+
+    fn wait_settings_split_left(app: &mut Headless, min_left: f32) -> Result<(), String> {
+        app.wait_until(
+            "settings page moved after splitter drag",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .layout("id:settings-page-scroll")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|layout| layout.bounds.left() >= px(min_left))
+            },
+        )
+    }
+
+    #[test]
+    fn save_actions_layout_stacks_in_narrow_window_in_english_and_russian() -> Result<(), String> {
+        let mut app = start_save_actions_settings(Size::new(px(720.), px(560.)));
+        app.wait_for("id:save.actions")?;
+        let cases = [
+            (
+                crate::i18n::LanguageOption::En,
+                "Reformat code",
+                "Whole file",
+                "All file types",
+                "Any save",
+                "Project Profile",
+                "For this project",
+            ),
+            (
+                crate::i18n::LanguageOption::Ru,
+                "Форматировать код",
+                "Весь файл",
+                "Все типы файлов",
+                "Всегда",
+                "Профиль проекта",
+                "Для этого проекта",
+            ),
+        ];
+        for (lang, reformat, whole, types, any, profile, project) in cases {
+            set_save_actions_locale(&mut app, lang)?;
+            app.wait_for(&format!("text:{reformat}"))?;
+            app.wait_for(&format!("text:{whole}"))?;
+            app.wait_for(&format!("text:{types}"))?;
+            app.wait_for(&format!("text:{any}"))?;
+            app.wait_for(&format!("text:{profile}"))?;
+            app.wait_for(&format!("text:{project}"))?;
+            wait_save_actions_stacked(&mut app)?;
+            assert_save_actions_layout(&app, 720., true, true)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn save_actions_layout_keeps_columns_on_one_line_at_default_width_in_english_and_russian()
+    -> Result<(), String> {
+        let mut app = start_save_actions_settings(Size::new(px(980.), px(750.)));
+        app.wait_for("id:save.actions")?;
+        let cases = [
+            (
+                crate::i18n::LanguageOption::En,
+                "Reformat code",
+                "Whole file",
+                "All file types",
+                "Any save",
+            ),
+            (
+                crate::i18n::LanguageOption::Ru,
+                "Форматировать код",
+                "Весь файл",
+                "Все типы файлов",
+                "Всегда",
+            ),
+        ];
+        for (lang, reformat, whole, types, any) in cases {
+            set_save_actions_locale(&mut app, lang)?;
+            app.wait_for(&format!("text:{reformat}"))?;
+            app.wait_for(&format!("text:{whole}"))?;
+            app.wait_for(&format!("text:{types}"))?;
+            app.wait_for(&format!("text:{any}"))?;
+            wait_save_actions_inline(&mut app)?;
+            assert_save_actions_layout(&app, 980., false, true)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn save_actions_keep_selections_readable_across_scope_and_splitter_changes()
+    -> Result<(), String> {
+        let mut app = start_save_actions_settings(Size::new(px(720.), px(560.)));
+        app.wait_for("id:save.reformat-checkbox")?;
+        wait_save_actions_stacked(&mut app)?;
+        assert!(!app.screen().enabled("id:save.reformat-scope")?);
+        assert_save_actions_layout(&app, 720., true, true)?;
+
+        app.press("id:save.reformat-checkbox")?;
+        app.wait_until(
+            "reformat scope enabled",
+            std::time::Duration::from_secs(2),
+            |screen| screen.enabled("id:save.reformat-scope") == Ok(true),
+        )?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:save.reformat-checkbox")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+
+        app.press("Whole file")?;
+        app.wait_for("Changed lines")?;
+        app.press("Changed lines")?;
+        app.wait_for_gone("Whole file", std::time::Duration::from_secs(2))?;
+        app.wait_for("text:Changed lines")?;
+
+        app.press("id:save.optimize-checkbox")?;
+        app.wait_until(
+            "optimize imports checked",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility_state("id:save.optimize-checkbox")
+                    .is_ok_and(|state| state.checked == Some(nsh_core::Checked::True))
+            },
+        )?;
+        assert_save_actions_layout(&app, 720., true, true)?;
+
+        // Narrow the content panel to its minimum by dragging the sidebar to
+        // its widest allowed size; the trailing columns must wrap instead of
+        // leaving the viewport while the selections stay intact.
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(50.), px(0.)),
+            Default::default(),
+        )?;
+        wait_settings_split_left(&mut app, 339.5)?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:save.reformat-checkbox")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:save.optimize-checkbox")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert!(app.screen().enabled("id:save.reformat-scope")?);
+        app.wait_for("text:Changed lines")?;
+        app.wait_for("text:All file types")?;
+        app.wait_for("text:Any save")?;
+        assert_save_actions_layout(&app, 720., true, false)?;
+
+        // Dragging the sidebar back to its minimum gives the content panel
+        // room for aligned columns again.
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(-300.), px(0.)),
+            Default::default(),
+        )?;
+        app.wait_until(
+            "settings page expanded after splitter drag",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .layout("id:settings-page-scroll")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|layout| layout.bounds.left() <= px(192.0))
+            },
+        )?;
+        assert_save_actions_layout(&app, 720., true, true)?;
+
+        set_save_actions_locale(&mut app, crate::i18n::LanguageOption::Ru)?;
+        app.wait_for("text:Форматировать код")?;
+        app.wait_for("text:Изменённые строки")?;
+        app.wait_for("text:Все типы файлов")?;
+        app.wait_for("text:Всегда")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:save.reformat-checkbox")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:save.optimize-checkbox")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert!(app.screen().enabled("id:save.reformat-scope")?);
+        assert_save_actions_layout(&app, 720., true, true)?;
+
+        // Drag back to the narrowest content panel in Russian as well: the
+        // long scope label wraps with the other columns instead of clipping.
+        app.drag(
+            "role:adjustable",
+            nsh_core::geometry::point(px(150.), px(0.)),
+            Default::default(),
+        )?;
+        wait_settings_split_left(&mut app, 339.5)?;
+        assert!(app.screen().shows("Изменённые строки"));
+        assert_save_actions_layout(&app, 720., true, false)?;
+        Ok(())
+    }
 }
