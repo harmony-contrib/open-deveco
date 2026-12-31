@@ -182,7 +182,10 @@ fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item
 
 fn registered_action(id: &'static str) -> Item {
     let action = crate::workbench::action(id);
-    with_shortcut(command(tr_string(id)(), (action.enabled)(), action.run), id)
+    with_shortcut(
+        command(tr_string(id)(), (action.enabled)(), action.run).keyed(id),
+        id,
+    )
 }
 
 fn editor_maximize_item() -> Item {
@@ -1706,6 +1709,8 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
                 || store::close_group_all_tabs(store::focused_group()),
             ),
             registered_action("editor.reopen_tab"),
+            registered_action("editor.previous_splitter"),
+            registered_action("editor.next_splitter"),
             Item::separator(),
             action("settings.editor_tabs", || {
                 store::select_settings_page(store::SettingsPage::EditorTabs);
@@ -1757,6 +1762,8 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
                 crate::projects::merge_detached_back();
             }));
         }
+        items.push(registered_action("editor.previous_splitter"));
+        items.push(registered_action("editor.next_splitter"));
     }
     items.extend([Item::separator(), Item::role(Role::Close)]);
     menu("menu.window", items)

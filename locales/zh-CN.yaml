@@ -837,6 +837,8 @@ editor:
   increase_font_size: "增大字号"
   decrease_font_size: "减小字号"
   reset_font_size: "重置字号"
+  previous_splitter: "转到上一个分栏"
+  next_splitter: "转到下一个分栏"
   reopen_tab: "重新打开已关闭的标签页"
   close_tab: "关闭标签"
   unsaved: "未保存的更改"
