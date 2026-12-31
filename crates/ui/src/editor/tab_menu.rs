@@ -201,6 +201,16 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
         })
         .disabled(move || !store::can_split_tab(idx))
         .into_element(),
+        command_menu_action(
+            Some(Lucide::RotateCw),
+            "editor.change_splitter_orientation",
+            move || {
+                focus();
+                store::change_splitter_orientation();
+            },
+        )
+        .disabled(move || !store::can_change_splitter_orientation())
+        .into_element(),
         context_menu_action(
             None,
             tr("tab_menu.move_opposite_group"),

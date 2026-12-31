@@ -1658,6 +1658,11 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
                 },
             ));
         }
+        items.push(action_if(
+            split,
+            "editor.change_splitter_orientation",
+            store::change_splitter_orientation,
+        ));
         items.push(action_if(split, "editor.close_split", store::close_split));
         items.push(editor_maximize_item());
     }
@@ -1681,6 +1686,11 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
                         store::split_tab(idx, SplitDirection::Down);
                     }
                 },
+            ),
+            action_if(
+                split,
+                "editor.change_splitter_orientation",
+                store::change_splitter_orientation,
             ),
             action_if(split, "editor.close_split", store::close_split),
             editor_maximize_item(),

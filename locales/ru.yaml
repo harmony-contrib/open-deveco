@@ -846,6 +846,7 @@ editor:
   split_down: "Разделить вниз"
   split_move_right: "Разделить и переместить вправо"
   split_move_down: "Разделить и переместить вниз"
+  change_splitter_orientation: "Изменить ориентацию разделителя"
   close_split: "Закрыть разделение"
   close_group: "Закрыть группу"
   maximize: "Развернуть редактор"

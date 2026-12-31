@@ -735,6 +735,32 @@ pub(crate) fn pane_content(split: impl Into<GroupId>) -> SharedString {
             .unwrap_or_default()
     })
 }
+#[derive(Clone, Default)]
+struct PaneScrollOffsets(std::collections::HashMap<(GroupId, PathBuf), (f32, f32)>);
+
+/// Returns the last recorded scroll offset for a group's file, if any.
+pub(crate) fn pane_scroll_offset(group: GroupId, path: &Path) -> Option<(f32, f32)> {
+    crate::projects::local::<PaneScrollOffsets>()
+        .with_untracked(|offsets| offsets.0.get(&(group, path.to_path_buf())).copied())
+}
+
+/// Records a group's editor scroll offset for restoration after remounts.
+pub(crate) fn set_pane_scroll_offset(group: GroupId, path: PathBuf, x: f32, y: f32) {
+    let slot = crate::projects::local::<PaneScrollOffsets>();
+    let next = (x, y);
+    if slot.with_untracked(|offsets| {
+        offsets
+            .0
+            .get(&(group, path.clone()))
+            .is_some_and(|current| *current == next)
+    }) {
+        return;
+    }
+    slot.update(|offsets| {
+        offsets.0.insert((group, path), next);
+    });
+}
+
 /// 0-based caret owned by a group, used to restore selection on remount.
 pub(crate) fn pane_cursor(split: impl Into<GroupId>) -> (u32, u32) {
     let group = split.into();
@@ -2443,6 +2469,20 @@ pub(crate) fn split_tab_in(
 pub fn split_and_move_tab(index: usize, from: impl Into<GroupId>, dir: SplitDirection) {
     let from = from.into();
     split_into(index, from, dir, true, true);
+}
+
+/// Whether the focused editor group belongs to a split layer whose axis can be
+/// toggled. Disabled when no split exists.
+pub fn can_change_splitter_orientation() -> bool {
+    state().with(|s| s.groups.can_toggle_orientation())
+}
+
+/// Toggle the current split layer between Left/Right and Top/Bottom without
+/// adding, removing or resetting any editor group.
+pub fn change_splitter_orientation() {
+    state().update(|s| {
+        s.toggle_split_orientation();
+    });
 }
 
 /// Close one editor group, merging its tabs into a surviving neighbor.

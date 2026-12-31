@@ -3473,4 +3473,300 @@ mod tests {
         wait_tab_bar_height(&mut app, "id:editor-tabs", 34.0)?;
         Ok(())
     }
+
+    fn orientation_content_signature(text: &str) -> u64 {
+        text.bytes().fold(1469598103934665603u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
+        })
+    }
+
+    fn orientation_snapshot() -> String {
+        let mut parts = vec![format!("focus={}", store::focused_group().index())];
+        for id in [GroupId::PRIMARY, GroupId::SPLIT] {
+            let content = store::pane_content(id);
+            let cursor = store::pane_cursor(id);
+            let api = crate::plugins::EditorTarget::from_group(id).api();
+            let (selection, scroll, value) = match api {
+                Some((_, api)) => {
+                    let selection = api
+                        .selections()
+                        .last()
+                        .map(|s| format!("({},{})", s.head.line, s.head.column))
+                        .unwrap_or_else(|| "none".into());
+                    let offset = api.scroll_offset();
+                    let scroll = format!(
+                        "({},{})",
+                        offset.x.0.round() as i32,
+                        offset.y.0.round() as i32
+                    );
+                    (
+                        selection,
+                        scroll,
+                        orientation_content_signature(&api.value()),
+                    )
+                }
+                None => ("none".into(), "none".into(), 0),
+            };
+            parts.push(format!(
+                "g{}[content={} cursor=({},{}) selection={} scroll={} value={}]",
+                id.index(),
+                orientation_content_signature(&content),
+                cursor.0,
+                cursor.1,
+                selection,
+                scroll,
+                value
+            ));
+        }
+        parts.join(" ")
+    }
+
+    fn orientation_shape(node: &store::LayoutNode) -> String {
+        match node {
+            store::LayoutNode::Leaf(id) => id.index().to_string(),
+            store::LayoutNode::Branch { axis, children } => {
+                let tag = match axis {
+                    store::SplitAxis::Horizontal => "H",
+                    store::SplitAxis::Vertical => "V",
+                };
+                let parts: Vec<_> = children.iter().map(orientation_shape).collect();
+                format!("{tag}({})", parts.join(","))
+            }
+        }
+    }
+
+    #[component]
+    fn OrientationPanes() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts(&"alpha line\n".repeat(80));
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let revision = signal(0usize);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button(
+                        "Scroll Primary",
+                        move || {
+                            if let Some((_, api)) =
+                                crate::plugins::EditorTarget::from_group(GroupId::PRIMARY).api()
+                            {
+                                api.set_scroll_offset(point(px(0.), px(120.)));
+                            }
+                            revision.update(|n| *n += 1);
+                        },
+                    ))
+                    .child(crate::controls::secondary_button(
+                        "Prepare Split View",
+                        move || {
+                            if let Some((_, api)) =
+                                crate::plugins::EditorTarget::from_group(GroupId::SPLIT).api()
+                            {
+                                api.focus();
+                                api.set_selections(vec![nsh_base::editor::EditorSelection::caret(
+                                    nsh_base::editor::EditorPosition::new(2, 3),
+                                )]);
+                                api.set_scroll_offset(point(px(0.), px(240.)));
+                            }
+                            revision.update(|n| *n += 1);
+                        },
+                    ))
+                    .child(crate::controls::secondary_button(
+                        "Focus Primary",
+                        move || {
+                            store::focus_group(GroupId::PRIMARY);
+                            crate::plugins::EditorTarget::from_group(GroupId::PRIMARY)
+                                .focus_source();
+                            revision.update(|n| *n += 1);
+                        },
+                    ))
+                    .child(
+                        crate::controls::secondary_button("Refresh Snapshot", move || {
+                            revision.update(|n| *n += 1);
+                        })
+                        .focusable(false),
+                    ),
+            )
+            .child(text(move || {
+                let _ = revision.get();
+                format!("Snapshot {}", orientation_snapshot())
+            }))
+            .child(text(|| {
+                format!("Shape {}", orientation_shape(&store::layout_shape()))
+            }))
+            .child(text(|| {
+                format!("Focus Group {}", store::focused_group().index())
+            }))
+            .child(text(|| {
+                format!("Group Count {}", store::editor_group_count())
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    fn orientation_app() -> Result<Headless, String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<OrientationPanes>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1200.), px(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("Shape 0")?;
+        Ok(app)
+    }
+
+    fn orientation_bounds(app: &Headless, id: &str) -> Result<Bounds<Points>, String> {
+        app.screen()
+            .layout(id)?
+            .map(|layout| layout.bounds)
+            .ok_or_else(|| format!("missing layout for {id}"))
+    }
+
+    #[test]
+    fn orientation_toggle_rotates_two_group_split_and_preserves_editor_state() -> Result<(), String>
+    {
+        let mut app = orientation_app()?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("Shape H(0,1)")?;
+        app.wait_for("Group Count 2")?;
+        app.press("Scroll Primary")?;
+        app.wait_for(r"text:/Snapshot .*g0\[.*scroll=\(0,120\)/")?;
+        app.press("Prepare Split View")?;
+        app.wait_for(
+            r"text:/Snapshot focus=1 .*g0\[.*scroll=\(0,120\).*\] g1\[.*cursor=\(2,3\) selection=\(2,3\).*scroll=\(0,240\).*\]/",
+        )?;
+
+        let before = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("Snapshot "))
+            .expect("editor orientation snapshot")
+            .to_owned();
+        assert!(before.contains("focus=1"), "{before}");
+        assert!(before.contains("scroll=(0,120)"), "{before}");
+        assert!(before.contains("selection=(2,3)"), "{before}");
+        assert!(before.contains("scroll=(0,240)"), "{before}");
+        let primary = orientation_bounds(&app, "id:workspace-editor")?;
+        let split = orientation_bounds(&app, "id:split-editor")?;
+        assert!(primary.right() <= split.left());
+
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape V(0,1)")?;
+        app.wait_for("Group Count 2")?;
+        let primary = orientation_bounds(&app, "id:workspace-editor")?;
+        let split = orientation_bounds(&app, "id:split-editor")?;
+        assert!(primary.bottom() <= split.top());
+        assert!(primary.size.width > px(0.) && split.size.width > px(0.));
+        app.press("Refresh Snapshot")?;
+        app.wait_for(
+            r"text:/Snapshot focus=1 .*g0\[.*scroll=\(0,120\).*\] g1\[.*selection=\(2,3\).*scroll=\(0,240\).*\]/",
+        )?;
+        let after = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("Snapshot "))
+            .expect("editor orientation snapshot after toggle")
+            .to_owned();
+        assert_eq!(after, before);
+
+        // The focused split editor keeps keyboard focus and independent caret
+        // after the split tree is rendered along the new axis.
+        app.press_key("right")?;
+        app.wait_for(r"text:/Snapshot .*g1\[.*selection=\(2,4\)/")?;
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape H(0,1)")?;
+        assert_eq!(
+            app.screen()
+                .texts()
+                .iter()
+                .filter(|text| text.starts_with("Shape "))
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn orientation_toggle_rotates_only_the_current_nested_split_layer() -> Result<(), String> {
+        let mut app = orientation_app()?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("Shape H(0,1)")?;
+        app.press("id:split-editor.split_down.action")?;
+        app.wait_for("id:pane2-editor")?;
+        app.wait_for("Shape H(0,V(1,2))")?;
+        app.wait_for("Focus Group 2")?;
+        app.wait_for("Group Count 3")?;
+
+        // The focused leaf lives in the nested vertical layer; toggling
+        // rotates that layer only and leaves the horizontal root in place.
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape H(0,H(1,2))")?;
+        app.wait_for("Group Count 3")?;
+        let primary = orientation_bounds(&app, "id:workspace-editor")?;
+        let top_or_left = orientation_bounds(&app, "id:split-editor")?;
+        let bottom_or_right = orientation_bounds(&app, "id:pane2-editor")?;
+        assert!(primary.right() <= top_or_left.left());
+        assert!(top_or_left.right() <= bottom_or_right.left() + px(1.));
+        assert!((top_or_left.top().0 - bottom_or_right.top().0).abs() <= 1.0);
+
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape H(0,V(1,2))")?;
+        let top = orientation_bounds(&app, "id:split-editor")?;
+        let bottom = orientation_bounds(&app, "id:pane2-editor")?;
+        assert!(top.bottom() <= bottom.top());
+
+        // Focusing the primary leaf rotates the root layer only; the inner
+        // branch stays vertical and all three groups keep their content.
+        app.press("Focus Primary")?;
+        app.wait_for("Focus Group 0")?;
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape V(0,V(1,2))")?;
+        app.wait_for("Group Count 3")?;
+        let primary = orientation_bounds(&app, "id:workspace-editor")?;
+        let inner_top = orientation_bounds(&app, "id:split-editor")?;
+        let inner_bottom = orientation_bounds(&app, "id:pane2-editor")?;
+        assert!(primary.bottom() <= inner_top.top());
+        assert!(inner_top.bottom() <= inner_bottom.top());
+        assert!(inner_top.right() <= inner_bottom.right() + px(1.));
+
+        app.press_key("ctrl+alt+\\")?;
+        app.wait_for("Shape H(0,V(1,2))")?;
+        app.wait_for("Group Count 3")?;
+        Ok(())
+    }
+
+    #[test]
+    fn tab_menu_orientation_is_disabled_without_split_and_toggles_current_layer()
+    -> Result<(), String> {
+        let mut app = orientation_app()?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Change Splitter Orientation")?;
+        assert!(!app.screen().enabled("Change Splitter Orientation")?);
+        app.press_key("escape")?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("Shape H(0,1)")?;
+        app.right_click("id:split-editor-tab-0")?;
+        app.wait_for("Change Splitter Orientation")?;
+        assert!(app.screen().enabled("Change Splitter Orientation")?);
+        app.press("Change Splitter Orientation")?;
+        app.wait_for("Shape V(0,1)")?;
+        app.wait_for("Group Count 2")?;
+        app.right_click("id:split-editor-tab-0")?;
+        app.press("Change Splitter Orientation")?;
+        app.wait_for("Shape H(0,1)")?;
+        app.wait_for("Group Count 2")?;
+        Ok(())
+    }
 }

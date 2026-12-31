@@ -5853,6 +5853,92 @@ mod tests {
     }
 
     #[component]
+    fn SplitOrientationMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let label = tr_string("editor.change_splitter_orientation")();
+        let item = |nested: bool| {
+            let window = menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let items = if nested {
+                window
+                    .children
+                    .into_iter()
+                    .find(|item| item.key == Some("settings.editor_tabs"))
+                    .expect("Editor Tabs menu")
+                    .children
+            } else {
+                window.children
+            };
+            items
+                .into_iter()
+                .find(|item| item.label == label)
+                .expect("Change Splitter Orientation item")
+        };
+
+        assert!(!(crate::workbench::action(
+            "editor.change_splitter_orientation"
+        )
+        .enabled)());
+        for nested in [false, true] {
+            let idle = item(nested);
+            assert_eq!(idle.label, label);
+            assert!(idle.disabled && idle.run.is_none());
+            assert_eq!(idle.shortcut.as_deref(), Some("mod+alt+\\"));
+        }
+
+        store::split_tab(0, store::SplitDirection::Right);
+        assert_eq!(store::split_mode(), Some(store::SplitDirection::Right));
+        assert_eq!(store::editor_group_count(), 2);
+        assert!((crate::workbench::action(
+            "editor.change_splitter_orientation"
+        )
+        .enabled)());
+        let direct = item(false);
+        assert!(!direct.disabled && direct.run.is_some());
+        assert_eq!(direct.shortcut.as_deref(), Some("mod+alt+\\"));
+        (direct.run.as_ref().expect("rotate orientation"))();
+        assert_eq!(store::split_mode(), Some(store::SplitDirection::Down));
+        assert_eq!(store::editor_group_count(), 2);
+
+        let mut prefs = crate::workbench::settings();
+        prefs.overrides.entry(prefs.preset).or_default().insert(
+            "editor.change_splitter_orientation".into(),
+            "ctrl+alt+o".into(),
+        );
+        crate::workbench::apply_keymap(prefs);
+        assert_eq!(item(false).shortcut.as_deref(), Some("ctrl+alt+o"));
+        assert_eq!(item(true).shortcut.as_deref(), Some("ctrl+alt+o"));
+        let nested = item(true);
+        assert!(!nested.disabled);
+        (nested.run.as_ref().expect("rotate orientation"))();
+        assert_eq!(store::split_mode(), Some(store::SplitDirection::Right));
+        assert_eq!(store::editor_group_count(), 2);
+
+        store::close_split();
+        crate::workbench::apply_keymap(Default::default());
+        assert_eq!(store::editor_group_count(), 1);
+        let idle = item(false);
+        assert!(idle.disabled && idle.run.is_none());
+        view().child(text("Split orientation menu"))
+    }
+
+    #[test]
+    fn split_orientation_menu_tracks_split_availability_and_shortcut() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<SplitOrientationMenuHarness>());
+        Headless::start(config)
+            .expect("split orientation menu")
+            .wait_for("Split orientation menu")
+    }
+
+    #[component]
     fn PowerSaveMenuHarness() -> impl IntoElement {
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();

@@ -1174,14 +1174,21 @@ fn code_editor_pane(
     let active = move || store::focused_group() == group;
     let editor_ref = target.mount();
     let restore_cursor = store::pane_cursor(group);
+    let restore_path = store::pane_path(group);
     let restore_ref = editor_ref;
     effect(move || {
         let (line, column) = restore_cursor;
+        let restore_path = restore_path.clone();
         crate::projects::after_render(move || {
             if let Some(api) = restore_ref.api::<EditorApi>() {
                 api.set_selections(vec![nsh_base::editor::EditorSelection::caret(
                     EditorPosition::new(line, column),
                 )]);
+                if let Some(path) = restore_path
+                    && let Some((x, y)) = store::pane_scroll_offset(group, &path)
+                {
+                    api.set_scroll_offset(point(px(x), px(y)));
+                }
             }
         });
     });
@@ -1499,6 +1506,11 @@ fn code_editor_pane(
                         .soft_wrap(move || store::pane_wrap(group))
                         .component_ref(&editor_ref)
                         .on_scroll(move |event: &nsh_base::editor::EditorEvent| {
+                            if let nsh_base::editor::EditorEvent::Scroll(offset, _, _) = event
+                                && let Some(path) = store::pane_path(group)
+                            {
+                                store::set_pane_scroll_offset(group, path, offset.x.0, offset.y.0);
+                            }
                             if let Some(sync) = markdown {
                                 sync.source_scrolled(event);
                             }

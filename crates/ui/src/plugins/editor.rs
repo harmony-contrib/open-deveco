@@ -77,12 +77,30 @@ impl EditorTarget {
     pub(crate) fn mount(self) -> ComponentRef<Editor> {
         let handle = component_ref::<Editor>();
         let group = self.group();
+        let mut restore_focus = false;
         crate::projects::local::<Editors>().update(|editors| {
             let state = editors.0.entry(group).or_default();
+            if state.handle.is_some()
+                && store::focused_group() == group
+                && !matches!(
+                    crate::controls::viewport::InputFocus::current(),
+                    crate::controls::viewport::InputFocus::Field(_)
+                )
+            {
+                restore_focus = true;
+            }
             state.handle = Some(handle);
             state.has_selection = false;
             state.revision += 1;
         });
+        if restore_focus {
+            let target = Self::from_group(group);
+            crate::projects::after_render(move || {
+                if store::focused_group() == group {
+                    target.focus_source();
+                }
+            });
+        }
         handle
     }
 
@@ -911,6 +929,16 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
     if let Some(idx) = editor.index() {
         push_divider(&mut items);
         items.push(copy_path_floating_submenu(idx, editor.split()));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::RotateCw),
+            nsh_core::t!("editor.change_splitter_orientation"),
+            editor_shortcut("editor.change_splitter_orientation"),
+            !store::can_change_splitter_orientation(),
+            move || {
+                editor.focused();
+                store::change_splitter_orientation();
+            },
+        ));
         items.push(open_in_floating_submenu(idx));
         items.push(local_history_floating_submenu(idx));
         if let Some(vcs_menu) = crate::plugins::vcs::file_floating_menu(idx) {

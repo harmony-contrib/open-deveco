@@ -846,6 +846,7 @@ editor:
   split_down: "向下拆分"
   split_move_right: "拆分并移至右侧"
   split_move_down: "拆分并移至下方"
+  change_splitter_orientation: "更改拆分方向"
   close_split: "关闭拆分视图"
   close_group: "关闭分组"
   maximize: "最大化编辑器"
