@@ -13,20 +13,35 @@ use open_deveco_core::{
 type Rules = Signal<Draft<Vec<LintRuleInfo>>>;
 
 pub(super) fn changed() -> bool {
-    store::state().with(|s| {
-        s.preferences.inspection_profiles != s.pref_draft.inspection_profiles
-            || s.preferences.ide_inspection_profiles != s.pref_draft.ide_inspection_profiles
-    })
+    let project_changed = if has_project() {
+        let root = store::current_project_root();
+        store::state().with(|s| {
+            s.preferences.inspection_profiles.get(&root)
+                != s.pref_draft.inspection_profiles.get(&root)
+        })
+    } else {
+        store::state().with(|s| {
+            s.preferences.new_project_inspection_profiles
+                != s.pref_draft.new_project_inspection_profiles
+        })
+    };
+    project_changed
+        || store::state()
+            .with(|s| s.preferences.ide_inspection_profiles != s.pref_draft.ide_inspection_profiles)
 }
 
 pub(crate) fn current() -> InspectionProfiles {
-    let root = store::current_project_root();
-    let mut profiles = store::draft_pref(|p| {
-        p.inspection_profiles
-            .get(&root)
-            .cloned()
-            .unwrap_or_default()
-    });
+    let mut profiles = if has_project() {
+        let root = store::current_project_root();
+        store::draft_pref(|p| {
+            p.inspection_profiles
+                .get(&root)
+                .cloned()
+                .unwrap_or_default()
+        })
+    } else {
+        store::draft_pref(|p| p.new_project_inspection_profiles.clone())
+    };
     // A deleted IDE profile must not leave a project pointing at a missing scheme.
     if let InspectionProfile::Ide(name) = &profiles.active
         && !store::draft_pref(|p| p.ide_inspection_profiles.named.contains_key(name))
@@ -41,14 +56,18 @@ pub(crate) fn ide() -> IdeInspectionProfiles {
 }
 
 fn edit(next: InspectionProfiles) {
-    let root = store::current_project_root();
-    store::edit_pref(|p| {
-        if next == InspectionProfiles::default() {
-            p.inspection_profiles.remove(&root);
-        } else {
-            p.inspection_profiles.insert(root, next);
-        }
-    });
+    if has_project() {
+        let root = store::current_project_root();
+        store::edit_pref(|p| {
+            if next == InspectionProfiles::default() {
+                p.inspection_profiles.remove(&root);
+            } else {
+                p.inspection_profiles.insert(root, next);
+            }
+        });
+    } else {
+        store::edit_pref(|p| p.new_project_inspection_profiles = next);
+    }
 }
 
 fn save(profiles: InspectionProfiles, ide: IdeInspectionProfiles) {
@@ -60,22 +79,36 @@ fn save_with_active_ref(
     ide: IdeInspectionProfiles,
     replace: Option<(InspectionProfile, InspectionProfile)>,
 ) {
-    let root = store::current_project_root();
-    store::edit_pref(|p| {
-        if profiles == InspectionProfiles::default() {
-            p.inspection_profiles.remove(&root);
-        } else {
-            p.inspection_profiles.insert(root.clone(), profiles);
-        }
-        p.ide_inspection_profiles = ide;
-        if let Some((old, new)) = &replace {
-            for (entry_root, entry) in p.inspection_profiles.iter_mut() {
-                if entry_root != &root && entry.active == *old {
-                    entry.active = new.clone();
+    if has_project() {
+        let root = store::current_project_root();
+        store::edit_pref(|p| {
+            if profiles == InspectionProfiles::default() {
+                p.inspection_profiles.remove(&root);
+            } else {
+                p.inspection_profiles.insert(root.clone(), profiles);
+            }
+            p.ide_inspection_profiles = ide;
+            if let Some((old, new)) = &replace {
+                for (entry_root, entry) in p.inspection_profiles.iter_mut() {
+                    if entry_root != &root && entry.active == *old {
+                        entry.active = new.clone();
+                    }
                 }
             }
-        }
-    });
+        });
+    } else {
+        store::edit_pref(|p| {
+            p.new_project_inspection_profiles = profiles;
+            p.ide_inspection_profiles = ide;
+            if let Some((old, new)) = &replace {
+                for entry in p.inspection_profiles.values_mut() {
+                    if entry.active == *old {
+                        entry.active = new.clone();
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn overrides<'a>(
@@ -178,7 +211,7 @@ pub(crate) fn sync_active(rules: Rules) {
     let mut ide = ide();
     let id = profiles.active.clone();
     let ide_scoped = matches!(id, InspectionProfile::Ide(_));
-    if !ide_scoped && !disable_new_rules(&profiles, &ide, &id) {
+    if has_project() && !ide_scoped && !disable_new_rules(&profiles, &ide, &id) {
         return;
     }
     let disable_new = disable_new_rules(&profiles, &ide, &id);
@@ -247,24 +280,61 @@ pub(crate) fn honor_active_policy(rules: &mut [LintRuleInfo]) {
     }
 }
 
-fn apply(rules: Rules, snapshot: InspectionOverrides, disable_new: bool) {
-    rules.update(|draft| {
-        for rule in &mut draft.value {
-            if let Some(saved) = snapshot.get(&rule.code) {
-                rule.enabled = saved.enabled;
-                rule.severity = saved.severity;
-                rule.scopes = saved.scopes.clone();
-            } else if disable_new {
-                rule.enabled = false;
-                rule.severity = rule.default_severity;
-                rule.scopes.clear();
-            } else {
-                rule.enabled = rule.default_enabled;
-                rule.severity = rule.default_severity;
-                rule.scopes.clear();
-            }
+fn apply_to_slice(rules: &mut [LintRuleInfo], snapshot: &InspectionOverrides, disable_new: bool) {
+    for rule in rules {
+        if let Some(saved) = snapshot.get(&rule.code) {
+            rule.enabled = saved.enabled;
+            rule.severity = saved.severity;
+            rule.scopes = saved.scopes.clone();
+        } else if disable_new {
+            rule.enabled = false;
+            rule.severity = rule.default_severity;
+            rule.scopes.clear();
+        } else {
+            rule.enabled = rule.default_enabled;
+            rule.severity = rule.default_severity;
+            rule.scopes.clear();
         }
-    });
+    }
+}
+
+fn apply(rules: Rules, snapshot: InspectionOverrides, disable_new: bool) {
+    rules.update(|draft| apply_to_slice(&mut draft.value, &snapshot, disable_new));
+}
+
+fn resolve_active(
+    profiles: &InspectionProfiles,
+    ide: &IdeInspectionProfiles,
+) -> (InspectionOverrides, bool) {
+    let mut resolved = profiles.clone();
+    if let InspectionProfile::Ide(name) = &resolved.active
+        && !ide.named.contains_key(name)
+    {
+        resolved.active = InspectionProfile::Project;
+    }
+    let id = resolved.active.clone();
+    let snapshot = overrides(&resolved, ide, &id).cloned().unwrap_or_default();
+    let disable_new = disable_new_rules(&resolved, ide, &id);
+    (snapshot, disable_new)
+}
+
+/// Apply the active new-project profile snapshot to catalog rule metadata.
+pub(crate) fn new_project_rules(mut rules: Vec<LintRuleInfo>) -> Vec<LintRuleInfo> {
+    let profiles = current();
+    let ide = ide();
+    let (snapshot, disable_new) = resolve_active(&profiles, &ide);
+    apply_to_slice(&mut rules, &snapshot, disable_new);
+    rules
+}
+
+/// Apply a saved new-project profile stack to rules before creating a project.
+pub(crate) fn apply_profile_to_rules(
+    rules: &mut [LintRuleInfo],
+    profiles: &InspectionProfiles,
+    ide: &IdeInspectionProfiles,
+) {
+    let (snapshot, disable_new) = resolve_active(profiles, ide);
+    apply_to_slice(rules, &snapshot, disable_new);
 }
 
 pub(crate) fn set_disable_new(rules: Rules, disable: bool) {
@@ -421,7 +491,11 @@ pub(crate) fn name_issue(raw: &str, ide_scope: bool, ignore: Option<&str>) -> Op
             return Some("editor_options.ide_profile_conflict");
         }
     } else if current().named.keys().any(conflict) {
-        return Some("editor_options.project_profile_conflict");
+        return Some(if has_project() {
+            "editor_options.project_profile_conflict"
+        } else {
+            "editor_options.new_project_profile_conflict"
+        });
     }
     None
 }
@@ -657,6 +731,12 @@ pub(crate) fn merge_profiles(
             &incoming.ide_inspection_profiles.named_disable_new,
         );
     }
+    if draft.new_project_inspection_profiles == previous.new_project_inspection_profiles {
+        draft.new_project_inspection_profiles = incoming.new_project_inspection_profiles.clone();
+    }
+    if draft.new_project_inspection_scopes == previous.new_project_inspection_scopes {
+        draft.new_project_inspection_scopes = incoming.new_project_inspection_scopes.clone();
+    }
 }
 
 fn merge_map<K: Ord + Clone, V: PartialEq + Clone>(
@@ -684,13 +764,17 @@ pub(crate) fn persist_preferences(persist: impl FnOnce() -> CoreResult<()>) -> C
     super::commit().map_err(CoreError::InvalidInput)?;
     if let Err(error) = persist() {
         if previous.changed() {
-            let result = app_services()
-                .lsp
-                .save_lint_rules(&store::current_project_root(), &previous.saved);
-            rules.set(previous);
-            match result {
-                Ok(path) => store::files_written(&[path]),
-                Err(rollback) => return Err(CoreError::Internal(format!("{error}\n{rollback}"))),
+            rules.set(previous.clone());
+            if has_project() {
+                let result = app_services()
+                    .lsp
+                    .save_lint_rules(&store::current_project_root(), &previous.saved);
+                match result {
+                    Ok(path) => store::files_written(&[path]),
+                    Err(rollback) => {
+                        return Err(CoreError::Internal(format!("{error}\n{rollback}")));
+                    }
+                }
             }
         }
         return Err(error);

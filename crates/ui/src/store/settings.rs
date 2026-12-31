@@ -2482,6 +2482,8 @@ fn effective_latest_preferences(
         find_history,
         inspection_profiles,
         ide_inspection_profiles,
+        new_project_inspection_profiles,
+        new_project_inspection_scopes,
         inspection_highlighting,
         inspection_scopes,
         breadcrumbs,

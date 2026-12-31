@@ -156,6 +156,14 @@ mod tests {
                 named: [("Shared".into(), Default::default())].into(),
                 ..Default::default()
             },
+            new_project_inspection_profiles: open_deveco_core::model::InspectionProfiles {
+                active: open_deveco_core::model::InspectionProfile::Named("Template".into()),
+                ..Default::default()
+            },
+            new_project_inspection_scopes: vec![open_deveco_core::model::InspectionScope {
+                name: "TemplateScope".into(),
+                patterns: vec!["src/**".into()],
+            }],
             git: "/private/git".into(),
             http_proxy: "http://secret@example.com".into(),
             terminal_env: [("TOKEN".into(), "secret".into())].into(),
@@ -178,6 +186,8 @@ mod tests {
                     "agc_cli",
                     "inspection_profiles",
                     "ide_inspection_profiles",
+                    "new_project_inspection",
+                    "Template",
                     "Shared",
                     "project_disable_new",
                     "named_disable_new",
@@ -198,6 +208,14 @@ mod tests {
                     named: [("Local".into(), Default::default())].into(),
                     ..Default::default()
                 },
+                new_project_inspection_profiles: open_deveco_core::model::InspectionProfiles {
+                    active: open_deveco_core::model::InspectionProfile::Named("Local".into()),
+                    ..Default::default()
+                },
+                new_project_inspection_scopes: vec![open_deveco_core::model::InspectionScope {
+                    name: "LocalScope".into(),
+                    patterns: vec!["tests/**".into()],
+                }],
                 ..Default::default()
             };
             transfer.apply_to(&mut local);
@@ -209,6 +227,11 @@ mod tests {
                     .contains_key(Path::new("/local/project"))
             );
             assert!(local.ide_inspection_profiles.named.contains_key("Local"));
+            assert_eq!(
+                local.new_project_inspection_profiles.active,
+                open_deveco_core::model::InspectionProfile::Named("Local".into())
+            );
+            assert_eq!(local.new_project_inspection_scopes.len(), 1);
             PortableIdeSettings::from(&IdePreferences::default()).apply_to(&mut local);
             assert!(
                 local
@@ -216,6 +239,11 @@ mod tests {
                     .contains_key(Path::new("/local/project"))
             );
             assert!(local.ide_inspection_profiles.named.contains_key("Local"));
+            assert_eq!(
+                local.new_project_inspection_profiles.active,
+                open_deveco_core::model::InspectionProfile::Named("Local".into())
+            );
+            assert_eq!(local.new_project_inspection_scopes[0].name, "LocalScope");
             assert!(local.terminal_env.is_empty());
             assert!(
                 write(

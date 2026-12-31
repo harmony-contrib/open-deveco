@@ -83,7 +83,11 @@ pub(super) fn bar(rules: Rules) -> View {
     let selector = dynamic(move || {
         let snapshot = profiles.get();
         let ide_snapshot = ide.get();
-        let mut choices = vec![menu_heading("editor_options.project_scope")];
+        let mut choices = vec![menu_heading(if quality::has_project() {
+            "editor_options.project_scope"
+        } else {
+            "editor_options.new_project_scope"
+        })];
         for id in [InspectionProfile::Project, InspectionProfile::Default]
             .into_iter()
             .chain(snapshot.named.into_keys().map(InspectionProfile::Named))
@@ -256,11 +260,16 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
         );
     } else {
         body = body.child(text(tr("editor_options.profile_name")).text_size(px(13.)));
+        let project_hint = if quality::has_project() {
+            "editor_options.project_scope_hint"
+        } else {
+            "editor_options.new_project_scope_hint"
+        };
         let hint = match action {
             Action::CopyToIde => Some("editor_options.ide_scope_hint"),
-            Action::Copy => Some("editor_options.project_scope_hint"),
+            Action::Copy => Some(project_hint),
             Action::Rename if target_ide => Some("editor_options.ide_scope_hint"),
-            Action::Rename => Some("editor_options.project_scope_hint"),
+            Action::Rename => Some(project_hint),
             Action::Delete | Action::RestoreDefaults | Action::Export | Action::Import => None,
         };
         if let Some(key) = hint {

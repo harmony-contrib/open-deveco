@@ -136,6 +136,7 @@
 - `formatter` 是 Open-DevEco 的可选配置。设置后由本地 OHOS OXC 处理 ArkUI 尾随闭包、注释和修饰符链。`quoteStyle` 支持 `single`、`double`，`trailingComma` 支持 `all`、`es5`、`none`。省略该节时沿用原有格式化服务选择。
 - `overrides` 按数组顺序匹配 `files`（工程相对 glob），并可用 `excluded` / `excludedFiles` 排除路径。匹配文件先继承顶层 `rules`，再由作用域覆写级别或开关；同一文件命中多个作用域时使用列表中第一个显式设置该规则的作用域，未覆盖的规则继续继承默认级别。设置界面保存的规则范围覆盖写入对应 `overrides` 项，移除覆盖时删除该规则在此作用域中的设置，不保留空作用域块。非法 glob、空 `files` 或无效级别会返回配置错误。
 - `LspService::load_lint_rules` 与 `LspService::save_lint_rules` 向设置中心的「编辑器 › 代码检查」提供按分组整理的规则元数据（含默认状态、严重级别与按声明顺序排列的文件范围覆写），并将与默认值不同的覆写项回写到 `code-linter.json5` 的 `rules` 与 `overrides` 字段。
+- `LspService::default_lint_rules` 不读取任何工作区 `code-linter.json5`，返回内置规则表与插件规则的默认启用状态、默认严重级别；未打开工程时设置页用它展示全局默认规则，通用默认实现回退到空根路径的 `load_lint_rules` 以兼容测试替身。
 - `LspService::load_lint_rules` 与 `LspService::save_lint_rules` 向设置中心的「编辑器 › 代码检查」提供按分组整理的规则元数据（含默认状态与严重级别），并将与默认值不同的覆写项回写到 `code-linter.json5` 的 `rules` 字段。设置中心按方案保存的「默认禁用新增检查」策略只作用于规则列表和方案快照；应用后新增规则的禁用状态以 `off` 写入 `code-linter.json5`，编辑器与工程检查共用同一份结果。
 - `LspService::lint_rule_docs` 与 `LspService::lint_rule_doc` 返回离线规则参考（标题、描述、修复建议、默认严重级别、规则集、配置示例、别名、文档地址及错误/正确代码示例），供 Code Linter 说明面板按规则码或别名展示。目录覆盖内置规则表的全部规则；未提供文档服务的主机返回空列表，由界面显示不可用状态。
 

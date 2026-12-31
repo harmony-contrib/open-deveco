@@ -75,13 +75,27 @@ fn load<T: Default + Clone + 'static>(
     })
 }
 
-fn load_pair<T: Default + Clone + 'static>(
+pub(crate) fn has_project() -> bool {
+    super::current_screen() == AppScreen::Workspace
+}
+
+/// Workspace root for project settings, or an empty path when the Welcome
+/// screen edits new-project defaults without opening a project.
+pub(crate) fn inspection_scope_root() -> PathBuf {
+    if has_project() {
+        super::current_project_root()
+    } else {
+        PathBuf::new()
+    }
+}
+
+fn load_pair_with<T: Default + Clone + 'static>(
+    on_welcome: bool,
     read: impl FnOnce(&std::path::Path) -> CoreResult<(T, T)>,
 ) -> Signal<Draft<T>> {
     let draft = local::<Draft<T>>();
-    if draft.with_untracked(|d| d.root.is_none()) && super::current_screen() == AppScreen::Workspace
-    {
-        let root = super::current_project_root();
+    if draft.with_untracked(|d| d.root.is_none()) && (on_welcome || has_project()) {
+        let root = inspection_scope_root();
         let mut initial = Draft::default();
         match read(&root) {
             Ok((saved, value)) => {
@@ -96,23 +110,36 @@ fn load_pair<T: Default + Clone + 'static>(
     draft
 }
 
+fn load_pair<T: Default + Clone + 'static>(
+    read: impl FnOnce(&std::path::Path) -> CoreResult<(T, T)>,
+) -> Signal<Draft<T>> {
+    load_pair_with(false, read)
+}
+
 pub(crate) fn editor() -> Signal<Draft<Editor>> {
     load(Editor::load)
 }
 
 pub(crate) fn inspections() -> Signal<Draft<Vec<LintRuleInfo>>> {
-    load_pair(|root| {
-        let saved = app_services().lsp.load_lint_rules(root)?;
-        let mut value = saved.clone();
-        profiles::honor_active_policy(&mut value);
-        Ok((saved, value))
+    load_pair_with(true, |_root| {
+        if has_project() {
+            let saved = app_services()
+                .lsp
+                .load_lint_rules(&super::current_project_root())?;
+            let mut value = saved.clone();
+            profiles::honor_active_policy(&mut value);
+            Ok((saved, value))
+        } else {
+            let saved = profiles::new_project_rules(app_services().lsp.default_lint_rules()?);
+            Ok((saved.clone(), saved))
+        }
     })
 }
 
 /// Fold edited rules into the active profile snapshot before preferences are
 /// persisted. Skip unloaded or failed drafts to avoid replacing a saved profile.
 pub(crate) fn stage_inspections() {
-    let root = super::current_project_root();
+    let root = inspection_scope_root();
     let rules = local::<Draft<Vec<LintRuleInfo>>>();
     if rules.with_untracked(|draft| draft.root.as_ref() == Some(&root) && draft.error.is_none()) {
         profiles::sync_active(rules);
@@ -197,9 +224,26 @@ pub(crate) fn cancel() {
     rule_docs::reset();
     scopes::reset_selection();
     environment().set(Environment::default());
-    if highlighting_changed() {
+    let inspection_draft_changed = super::state().with(|s| {
+        s.pref_draft.inspection_profiles != s.preferences.inspection_profiles
+            || s.pref_draft.ide_inspection_profiles != s.preferences.ide_inspection_profiles
+            || s.pref_draft.new_project_inspection_profiles
+                != s.preferences.new_project_inspection_profiles
+            || s.pref_draft.new_project_inspection_scopes
+                != s.preferences.new_project_inspection_scopes
+            || s.pref_draft.inspection_highlighting != s.preferences.inspection_highlighting
+            || s.pref_draft.inspection_scopes != s.preferences.inspection_scopes
+    });
+    if inspection_draft_changed {
         super::state().update(|s| {
+            s.pref_draft.inspection_profiles = s.preferences.inspection_profiles.clone();
+            s.pref_draft.ide_inspection_profiles = s.preferences.ide_inspection_profiles.clone();
+            s.pref_draft.new_project_inspection_profiles =
+                s.preferences.new_project_inspection_profiles.clone();
+            s.pref_draft.new_project_inspection_scopes =
+                s.preferences.new_project_inspection_scopes.clone();
             s.pref_draft.inspection_highlighting = s.preferences.inspection_highlighting.clone();
+            s.pref_draft.inspection_scopes = s.preferences.inspection_scopes.clone();
         });
     }
 }
@@ -217,13 +261,23 @@ pub(crate) fn revert(page: SettingsPage) {
         SettingsPage::Inspections => {
             super::state().update(|s| {
                 s.pref_draft.inspection_profiles = s.preferences.inspection_profiles.clone();
+                s.pref_draft.ide_inspection_profiles =
+                    s.preferences.ide_inspection_profiles.clone();
+                s.pref_draft.new_project_inspection_profiles =
+                    s.preferences.new_project_inspection_profiles.clone();
+                s.pref_draft.new_project_inspection_scopes =
+                    s.preferences.new_project_inspection_scopes.clone();
                 s.pref_draft.inspection_highlighting =
                     s.preferences.inspection_highlighting.clone();
                 s.pref_draft.inspection_scopes = s.preferences.inspection_scopes.clone();
             });
             local::<Draft<Vec<LintRuleInfo>>>().update(|draft| {
                 let mut value = draft.saved.clone();
-                profiles::honor_active_policy(&mut value);
+                if has_project() {
+                    profiles::honor_active_policy(&mut value);
+                } else {
+                    value = profiles::new_project_rules(value);
+                }
                 draft.value = value;
                 draft.error = None;
             });
@@ -257,9 +311,7 @@ fn validate_root<T: PartialEq>(draft: &Draft<T>) -> Result<(), String> {
     if let Some(issue) = &draft.error {
         return Err(issue.clone());
     }
-    if super::current_screen() != AppScreen::Workspace
-        || draft.root.as_ref() != Some(&super::current_project_root())
-    {
+    if draft.root.as_ref() != Some(&inspection_scope_root()) {
         return Err(nsh_core::t!("settings.quality_project"));
     }
     Ok(())
@@ -272,8 +324,7 @@ pub(crate) fn validate() -> Result<(), String> {
     local::<Draft<Editor>>().with_untracked(validate_root)?;
     local::<Draft<Vec<LintRuleInfo>>>().with_untracked(|draft| {
         if (profiles::changed() || scopes::changed())
-            && (super::current_screen() != AppScreen::Workspace
-                || draft.root.as_ref() != Some(&super::current_project_root()))
+            && draft.root.as_ref() != Some(&inspection_scope_root())
         {
             return Err(nsh_core::t!("settings.quality_project"));
         }
@@ -287,9 +338,10 @@ pub(crate) fn commit() -> Result<(), String> {
     let rules = local::<Draft<Vec<LintRuleInfo>>>();
     let mut edits = editor.get_untracked();
     let mut lint = rules.get_untracked();
+    let project = has_project();
     let root = super::current_project_root();
-    let header = edits.saved.header() != edits.value.header();
-    let words = edits.saved.words != edits.value.words;
+    let header = project && edits.saved.header() != edits.value.header();
+    let words = project && edits.saved.words != edits.value.words;
     let lint_changed = lint.changed();
     let mut saved_header = false;
     let mut saved_words = false;
@@ -307,8 +359,12 @@ pub(crate) fn commit() -> Result<(), String> {
             saved_words = true;
         }
         if lint_changed {
-            let path = service.lsp.save_lint_rules(&root, &lint.value)?;
-            super::files_written(&[path]);
+            if project {
+                let path = service.lsp.save_lint_rules(&root, &lint.value)?;
+                super::files_written(&[path]);
+            } else {
+                profiles::sync_active(rules);
+            }
         }
         Ok(())
     };
@@ -350,8 +406,39 @@ pub(crate) fn commit() -> Result<(), String> {
 pub(crate) fn refresh() {
     if local::<Refresh>().with_untracked(|r| r.0) {
         local::<Refresh>().set(Refresh(false));
-        super::lsp::refresh_inspections();
+        if has_project() {
+            super::lsp::refresh_inspections();
+        }
     }
+}
+
+/// Seed a newly created project with the saved new-project inspection defaults.
+pub(crate) fn apply_new_project_defaults(
+    root: &std::path::Path,
+) -> open_deveco_core::CoreResult<()> {
+    let prefs = super::preferences();
+    let profiles = prefs.new_project_inspection_profiles.clone();
+    let scopes = prefs.new_project_inspection_scopes.clone();
+    if profiles == open_deveco_core::model::InspectionProfiles::default() && scopes.is_empty() {
+        return Ok(());
+    }
+    let defaults = app_services().lsp.default_lint_rules()?;
+    let mut rules = defaults.clone();
+    profiles::apply_profile_to_rules(&mut rules, &profiles, &prefs.ide_inspection_profiles);
+    if rules != defaults {
+        let path = app_services().lsp.save_lint_rules(root, &rules)?;
+        super::files_written(&[path]);
+    }
+    super::try_quick_preference(|p| {
+        if profiles != open_deveco_core::model::InspectionProfiles::default() {
+            p.inspection_profiles
+                .insert(root.to_path_buf(), profiles.clone());
+        }
+        if !scopes.is_empty() {
+            p.inspection_scopes
+                .insert(root.to_path_buf(), scopes.clone());
+        }
+    })
 }
 
 #[cfg(test)]

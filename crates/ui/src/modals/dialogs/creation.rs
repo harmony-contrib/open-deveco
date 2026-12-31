@@ -592,6 +592,9 @@ fn submit() {
                 if let Err(error) = store::trust::trust_folders(std::slice::from_ref(&root)) {
                     log::warn!("Could not record created project trust: {error}");
                 }
+                if let Err(error) = store::quality_settings::apply_new_project_defaults(&root) {
+                    log::warn!("Could not apply new-project inspection defaults: {error}");
+                }
                 store::import_and_open_project(root.clone());
                 if store::current_screen() == store::AppScreen::Workspace
                     && store::current_project_root() == root

@@ -73,6 +73,10 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "settings.inspections",
             "settings.inspections_disable_new",
             "settings.inspections_disable_new_hint",
+            "settings.inspections_global_scope_title",
+            "settings.inspections_new_project_scope_title",
+            "settings.inspections_current_project_scope_title",
+            "settings.inspections_new_project_hint",
             "settings.inspection_scope_all",
             "settings.inspection_scope_edit",
             "settings.inspection_scope_remove",
@@ -1405,10 +1409,87 @@ fn build_page(query: Signal<String>) -> View {
         )
 }
 
+fn inspection_scope_legend() -> View {
+    let project_open = quality::has_project();
+    let line = |title: &'static str, desc: &'static str, active: bool| {
+        view()
+            .w_full()
+            .flex_row()
+            .items_start()
+            .gap_2()
+            .child(
+                view()
+                    .w(px(6.))
+                    .h(px(6.))
+                    .mt(px(5.))
+                    .rounded(px(3.))
+                    .bg(move || {
+                        if active {
+                            theme().primary
+                        } else {
+                            theme().border
+                        }
+                    }),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text(tr(title))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || {
+                                if active {
+                                    theme().foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    )
+                    .child(
+                        text(tr(desc))
+                            .w_full()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground)
+                            .whitespace_normal(),
+                    ),
+            )
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .test_id("inspections.scope-legend")
+        .child(line(
+            "settings.inspections_global_scope_title",
+            "settings.inspections_global_scope_desc",
+            false,
+        ))
+        .child(line(
+            "settings.inspections_new_project_scope_title",
+            "settings.inspections_new_project_scope_desc",
+            !project_open,
+        ))
+        .child(line(
+            "settings.inspections_current_project_scope_title",
+            if project_open {
+                "settings.inspections_current_project_scope_desc"
+            } else {
+                "settings.inspections_current_project_scope_none"
+            },
+            project_open,
+        ))
+}
+
 fn inspections() -> View {
-    if store::current_screen() != store::AppScreen::Workspace {
-        return view().w_full().child(project_required());
-    }
     profiles::reset_transfer();
     let rules = quality::inspections();
     let docs = quality::rule_docs::docs();
@@ -1425,6 +1506,7 @@ fn inspections() -> View {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(inspection_scope_legend())
         .child(
             text(tr("settings.inspections_scope_desc"))
                 .text_size(px(12.))
@@ -1554,7 +1636,7 @@ fn inspections() -> View {
                 .max_h(px(440.))
                 .child(dynamic(move || rule_details(docs, selection))),
         );
-    panel
+    let panel = panel
         .child(profiles::bar(rules))
         .child(
             text_field()
@@ -1577,7 +1659,26 @@ fn inspections() -> View {
                 .child(details),
         )
         .child(profiles::policy(rules))
-        .child(scopes::dialog(scopes_open))
+        .child(scopes::dialog(scopes_open));
+    if quality::has_project() {
+        panel
+    } else {
+        panel.child(
+            view()
+                .w_full()
+                .pt_3()
+                .border_t_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(tr("settings.inspections_new_project_hint"))
+                        .w_full()
+                        .test_id("inspections.new-project-hint")
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                        .whitespace_normal(),
+                ),
+        )
+    }
 }
 
 fn rule_details(
@@ -3075,6 +3176,249 @@ mod tests {
             "details should keep a readable full width: {:?}",
             details.bounds
         );
+        Ok(())
+    }
+    struct WelcomeRulesService {
+        rules: Mutex<Vec<LintRuleInfo>>,
+        docs: Vec<open_deveco_core::LintRuleDocumentation>,
+        saves: Mutex<usize>,
+    }
+
+    impl LspService for WelcomeRulesService {
+        fn name(&self) -> &'static str {
+            "welcome inspections fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn load_lint_rules(&self, _: &Path) -> CoreResult<Vec<LintRuleInfo>> {
+            Ok(self.rules.lock().unwrap().clone())
+        }
+        fn save_lint_rules(&self, root: &Path, _: &[LintRuleInfo]) -> CoreResult<PathBuf> {
+            *self.saves.lock().unwrap() += 1;
+            Ok(root.join("code-linter.json5"))
+        }
+        fn lint_rule_docs(&self) -> CoreResult<Vec<open_deveco_core::LintRuleDocumentation>> {
+            Ok(self.docs.clone())
+        }
+    }
+
+    fn welcome_rules() -> Vec<LintRuleInfo> {
+        [("arkts-no-var", "ArkTS"), ("arkts-no-unused-vars", "ArkTS")]
+            .into_iter()
+            .map(|(code, group)| LintRuleInfo {
+                code: code.into(),
+                group: group.into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Warning,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Warning,
+                scopes: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn welcome_docs() -> Vec<open_deveco_core::LintRuleDocumentation> {
+        vec![open_deveco_core::LintRuleDocumentation {
+            code: "arkts-no-var".into(),
+            title: "Avoid var declarations".into(),
+            group: "ArkTS".into(),
+            default_severity: DiagnosticSeverity::Warning,
+            description: "Use let or const for block-scoped declarations.".into(),
+            guidance: "Replace var with let or const.".into(),
+            configuration: "rules: { 'arkts-no-var': 'warn' }".into(),
+            aliases: Vec::new(),
+            documentation_url: None,
+            examples: Vec::new(),
+            fixable: true,
+        }]
+    }
+
+    #[component]
+    fn WelcomeInspectionsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_welcome_inspections_state(vec![store::RecentProject {
+            name: "Recent Sample".into(),
+            path: "/recent/sample".into(),
+        }]);
+        store::select_settings_page(SettingsPage::Inspections);
+        let query = signal("inspections".to_owned());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .child(secondary_button(
+                        "Apply edits",
+                        store::apply_toolchain_draft,
+                    ))
+                    .child(secondary_button(
+                        "Discard edits",
+                        store::close_settings_modal,
+                    ))
+                    .child(secondary_button("Reopen settings", || {
+                        store::close_settings_modal();
+                        store::select_settings_page(SettingsPage::Inspections);
+                    }))
+                    .child(text(|| {
+                        if store::settings_changed() {
+                            "Unsaved"
+                        } else {
+                            "Saved"
+                        }
+                    })),
+            )
+            .child(when(store::show_settings_modal, move || {
+                controls(SettingsPage::Inspections, query)
+            }))
+            .child(text(|| format!("PREFS {:?}", store::preferences())))
+            .child(text(|| {
+                format!(
+                    "RULES {:?}",
+                    quality::inspections().with(|d| d
+                        .value
+                        .iter()
+                        .map(|r| format!("{}:{:?}", r.code, r.severity))
+                        .collect::<Vec<_>>())
+                )
+            }))
+            .child(text(|| {
+                format!("RECENT {:?}", store::filtered_recent_projects())
+            }))
+            .child(text(|| {
+                let prefs = store::preferences();
+                let rule = prefs
+                    .new_project_inspection_profiles
+                    .overrides(&open_deveco_core::model::InspectionProfile::Project)
+                    .and_then(|rules| rules.get("arkts-no-var"))
+                    .map(|rule| format!("{} {:?}", rule.enabled, rule.severity))
+                    .unwrap_or_default();
+                format!(
+                    "NEWPROJECT {rule} previous={}",
+                    prefs
+                        .inspection_profiles
+                        .contains_key(Path::new("/previous/project"))
+                )
+            }))
+    }
+
+    fn probe(ui: &Headless, prefix: &str) -> String {
+        ui.screen()
+            .texts()
+            .into_iter()
+            .find_map(|text| text.strip_prefix(prefix).map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn start_welcome(service: Arc<WelcomeRulesService>) -> (Headless, RestoreServices) {
+        let old = app_services();
+        set_app_services(AppServices {
+            lsp: service,
+            ..old.clone()
+        });
+        let ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(940.), px(1400.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<WelcomeInspectionsFixture>(),
+            )
+        })
+        .expect("welcome inspections");
+        (ui, RestoreServices(old))
+    }
+
+    #[test]
+    fn welcome_inspections_browse_search_details_and_cancel_preserve_defaults() -> Result<(), String>
+    {
+        let service = Arc::new(WelcomeRulesService {
+            rules: Mutex::new(welcome_rules()),
+            docs: welcome_docs(),
+            saves: Mutex::new(0),
+        });
+        let (mut ui, _restore) = start_welcome(service.clone());
+        ui.wait_for("Global defaults")?;
+        ui.wait_for("New project defaults")?;
+        ui.wait_for("Current project")?;
+        ui.wait_for("No project is open; current-project settings are not changed.")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("Project-level settings will be applied to new projects.")?;
+        let before_prefs = probe(&ui, "PREFS ");
+        let before_recent = probe(&ui, "RECENT ");
+
+        // The picker treats project-level profiles as new-project defaults.
+        ui.press("Project Default")?;
+        ui.wait_for("New Project Defaults")?;
+        ui.press("Default")?;
+        ui.wait_for("Default")?;
+
+        // Filtering is local to this page and keeps only matching rules.
+        ui.type_text("id:inspections-filter", "unused")?;
+        ui.wait_for("arkts-no-unused-vars")?;
+        ui.wait_for_gone("arkts-no-var", std::time::Duration::from_secs(2))?;
+        ui.clear("id:inspections-filter")?;
+        ui.wait_for("arkts-no-var")?;
+
+        // Selecting a rule updates the linked details pane with catalog docs.
+        ui.press("id:inspection.rule >> nth=0")?;
+        ui.wait_for("Rule details")?;
+        ui.wait_for("Avoid var declarations")?;
+        ui.wait_for("Use let or const for block-scoped declarations.")?;
+
+        // Editing the draft marks the page dirty; Cancel restores defaults and
+        // leaves both new-project settings and recent projects untouched.
+        ui.press("id:inspection.severity >> nth=0")?;
+        ui.press("Error")?;
+        ui.wait_for("Unsaved")?;
+        ui.press("Discard edits")?;
+        ui.wait_for("Saved")?;
+        assert_eq!(probe(&ui, "PREFS "), before_prefs);
+        assert_eq!(probe(&ui, "RECENT "), before_recent);
+        assert_eq!(*service.saves.lock().unwrap(), 0);
+        assert!(
+            probe(&ui, "NEWPROJECT ").starts_with(" previous=false"),
+            "new-project defaults should stay unchanged: {:?}",
+            probe(&ui, "NEWPROJECT ")
+        );
+        ui.press("Reopen settings")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("Warning")?;
+        Ok(())
+    }
+
+    #[test]
+    fn welcome_inspections_apply_saves_new_project_defaults_without_project_files()
+    -> Result<(), String> {
+        let service = Arc::new(WelcomeRulesService {
+            rules: Mutex::new(welcome_rules()),
+            docs: welcome_docs(),
+            saves: Mutex::new(0),
+        });
+        let (mut ui, _restore) = start_welcome(service.clone());
+        ui.wait_for("arkts-no-var")?;
+        let before_recent = probe(&ui, "RECENT ");
+
+        ui.press("id:inspection.severity >> nth=0")?;
+        ui.press("Error")?;
+        ui.wait_for("Error")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("Saved")?;
+
+        assert_eq!(probe(&ui, "NEWPROJECT "), "true Error previous=false");
+        assert_eq!(probe(&ui, "RECENT "), before_recent);
+        assert_eq!(*service.saves.lock().unwrap(), 0);
+
+        // Reopening without a project restores the saved new-project default.
+        ui.press("Reopen settings")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("Error")?;
         Ok(())
     }
 }
