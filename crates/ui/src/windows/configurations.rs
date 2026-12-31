@@ -1,5 +1,6 @@
 //! Project-owned Run/Debug Configurations dialog.
 mod pages;
+mod target_picker;
 mod tool_picker;
 
 use nsh_base::theme;
@@ -75,11 +76,15 @@ fn content() -> impl IntoElement {
     crate::modals::dismiss_on_escape(move || {
         if profiles::external_tool_picker().is_some() {
             profiles::cancel_external_tool_picker();
+        } else if profiles::configuration_picker().is_some() {
+            profiles::cancel_configuration_picker();
         } else {
             profiles::close();
         }
     });
-    let blocked = move || profiles::external_tool_picker().is_some();
+    let blocked = move || {
+        profiles::external_tool_picker().is_some() || profiles::configuration_picker().is_some()
+    };
     view()
         .relative()
         .w_full()
@@ -140,7 +145,14 @@ fn content() -> impl IntoElement {
                 ))
                 .child(footer()),
         )
-        .child(when(blocked, tool_picker::modal))
+        .child(when(
+            move || profiles::external_tool_picker().is_some(),
+            tool_picker::modal,
+        ))
+        .child(when(
+            move || profiles::configuration_picker().is_some(),
+            target_picker::modal,
+        ))
 }
 
 fn attach_validation_focus(anchor: ElementRef, field: ValidationField) {
@@ -2887,6 +2899,346 @@ mod tests {
         app.wait_for_gone("id:external-tool-picker", gone)?;
         app.wait_for("text:/steps=1 first=external:ide.external:Inspect picker=closed/")?;
         app.wait_for("text:/External Tool: Inspect/")?;
+        Ok(())
+    }
+
+    fn configuration_target_test_project() -> open_deveco_core::ProjectInfo {
+        open_deveco_core::ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: std::env::temp_dir().join("open-deveco-test-before-launch-targets"),
+            bundle_name: Some("com.example.demo".into()),
+            modules: vec![],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                ..Default::default()
+            }],
+            build_modes: vec!["debug".into(), "release".into()],
+        }
+    }
+
+    fn configuration_target_status() -> String {
+        let draft = profiles::draft();
+        let first = match draft.config.before_launch.first() {
+            Some(open_deveco_core::BeforeLaunchStep::RunConfiguration { name }) => {
+                format!("config:{name}")
+            }
+            Some(_) => "other".into(),
+            None => "none".into(),
+        };
+        let picker = profiles::configuration_picker().map_or_else(
+            || "closed".to_owned(),
+            |picker| {
+                format!(
+                    "editing={} selected={}",
+                    picker
+                        .editing
+                        .map_or_else(|| "new".into(), |index| index.to_string()),
+                    picker.selected
+                )
+            },
+        );
+        let candidates = profiles::configuration_targets()
+            .into_iter()
+            .map(|target| target.name)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "steps={} first={first} picker={picker} candidates={candidates}",
+            draft.config.before_launch.len()
+        )
+    }
+
+    fn configuration_target_harness_body() -> impl IntoElement {
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("OpenConfig", profiles::open).test_id("open-config-targets"))
+            .child(text(configuration_target_status).test_id("configuration-target-status"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    fn target_configuration(
+        name: &str,
+        kind: open_deveco_core::RunConfigurationKind,
+    ) -> open_deveco_core::RunConfiguration {
+        open_deveco_core::RunConfiguration {
+            name: name.into(),
+            kind,
+            ..Default::default()
+        }
+    }
+
+    #[component]
+    fn ConfigurationTargetHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            profiles::seed_profiles_for_test(
+                configuration_target_test_project(),
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        target_configuration("entry", open_deveco_core::RunConfigurationKind::App),
+                        target_configuration(
+                            "Hvigor Task",
+                            open_deveco_core::RunConfigurationKind::HvigorTask,
+                        ),
+                        target_configuration(
+                            "Attach",
+                            open_deveco_core::RunConfigurationKind::Attach,
+                        ),
+                    ],
+                    active: 2,
+                },
+            );
+        });
+        configuration_target_harness_body()
+    }
+
+    #[component]
+    fn DeletedConfigurationTargetHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let mut attach =
+                target_configuration("Attach", open_deveco_core::RunConfigurationKind::Attach);
+            attach
+                .before_launch
+                .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                    name: "Ghost".into(),
+                });
+            profiles::seed_profiles_for_test(
+                configuration_target_test_project(),
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        target_configuration("entry", open_deveco_core::RunConfigurationKind::App),
+                        attach,
+                    ],
+                    active: 1,
+                },
+            );
+            profiles::open();
+        });
+        configuration_target_harness_body()
+    }
+
+    #[component]
+    fn RenamedConfigurationTargetHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let mut attach =
+                target_configuration("Attach", open_deveco_core::RunConfigurationKind::Attach);
+            attach
+                .before_launch
+                .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                    name: "Target".into(),
+                });
+            profiles::seed_profiles_for_test(
+                configuration_target_test_project(),
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        target_configuration("entry", open_deveco_core::RunConfigurationKind::App),
+                        target_configuration("Target", open_deveco_core::RunConfigurationKind::App),
+                        attach,
+                    ],
+                    active: 2,
+                },
+            );
+            profiles::open();
+        });
+        configuration_target_harness_body()
+    }
+
+    #[test]
+    fn before_launch_configuration_picker_requires_choice_cancels_edits_and_persists()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ConfigurationTargetHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:open-config-targets")?;
+        app.press("id:open-config-targets")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/steps=0 first=none picker=closed candidates=entry,Hvigor Task/")?;
+
+        // Adding opens an explicit picker listing every other configuration;
+        // nothing is inserted until a target is confirmed.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-config")?;
+        app.press("id:before-launch-add-config")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("text:/picker=editing=new selected= candidates=entry,Hvigor Task/")?;
+        assert!(!app.screen().enabled("id:configuration-picker-ok")?);
+        assert!(app.screen().layout("id:configuration-choice.0")?.is_some());
+        assert!(app.screen().layout("id:configuration-choice.1")?.is_some());
+        app.press("id:configuration-choice.1")?;
+        app.wait_for("text:/picker=editing=new selected=Hvigor Task /")?;
+        assert!(app.screen().enabled("id:configuration-picker-ok")?);
+        app.press("id:configuration-picker-cancel")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=0 first=none picker=closed/")?;
+
+        // Confirming inserts the selected target.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-config")?;
+        app.press("id:before-launch-add-config")?;
+        app.wait_for("id:configuration-picker")?;
+        app.press("id:configuration-choice.0")?;
+        app.wait_for("text:/picker=editing=new selected=entry /")?;
+        app.press("id:configuration-picker-ok")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:entry picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: entry/")?;
+
+        // Editing an existing step selects its target and cancels without changes.
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=entry /")?;
+        assert!(app.screen().selected("id:configuration-choice.0")?);
+        app.press("id:configuration-choice.1")?;
+        app.wait_for("text:/picker=editing=0 selected=Hvigor Task /")?;
+        app.press("id:configuration-picker-cancel")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:entry picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: entry/")?;
+
+        // Confirming the replacement updates the step.
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.press("id:configuration-choice.1")?;
+        app.wait_for("text:/picker=editing=0 selected=Hvigor Task /")?;
+        app.press("id:configuration-picker-ok")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:Hvigor Task picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: Hvigor Task/")?;
+
+        // The chosen target persists and reopens with the same name selected.
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        {
+            let recorded = saved.lock().unwrap();
+            let last = recorded.last().expect("persisted configuration");
+            assert_eq!(
+                last.items[2].before_launch,
+                vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                    name: "Hvigor Task".into(),
+                }]
+            );
+        }
+        app.press("id:open-config-targets")?;
+        app.wait_for("text:/steps=1 first=config:Hvigor Task picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: Hvigor Task/")?;
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=Hvigor Task /")?;
+        assert!(app.screen().selected("id:configuration-choice.1")?);
+        app.press("id:configuration-picker-cancel")?;
+        Ok(())
+    }
+
+    #[test]
+    fn before_launch_configuration_picker_reports_deleted_target_and_allows_replacement()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<
+            DeletedConfigurationTargetHarness,
+        >());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for(
+            "text:/Run Another Configuration: Ghost \\(configuration deleted or renamed\\)/",
+        )?;
+        app.wait_for("text:/steps=1 first=config:Ghost picker=closed candidates=entry/")?;
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("id:configuration-picker-missing")?;
+        app.wait_for("text:/picker=editing=0 selected= candidates=entry/")?;
+        assert!(!app.screen().enabled("id:configuration-picker-ok")?);
+
+        app.press("id:configuration-choice.0")?;
+        app.wait_for_gone("id:configuration-picker-missing", gone)?;
+        app.wait_for("text:/picker=editing=0 selected=entry /")?;
+        assert!(app.screen().enabled("id:configuration-picker-ok")?);
+        app.press("id:configuration-picker-ok")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:entry picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: entry/")?;
+
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        let recorded = saved.lock().unwrap();
+        let last = recorded.last().expect("persisted configuration");
+        assert_eq!(
+            last.items[1].before_launch,
+            vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "entry".into(),
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn before_launch_configuration_picker_reports_renamed_target_and_allows_reselection()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<
+            RenamedConfigurationTargetHarness,
+        >());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:configuration-name")?;
+        app.wait_for("text:/steps=1 first=config:Target picker=closed candidates=entry,Target/")?;
+        app.press("text:/^Target$/ >> nth=0")?;
+        app.wait_until(
+            "Target configuration selected",
+            std::time::Duration::from_secs(2),
+            |screen| screen.input_text("id:configuration-name").ok().flatten() == Some("Target"),
+        )?;
+        app.clear("id:configuration-name")?;
+        app.type_text("id:configuration-name", "Renamed Target")?;
+        app.press("Attach")?;
+        app.wait_for(
+            "text:/steps=1 first=config:Target picker=closed candidates=entry,Renamed Target/",
+        )?;
+        app.wait_for(
+            "text:/Run Another Configuration: Target \\(configuration deleted or renamed\\)/",
+        )?;
+
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("id:configuration-picker-missing")?;
+        app.press("id:configuration-choice.1")?;
+        app.wait_for("text:/picker=editing=0 selected=Renamed Target /")?;
+        app.press("id:configuration-picker-ok")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:Renamed Target picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: Renamed Target/")?;
+
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        let recorded = saved.lock().unwrap();
+        let last = recorded.last().expect("persisted configuration");
+        assert_eq!(last.items[1].name, "Renamed Target");
+        assert_eq!(
+            last.items[2].before_launch,
+            vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Renamed Target".into(),
+            }]
+        );
         Ok(())
     }
 }
