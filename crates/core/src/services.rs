@@ -96,6 +96,15 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<crate::ExpandedTemplate> {
         Err(crate::CoreError::NotImplemented("live templates"))
     }
+    /// Render a live template with user-defined variable defaults and dock order.
+    fn expand_live_template_with_variables(
+        &self,
+        template: &str,
+        variables: &crate::LiveTemplateVariables,
+        _definitions: &[crate::model::LiveTemplateVariable],
+    ) -> CoreResult<crate::ExpandedTemplate> {
+        self.expand_live_template(template, variables)
+    }
     /// Complete the current statement by closing delimiters and indenting.
     fn complete_statement(
         &self,

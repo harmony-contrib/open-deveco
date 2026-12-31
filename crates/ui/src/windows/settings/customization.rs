@@ -5,7 +5,7 @@ use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
     CustomizationPreferences, EVERYWHERE_CONTEXT, EditorTint, ExpansionKey, FileTemplate,
     FileTemplates, LiveTemplate, LiveTemplateGroup, LiveTemplates, TemplateFile, TodoFilter,
-    TodoIcon, TodoRule, TodoRules,
+    TodoIcon, TodoRule, TodoRules, valid_template_variables,
 };
 use std::collections::HashSet;
 mod colors;
@@ -94,6 +94,9 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
     }
     let mut abbreviations: Vec<(&str, &[String])> = Vec::new();
     for item in &value.live_templates.items {
+        if !valid_template_variables(&item.variables) {
+            return Err(nsh_core::t!("customization.bad_variable"));
+        }
         if item.abbreviation.is_empty()
             || item.abbreviation.chars().any(char::is_whitespace)
             || item.text.trim().is_empty()

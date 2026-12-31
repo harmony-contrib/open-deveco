@@ -5,51 +5,205 @@
 use crate::{plugins::EditorTarget, services::app_services, store};
 use nsh_base::editor::{EditorApi, EditorEdit, EditorPosition, EditorRange, EditorSelection};
 use nsh_core::prelude::*;
-use open_deveco_core::model::{ExpansionKey, LiveTemplate, LiveTemplates};
+use open_deveco_core::model::{
+    ExpansionKey, LiveTemplate, LiveTemplateVariable, LiveTemplates, effective_template_variables,
+};
 use open_deveco_core::{
     ExpandedTemplate, LiveTemplateItem, LiveTemplateVariables, TemplateTabstop, TextPosition,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::LazyLock,
-};
+use std::path::{Path, PathBuf};
 
+fn push_units(out: &mut String, units: &mut usize, text: &str) {
+    *units += text.encode_utf16().count();
+    out.push_str(text);
+}
+
+fn builtin_value(name: &str, file: &Path, project: &str) -> Option<String> {
+    match name {
+        "NAME" => Some(
+            file.file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+        "FILE_NAME" => Some(
+            file.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+        "PROJECT_NAME" => Some(project.to_owned()),
+        _ => None,
+    }
+}
+
+fn ident_end(chars: &[char], start: usize) -> usize {
+    let Some(first) = chars.get(start) else {
+        return start;
+    };
+    if !(first.is_ascii_alphabetic() || *first == '_') {
+        return start;
+    }
+    let mut end = start + 1;
+    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    end
+}
+
+fn render_default(default: &str, file: &Path, project: &str) -> String {
+    let chars: Vec<char> = default.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '$' | '\\' | '}') {
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if chars[i] == '$' {
+            if chars.get(i + 1) == Some(&'$') {
+                out.push('$');
+                i += 2;
+                continue;
+            }
+            let braced = chars.get(i + 1) == Some(&'{');
+            let start = if braced { i + 2 } else { i + 1 };
+            let end = ident_end(&chars, start);
+            if end > start {
+                let name: String = chars[start..end].iter().collect();
+                let closed = if braced {
+                    chars.get(end) == Some(&'}')
+                } else {
+                    chars.get(end) == Some(&'$')
+                };
+                if closed && let Some(value) = builtin_value(&name, file, project) {
+                    out.push_str(&value);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn render_template(
+    text: &str,
+    file: &Path,
+    project: &str,
+    live: bool,
+    variables: &[LiveTemplateVariable],
+) -> (ExpandedTemplate, Option<usize>) {
+    let user: BTreeMap<String, (u32, String)> = variables
+        .iter()
+        .enumerate()
+        .map(|(index, variable)| {
+            (
+                variable.name.clone(),
+                (
+                    index as u32 + 1,
+                    render_default(&variable.default, file, project),
+                ),
+            )
+        })
+        .collect();
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut units = 0usize;
+    let mut stops = Vec::new();
+    let mut caret = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '$' | '\\' | '}') {
+            push_units(&mut out, &mut units, &chars[i + 1].to_string());
+            i += 2;
+            continue;
+        }
+        if ch != '$' {
+            push_units(&mut out, &mut units, &ch.to_string());
+            i += 1;
+            continue;
+        }
+        if chars.get(i + 1) == Some(&'$') {
+            if live {
+                push_units(&mut out, &mut units, "$");
+            } else {
+                push_units(&mut out, &mut units, "$$");
+            }
+            i += 2;
+            continue;
+        }
+        let braced = chars.get(i + 1) == Some(&'{');
+        let start = if braced { i + 2 } else { i + 1 };
+        let end = ident_end(&chars, start);
+        if end > start {
+            let name: String = chars[start..end].iter().collect();
+            let closed = if braced {
+                chars.get(end) == Some(&'}')
+            } else {
+                chars.get(end) == Some(&'$')
+            };
+            if closed {
+                if !braced && name == "END" && live {
+                    caret.get_or_insert(units);
+                    i = end + 1;
+                    continue;
+                }
+                if let Some(value) = builtin_value(&name, file, project) {
+                    push_units(&mut out, &mut units, &value);
+                    i = end + 1;
+                    continue;
+                }
+                if let Some((index, default)) = user.get(&name) {
+                    let stop_start = units;
+                    push_units(&mut out, &mut units, default);
+                    stops.push(TemplateTabstop {
+                        index: *index,
+                        start: stop_start,
+                        end: units,
+                    });
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        push_units(&mut out, &mut units, "$");
+        i += 1;
+    }
+    stops.sort_by_key(|stop| stop.index);
+    (
+        ExpandedTemplate {
+            text: out,
+            tabstops: stops,
+            end: caret.unwrap_or(units),
+        },
+        caret,
+    )
+}
+
+/// Render a template body with built-in substitutions only.
 pub(crate) fn render(
     text: &str,
     file: &Path,
     project: &str,
     live: bool,
 ) -> (String, Option<usize>) {
-    static VARIABLE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\$\{(?:NAME|FILE_NAME|PROJECT_NAME)\}|\$END\$|\$\$").unwrap()
-    });
-    let mut output = String::new();
-    let mut caret = None;
-    let mut offset = 0;
-    for variable in VARIABLE.find_iter(text) {
-        output.push_str(&text[offset..variable.start()]);
-        match variable.as_str() {
-            "${NAME}" => output.push_str(
-                file.file_stem()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default(),
-            ),
-            "${FILE_NAME}" => output.push_str(
-                file.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default(),
-            ),
-            "${PROJECT_NAME}" => output.push_str(project),
-            "$END$" if live => {
-                caret.get_or_insert(output.len());
-            }
-            "$$" if live => output.push('$'),
-            other => output.push_str(other),
-        }
-        offset = variable.end();
-    }
-    output.push_str(&text[offset..]);
-    (output, caret)
+    let (expanded, caret) = render_template(text, file, project, live, &[]);
+    (expanded.text, caret)
+}
+
+fn render_expanded(
+    text: &str,
+    file: &Path,
+    project: &str,
+    definitions: &[LiveTemplateVariable],
+) -> ExpandedTemplate {
+    let variables = effective_template_variables(text, definitions);
+    render_template(text, file, project, true, &variables).0
 }
 
 fn line_prefix(text: &str, cursor: EditorPosition) -> Option<&str> {
@@ -875,18 +1029,13 @@ fn resolve(target: EditorTarget, key: &str, apply: bool) -> bool {
     }
     let mut start = selection.head;
     start.column -= item.abbreviation.encode_utf16().count() as u32;
-    let indent = &before[..before.len() - before.trim_start().len()];
-    let body = item.text.replace('\n', &format!("\n{indent}"));
-    let (replacement, caret) = render(&body, &path, &store::project_name(), true);
-    let mut end = start;
-    super::advance(&mut end, &replacement[..caret.unwrap_or(replacement.len())]);
-    api.edit(vec![EditorEdit::new(
+    let expanded = render_expanded(&item.text, &path, &store::project_name(), &item.variables);
+    apply_expanded(
+        target,
+        &path,
         EditorRange::new(start, selection.head),
-        replacement,
-    )]);
-    api.set_selections(vec![EditorSelection::caret(end)]);
-    api.focus();
-    true
+        expanded,
+    )
 }
 
 pub(crate) fn ready(target: EditorTarget, key: &str) -> bool {
@@ -1057,19 +1206,18 @@ pub(crate) fn choose_catalog(index: usize) {
     apply_item(item, state.surround);
 }
 
-fn local_fallback(body: &str, path: &Path, vars: &LiveTemplateVariables) -> ExpandedTemplate {
+fn local_fallback(
+    body: &str,
+    path: &Path,
+    vars: &LiveTemplateVariables,
+    definitions: &[LiveTemplateVariable],
+) -> ExpandedTemplate {
     let replaced = body
         .replace("$SELECTION$", &vars.selection)
         .replace("$CLASS_NAME$", &vars.class_name)
         .replace("$FILE_NAME$", &vars.file_name)
         .replace("$PROJECT_NAME$", &vars.project_name);
-    let (text, caret) = render(&replaced, path, &vars.project_name, true);
-    let end = caret.unwrap_or_else(|| text.encode_utf16().count());
-    ExpandedTemplate {
-        text,
-        tabstops: Vec::new(),
-        end,
-    }
+    render_expanded(&replaced, path, &vars.project_name, definitions)
 }
 
 fn apply_item(item: LiveTemplateItem, surround: bool) {
@@ -1120,8 +1268,8 @@ fn apply_item(item: LiveTemplateItem, surround: bool) {
     };
     let expanded = app_services()
         .lsp
-        .expand_live_template(&item.body, &vars)
-        .unwrap_or_else(|_| local_fallback(&item.body, &path, &vars));
+        .expand_live_template_with_variables(&item.body, &vars, &item.variables)
+        .unwrap_or_else(|_| local_fallback(&item.body, &path, &vars, &item.variables));
     apply_expanded(target, &path, range, expanded);
 }
 
@@ -1225,9 +1373,73 @@ mod tests {
             "$SELECTION$ in $CLASS_NAME$ ($FILE_NAME$) $END$",
             Path::new("Index.ets"),
             &vars,
+            &[],
         );
         assert_eq!(out.text, "selected in Home (Index.ets) ");
         assert_eq!(out.end, out.text.encode_utf16().count());
+
+        let with_vars = local_fallback(
+            "$GREET$ $GREET$ $END$",
+            Path::new("Index.ets"),
+            &vars,
+            &[LiveTemplateVariable {
+                name: "GREET".into(),
+                default: "Hi".into(),
+            }],
+        );
+        assert_eq!(with_vars.text, "Hi Hi ");
+        assert_eq!(with_vars.tabstops.len(), 2);
+        assert!(with_vars.tabstops.iter().all(|stop| stop.index == 1));
+        assert_eq!(with_vars.end, with_vars.text.encode_utf16().count());
+    }
+
+    #[test]
+    fn render_expanded_applies_defaults_dock_order_repeats_and_escapes() {
+        let definitions = vec![
+            LiveTemplateVariable {
+                name: "A".into(),
+                default: "alpha".into(),
+            },
+            LiveTemplateVariable {
+                name: "B".into(),
+                default: "beta".into(),
+            },
+        ];
+        let expanded = render_expanded(
+            r"$B$ $A$ $B$ \$A$ $$B$ $END$",
+            Path::new("Index.ets"),
+            "Demo",
+            &definitions,
+        );
+        assert_eq!(expanded.text, "beta alpha beta $A$ $B$ ");
+        assert_eq!(expanded.end, expanded.text.encode_utf16().count());
+        assert_eq!(expanded.tabstops.len(), 3);
+        assert_eq!(expanded.tabstops[0].index, 1);
+        assert_eq!(expanded.tabstops[0].start, 5);
+        assert_eq!(expanded.tabstops[0].end, 10);
+        assert_eq!(expanded.tabstops[1].index, 2);
+        assert_eq!(
+            (expanded.tabstops[1].start, expanded.tabstops[1].end),
+            (0, 4)
+        );
+        assert_eq!(expanded.tabstops[2].index, 2);
+        assert_eq!(
+            (expanded.tabstops[2].start, expanded.tabstops[2].end),
+            (11, 15)
+        );
+
+        // Newly typed variables append after configured ones; removed ones drop.
+        let edited = render_expanded(
+            "$B$ $C$ $END$",
+            Path::new("Index.ets"),
+            "Demo",
+            &definitions,
+        );
+        assert_eq!(edited.text, "beta  ");
+        let names: Vec<u32> = edited.tabstops.iter().map(|stop| stop.index).collect();
+        assert_eq!(names, [1, 2]);
+        assert_eq!(edited.tabstops[1].start, 5);
+        assert_eq!(edited.tabstops[1].end, 5);
     }
 
     #[test]

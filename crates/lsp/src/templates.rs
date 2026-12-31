@@ -3,6 +3,9 @@
 //! Templates are plain text expanded into an immutable snapshot. Variables
 //! are substituted once; replacement values are never parsed as template
 //! syntax again. Numbered placeholders become ordered tabstops.
+use open_deveco_core::model::{
+    LiveTemplateVariable, effective_template_variables, valid_template_variable_name,
+};
 use open_deveco_core::{
     ExpandedTemplate, LiveTemplateItem, LiveTemplateVariables, TemplateContext, TemplateTabstop,
     TextPosition,
@@ -27,12 +30,26 @@ fn push_utf16(out: &mut String, units: &mut usize, text: &str) {
     out.push_str(text);
 }
 
+type UserVariables = std::collections::BTreeMap<String, (u32, String)>;
+
+fn user_variables(definitions: &[LiveTemplateVariable]) -> UserVariables {
+    let mut map = UserVariables::new();
+    for variable in definitions {
+        if !valid_template_variable_name(&variable.name) || map.contains_key(&variable.name) {
+            continue;
+        }
+        let index = map.len() as u32 + 1;
+        map.insert(variable.name.clone(), (index, variable.default.clone()));
+    }
+    map
+}
+
 /// Expand one live template with the supplied runtime variables.
 ///
 /// Supports `$SELECTION$`, `$CLASS_NAME$`, `$FILE_NAME$`, `$PROJECT_NAME$`,
 /// `${NAME}`, `$END$`, `$0`, `$N`, `${N:default}` and `$$` escapes.
 pub fn expand_template(template: &str, vars: &LiveTemplateVariables) -> ExpandedTemplate {
-    expand_template_with_extras(template, vars, &std::collections::BTreeMap::new())
+    expand_template_with_variables(template, vars, &std::collections::BTreeMap::new(), &[])
 }
 
 /// Expand one live template with runtime variables plus dynamic plugin-supplied values.
@@ -41,6 +58,19 @@ pub fn expand_template_with_extras(
     vars: &LiveTemplateVariables,
     extra: &std::collections::BTreeMap<String, String>,
 ) -> ExpandedTemplate {
+    expand_template_with_variables(template, vars, extra, &[])
+}
+
+/// Expand one live template with runtime variables, plugin values and
+/// user-defined `$NAME$` defaults. Definition order becomes tabstop order;
+/// repeated variables share the same tabstop index.
+pub fn expand_template_with_variables(
+    template: &str,
+    vars: &LiveTemplateVariables,
+    extra: &std::collections::BTreeMap<String, String>,
+    definitions: &[LiveTemplateVariable],
+) -> ExpandedTemplate {
+    let user = user_variables(definitions);
     let chars: Vec<char> = template.chars().collect();
     let mut out = String::new();
     let mut units = 0usize;
@@ -65,45 +95,52 @@ pub fn expand_template_with_extras(
             continue;
         }
         let braced = i + 1 < chars.len() && chars[i + 1] == '{';
-        let mut j = if braced { i + 2 } else { i + 1 };
+        let j = if braced { i + 2 } else { i + 1 };
         if j >= chars.len() {
             push_utf16(&mut out, &mut units, "$");
             i += 1;
             continue;
         }
         // Named variable: $NAME$ or ${NAME}
-        let mut name = String::new();
-        let mut k = j;
-        while k < chars.len() && (chars[k].is_ascii_uppercase() || chars[k] == '_') {
-            name.push(chars[k]);
-            k += 1;
-        }
-        if !name.is_empty() {
-            let resolved = extra.get(&name).cloned().or_else(|| variable(&name, vars));
-            if braced && k < chars.len() && chars[k] == '}' {
-                if let Some(value) = resolved {
+        let name_end = ident_end(&chars, j);
+        if name_end > j {
+            let name: String = chars[j..name_end].iter().collect();
+            let closed = if braced {
+                chars.get(name_end) == Some(&'}')
+            } else {
+                chars.get(name_end) == Some(&'$')
+            };
+            if closed {
+                if let Some(value) = extra.get(&name).cloned().or_else(|| variable(&name, vars)) {
                     push_utf16(&mut out, &mut units, &value);
-                    i = k + 1;
+                    i = name_end + 1;
                     continue;
                 }
-            } else if !braced && k < chars.len() && chars[k] == '$' {
-                if let Some(value) = resolved {
-                    push_utf16(&mut out, &mut units, &value);
-                    i = k + 1;
-                    continue;
-                }
-                if name == "END" {
+                if !braced && name == "END" {
                     end.get_or_insert(units);
-                    i = k + 1;
+                    i = name_end + 1;
+                    continue;
+                }
+                if let Some((index, default)) = user.get(&name) {
+                    let start = units;
+                    let rendered = render_default(default, vars, extra, &user);
+                    push_utf16(&mut out, &mut units, &rendered);
+                    stops.push(TemplateTabstop {
+                        index: *index,
+                        start,
+                        end: units,
+                    });
+                    i = name_end + 1;
                     continue;
                 }
             }
         }
         // Numeric tabstop: $N, $0, ${N}, ${N:default}
         let mut digits = String::new();
-        while j < chars.len() && chars[j].is_ascii_digit() {
-            digits.push(chars[j]);
-            j += 1;
+        let mut k = j;
+        while k < chars.len() && chars[k].is_ascii_digit() {
+            digits.push(chars[k]);
+            k += 1;
         }
         if digits.is_empty() {
             push_utf16(&mut out, &mut units, "$");
@@ -117,29 +154,29 @@ pub fn expand_template_with_extras(
         };
         let mut default = String::new();
         if braced {
-            if j < chars.len() && chars[j] == '}' {
-                j += 1;
-            } else if j < chars.len() && chars[j] == ':' {
-                j += 1;
+            if k < chars.len() && chars[k] == '}' {
+                k += 1;
+            } else if k < chars.len() && chars[k] == ':' {
+                k += 1;
                 let mut depth = 0usize;
-                while j < chars.len() {
-                    if chars[j] == '{' {
+                while k < chars.len() {
+                    if chars[k] == '{' {
                         depth += 1;
-                    } else if chars[j] == '}' {
+                    } else if chars[k] == '}' {
                         if depth == 0 {
                             break;
                         }
                         depth -= 1;
                     }
-                    default.push(chars[j]);
-                    j += 1;
+                    default.push(chars[k]);
+                    k += 1;
                 }
-                if j < chars.len() && chars[j] == '}' {
-                    j += 1;
+                if k < chars.len() && chars[k] == '}' {
+                    k += 1;
                 } else {
                     // Unterminated placeholder: keep text literal.
                     default.clear();
-                    j = i + 1;
+                    k = i + 1;
                 }
             } else {
                 // Not a tabstop token after all.
@@ -150,11 +187,11 @@ pub fn expand_template_with_extras(
         }
         if index == 0 {
             end.get_or_insert(units);
-            let rendered = render_default(&default, vars);
+            let rendered = render_default(&default, vars, extra, &user);
             push_utf16(&mut out, &mut units, &rendered);
         } else {
             let start = units;
-            let rendered = render_default(&default, vars);
+            let rendered = render_default(&default, vars, extra, &user);
             push_utf16(&mut out, &mut units, &rendered);
             stops.push(TemplateTabstop {
                 index,
@@ -162,7 +199,7 @@ pub fn expand_template_with_extras(
                 end: units,
             });
         }
-        i = j.max(i + 1);
+        i = k.max(i + 1);
     }
     stops.sort_by_key(|stop| stop.index);
     let end = end.unwrap_or(units);
@@ -173,8 +210,27 @@ pub fn expand_template_with_extras(
     }
 }
 
+fn ident_end(chars: &[char], start: usize) -> usize {
+    let Some(first) = chars.get(start) else {
+        return start;
+    };
+    if !(first.is_ascii_alphabetic() || *first == '_') {
+        return start;
+    }
+    let mut k = start + 1;
+    while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
+        k += 1;
+    }
+    k
+}
+
 /// Placeholder defaults may contain variable references but not new tabstops.
-fn render_default(default: &str, vars: &LiveTemplateVariables) -> String {
+fn render_default(
+    default: &str,
+    vars: &LiveTemplateVariables,
+    extra: &std::collections::BTreeMap<String, String>,
+    user: &UserVariables,
+) -> String {
     let mut out = String::new();
     let chars: Vec<char> = default.chars().collect();
     let mut i = 0;
@@ -191,22 +247,27 @@ fn render_default(default: &str, vars: &LiveTemplateVariables) -> String {
                 continue;
             }
             let braced = i + 1 < chars.len() && chars[i + 1] == '{';
-            let mut k = if braced { i + 2 } else { i + 1 };
-            let mut name = String::new();
-            while k < chars.len() && (chars[k].is_ascii_uppercase() || chars[k] == '_') {
-                name.push(chars[k]);
-                k += 1;
-            }
-            if !name.is_empty() {
+            let start = if braced { i + 2 } else { i + 1 };
+            let end = ident_end(&chars, start);
+            if end > start {
+                let name: String = chars[start..end].iter().collect();
                 let closed = if braced {
-                    k < chars.len() && chars[k] == '}'
+                    chars.get(end) == Some(&'}')
                 } else {
-                    k < chars.len() && chars[k] == '$'
+                    chars.get(end) == Some(&'$')
                 };
-                if closed && let Some(value) = variable(&name, vars) {
-                    out.push_str(&value);
-                    i = k + 1;
-                    continue;
+                if closed {
+                    if let Some(value) = extra.get(&name).cloned().or_else(|| variable(&name, vars))
+                    {
+                        out.push_str(&value);
+                        i = end + 1;
+                        continue;
+                    }
+                    if let Some((_, value)) = user.get(&name) {
+                        out.push_str(value);
+                        i = end + 1;
+                        continue;
+                    }
                 }
             }
         }
@@ -491,6 +552,7 @@ pub fn builtin_templates() -> Vec<LiveTemplateItem> {
             description: (*desc).into(),
             body: (*body).into(),
             contexts: contexts.to_vec(),
+            variables: Vec::new(),
         })
         .collect()
 }
@@ -753,6 +815,7 @@ pub fn live_template_catalog(
             description: template.description.clone(),
             body: template.text.clone(),
             contexts: contexts.clone(),
+            variables: effective_template_variables(&template.text, &template.variables),
         });
     }
     items.sort_by(|a, b| a.abbreviation.cmp(&b.abbreviation));
@@ -853,6 +916,52 @@ mod tests {
     }
 
     #[test]
+    fn user_variable_defaults_and_order_become_tabstops() {
+        let definitions = vec![
+            LiveTemplateVariable {
+                name: "GREET".into(),
+                default: "Hello".into(),
+            },
+            LiveTemplateVariable {
+                name: "WHO".into(),
+                default: "Dev".into(),
+            },
+        ];
+        let expanded = expand_template_with_variables(
+            "$WHO$: $GREET$ $GREET$$END$",
+            &vars(),
+            &std::collections::BTreeMap::new(),
+            &definitions,
+        );
+        assert_eq!(expanded.text, "Dev: Hello Hello");
+        assert_eq!(expanded.end, expanded.text.encode_utf16().count());
+        assert_eq!(expanded.tabstops.len(), 3);
+        // Configured order (GREET then WHO) wins over body order.
+        assert_eq!(expanded.tabstops[0].index, 1);
+        assert_eq!(expanded.tabstops[1].index, 1);
+        assert_eq!(expanded.tabstops[2].index, 2);
+        let text = &expanded.text;
+        assert_eq!(
+            &text[expanded.tabstops[0].start..expanded.tabstops[0].end],
+            "Hello"
+        );
+        assert_eq!(
+            &text[expanded.tabstops[2].start..expanded.tabstops[2].end],
+            "Dev"
+        );
+        // Escaped dollars stay literal and do not consume variable slots.
+        let escaped = expand_template_with_variables(
+            r"\$GREET$ $$WHO$ $WHO$",
+            &vars(),
+            &std::collections::BTreeMap::new(),
+            &definitions,
+        );
+        assert_eq!(escaped.text, "$GREET$ $WHO$ Dev");
+        assert_eq!(escaped.tabstops.len(), 1);
+        assert_eq!(escaped.tabstops[0].index, 2);
+    }
+
+    #[test]
     fn catalogs_cover_eight_context_groups_with_more_than_twenty_templates() {
         let all = builtin_templates();
         assert!(all.len() >= 21);
@@ -893,6 +1002,7 @@ mod tests {
                 text: text.into(),
                 enabled: true,
                 key: None,
+                variables: Vec::new(),
             }
         };
         let custom = vec![

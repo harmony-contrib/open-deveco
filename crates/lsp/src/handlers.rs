@@ -511,6 +511,7 @@ impl LspManager {
                     description: spec.description.clone(),
                     body,
                     contexts: detected.clone(),
+                    variables: Vec::new(),
                 });
             }
         }

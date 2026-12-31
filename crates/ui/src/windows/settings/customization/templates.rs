@@ -1,4 +1,28 @@
 use super::*;
+use open_deveco_core::model::{
+    LiveTemplateVariable, effective_template_variables, rename_template_variables,
+    valid_template_variable_name,
+};
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct VariableRow {
+    original: String,
+    name: String,
+    default: String,
+}
+
+fn variable_issue(rows: &[VariableRow]) -> Option<&'static str> {
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        if row.name.trim() != row.name
+            || !valid_template_variable_name(&row.name)
+            || !seen.insert(row.name.as_str())
+        {
+            return Some("customization.bad_variable");
+        }
+    }
+    None
+}
 
 fn key(value: Option<ExpansionKey>) -> SharedString {
     match value {
@@ -549,6 +573,9 @@ pub(super) fn live() -> impl IntoElement {
     let group_open = signal(false);
     let group_name = signal(String::new());
     let group_attempted = signal(false);
+    let vars_open = signal(false);
+    let vars_rows = signal(Vec::<VariableRow>::new());
+    let vars_attempted = signal(false);
     effect(move || {
         if focus_new.get() {
             focus_new.set(false);
@@ -564,6 +591,24 @@ pub(super) fn live() -> impl IntoElement {
         group_name.set(String::new());
         group_attempted.set(false);
         group_open.set(true);
+    };
+    let open_variables = move || {
+        let template = current.get();
+        let rows = effective_template_variables(&template.text, &template.variables)
+            .into_iter()
+            .map(|variable| VariableRow {
+                original: variable.name.clone(),
+                name: variable.name,
+                default: variable.default,
+            })
+            .collect();
+        vars_rows.set(rows);
+        vars_attempted.set(false);
+        vars_open.set(true);
+    };
+    let has_variables = move || {
+        let template = current.get();
+        !effective_template_variables(&template.text, &template.variables).is_empty()
     };
     column()
         .child(crate::theme::preference(
@@ -652,7 +697,12 @@ pub(super) fn live() -> impl IntoElement {
                     .child(area(
                         "customization.template_text",
                         move || current.get().text,
-                        move |v| current.update(|t| t.text = v),
+                        move |v| {
+                            current.update(|t| {
+                                t.text = v;
+                                t.variables = effective_template_variables(&t.text, &t.variables);
+                            });
+                        },
                     ))
                     .child(crate::theme::preference(
                         "customization.expand",
@@ -664,7 +714,24 @@ pub(super) fn live() -> impl IntoElement {
                             move |v| current.update(|t| t.key = v),
                         ),
                     ))
-                    .child(hint("customization.variables"))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(hint("customization.variables")),
+                            )
+                            .child(
+                                secondary_button(
+                                    tr("customization.edit_variables"),
+                                    open_variables,
+                                )
+                                .test_id("template-edit-variables")
+                                .disabled(move || !has_variables()),
+                            ),
+                    )
             },
         ))
         .child(tool_window(
@@ -787,6 +854,216 @@ pub(super) fn live() -> impl IntoElement {
                                         primary_button(tr("modals.ok"), confirm)
                                             .test_id("template-group-ok")
                                             .disabled(move || !valid())
+                                            .min_w(px(72.)),
+                                    ),
+                            ),
+                    )
+            },
+        ))
+        .child(tool_window(
+            "settings-live-template-variables",
+            WindowKind::Dialog,
+            (600., 360.),
+            tr_string("customization.edit_variables_title"),
+            move || vars_open.get(),
+            move |open| vars_open.set(open),
+            move || {
+                let close = move || {
+                    vars_attempted.set(false);
+                    vars_open.set(false);
+                };
+                crate::modals::dismiss_on_escape(close);
+                let issue = computed(move || variable_issue(&vars_rows.get()));
+                let count = computed(move || vars_rows.get().len());
+                let confirm = move || {
+                    let rows = vars_rows.get_untracked();
+                    if variable_issue(&rows).is_some() {
+                        vars_attempted.set(true);
+                        return;
+                    }
+                    let renames: Vec<(String, String)> = rows
+                        .iter()
+                        .filter(|row| row.name != row.original)
+                        .map(|row| (row.original.clone(), row.name.clone()))
+                        .collect();
+                    let variables: Vec<LiveTemplateVariable> = rows
+                        .iter()
+                        .map(|row| LiveTemplateVariable {
+                            name: row.name.clone(),
+                            default: row.default.clone(),
+                        })
+                        .collect();
+                    current.update(|template| {
+                        if !renames.is_empty() {
+                            template.text = rename_template_variables(&template.text, &renames);
+                        }
+                        template.variables = variables;
+                    });
+                    close();
+                };
+                view()
+                    .size_full()
+                    .flex_col()
+                    .bg(|| theme().background)
+                    .child(window_title_bar(
+                        Lucide::Pencil,
+                        tr("customization.edit_variables_title"),
+                        None,
+                    ))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        text(tr("customization.variable_order"))
+                                            .w(px(22.))
+                                            .text_size(px(12.)),
+                                    )
+                                    .child(view().w(px(52.)))
+                                    .child(
+                                        text(tr("customization.name"))
+                                            .w(px(150.))
+                                            .text_size(px(12.)),
+                                    )
+                                    .child(
+                                        text(tr("customization.variable_default"))
+                                            .flex_1()
+                                            .text_size(px(12.)),
+                                    ),
+                            )
+                            .child(scroll().w_full().flex_1().min_h(px(0.)).child(dynamic(
+                                move || {
+                                    let total = count.get();
+                                    let mut list = view().w_full().flex_col().gap_1();
+                                    for i in 0..total {
+                                        let up_disabled = move || i == 0;
+                                        let down_disabled =
+                                            move || i + 1 >= vars_rows.with(|rows| rows.len());
+                                        list = list.child(
+                                            view()
+                                                .w_full()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    text((i + 1).to_string())
+                                                        .w(px(22.))
+                                                        .text_size(px(12.))
+                                                        .text_color(|| theme().muted_foreground),
+                                                )
+                                                .child(
+                                                    icon_button(
+                                                        Lucide::ArrowUp,
+                                                        tr("customization.variable_up"),
+                                                        || false,
+                                                        move || {
+                                                            vars_rows.update(|rows| {
+                                                                if i > 0 && i < rows.len() {
+                                                                    rows.swap(i - 1, i);
+                                                                }
+                                                            });
+                                                        },
+                                                    )
+                                                    .test_id(&format!("variable-up-{i}"))
+                                                    .disabled(up_disabled),
+                                                )
+                                                .child(
+                                                    icon_button(
+                                                        Lucide::ArrowDown,
+                                                        tr("customization.variable_down"),
+                                                        || false,
+                                                        move || {
+                                                            vars_rows.update(|rows| {
+                                                                if i + 1 < rows.len() {
+                                                                    rows.swap(i, i + 1);
+                                                                }
+                                                            });
+                                                        },
+                                                    )
+                                                    .test_id(&format!("variable-down-{i}"))
+                                                    .disabled(down_disabled),
+                                                )
+                                                .child(
+                                                    text_field()
+                                                        .test_id(&format!("variable-name-{i}"))
+                                                        .w(px(150.))
+                                                        .value(move || {
+                                                            vars_rows.with(|rows| {
+                                                                rows.get(i)
+                                                                    .map(|row| row.name.clone())
+                                                                    .unwrap_or_default()
+                                                            })
+                                                        })
+                                                        .on_change(move |value: &str| {
+                                                            vars_rows.update(|rows| {
+                                                                if let Some(row) = rows.get_mut(i) {
+                                                                    row.name = value.to_owned();
+                                                                }
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    text_field()
+                                                        .test_id(&format!("variable-default-{i}"))
+                                                        .flex_1()
+                                                        .min_w(px(0.))
+                                                        .placeholder(tr_string(
+                                                            "customization.variable_default",
+                                                        ))
+                                                        .value(move || {
+                                                            vars_rows.with(|rows| {
+                                                                rows.get(i)
+                                                                    .map(|row| row.default.clone())
+                                                                    .unwrap_or_default()
+                                                            })
+                                                        })
+                                                        .on_change(move |value: &str| {
+                                                            vars_rows.update(|rows| {
+                                                                if let Some(row) = rows.get_mut(i) {
+                                                                    row.default = value.to_owned();
+                                                                }
+                                                            });
+                                                        }),
+                                                ),
+                                        );
+                                    }
+                                    list
+                                },
+                            )))
+                            .child(when(
+                                move || issue.get().is_some(),
+                                move || {
+                                    text(tr(issue.get().unwrap_or("customization.bad_variable")))
+                                        .test_id("variables-error")
+                                        .w_full()
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().destructive)
+                                },
+                            ))
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        secondary_button(tr("modals.cancel"), close)
+                                            .test_id("variables-cancel")
+                                            .min_w(px(72.)),
+                                    )
+                                    .child(
+                                        primary_button(tr("modals.ok"), confirm)
+                                            .test_id("variables-ok")
                                             .min_w(px(72.)),
                                     ),
                             ),

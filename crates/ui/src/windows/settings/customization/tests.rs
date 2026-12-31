@@ -109,6 +109,29 @@ fn SettingsFixture() -> impl IntoElement {
                         "Draft contexts {}",
                         if contexts.is_empty() { "-" } else { &contexts }
                     )
+                }))
+                .child(text(|| {
+                    let variables = draft(|c| {
+                        c.live_templates
+                            .items
+                            .last()
+                            .map(|t| {
+                                t.variables
+                                    .iter()
+                                    .map(|v| format!("{}={}", v.name, v.default))
+                                    .collect::<Vec<_>>()
+                                    .join("|")
+                            })
+                            .unwrap_or_default()
+                    });
+                    format!(
+                        "Draft variables {}",
+                        if variables.is_empty() {
+                            "-"
+                        } else {
+                            &variables
+                        }
+                    )
                 })),
         )
         .child(when(store::show_settings_modal, move || {
@@ -195,6 +218,99 @@ fn live_template_contexts_multiselect_escape_and_no_contexts() -> Result<(), Str
     ui.press_key("escape")?;
     ui.wait_for("No applicable contexts")?;
     ui.wait_for("id:customization.template_text")?;
+    Ok(())
+}
+
+#[test]
+fn live_template_variables_dialog_edits_reorders_validates_cancels_and_syncs() -> Result<(), String>
+{
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
+    ui.wait_for("Draft templates 6")?;
+    assert!(!ui.screen().enabled("id:template-edit-variables")?);
+    ui.type_text("id:customization.abbreviation", "hi")?;
+    ui.type_text(
+        "id:customization.template_text",
+        "$GREET$ $WHO$ $GREET$ $END$",
+    )?;
+    ui.wait_for("Draft variables GREET=|WHO=")?;
+    ui.wait_for("id:template-edit-variables")?;
+    assert!(ui.screen().enabled("id:template-edit-variables")?);
+
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    assert_eq!(ui.screen().input_text("id:variable-name-0")?, Some("GREET"));
+    assert_eq!(ui.screen().input_text("id:variable-name-1")?, Some("WHO"));
+    assert_eq!(ui.screen().input_text("id:variable-default-0")?, Some(""));
+    ui.type_text("id:variable-default-0", "Hello")?;
+    ui.type_text("id:variable-default-1", "World")?;
+    ui.press("id:variable-up-1")?;
+    assert_eq!(ui.screen().input_text("id:variable-name-0")?, Some("WHO"));
+    assert_eq!(
+        ui.screen().input_text("id:variable-default-0")?,
+        Some("World")
+    );
+
+    ui.clear("id:variable-name-0")?;
+    ui.wait_for("id:variables-error")?;
+    ui.press("id:variables-ok")?;
+    ui.wait_for("id:variables-ok")?;
+    ui.type_text("id:variable-name-0", "GREET")?;
+    ui.wait_for("id:variables-error")?;
+    ui.press("id:variables-cancel")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft variables GREET=|WHO=")?;
+
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    assert_eq!(ui.screen().input_text("id:variable-name-0")?, Some("GREET"));
+    assert_eq!(ui.screen().input_text("id:variable-default-0")?, Some(""));
+    ui.type_text("id:variable-default-0", "Hello")?;
+    ui.type_text("id:variable-default-1", "World")?;
+    ui.press("id:variable-up-1")?;
+    ui.press("id:variables-ok")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft variables WHO=World|GREET=Hello")?;
+
+    ui.clear("id:customization.template_text")?;
+    ui.type_text("id:customization.template_text", "$GREET$ $END$")?;
+    ui.wait_for("Draft variables GREET=Hello")?;
+    ui.clear("id:customization.template_text")?;
+    ui.type_text("id:customization.template_text", "plain $END$")?;
+    ui.wait_for("Draft variables -")?;
+    assert!(!ui.screen().enabled("id:template-edit-variables")?);
+    Ok(())
+}
+
+#[test]
+fn live_template_variable_rename_updates_body_and_validates_names() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
+    ui.wait_for("Draft templates 6")?;
+    ui.type_text("id:customization.abbreviation", "greet")?;
+    ui.type_text(
+        "id:customization.template_text",
+        "hi $WHO$ ${WHO} \\$WHO$ $END$",
+    )?;
+    ui.wait_for("Draft variables WHO=")?;
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    ui.clear("id:variable-name-0")?;
+    ui.type_text("id:variable-name-0", "PERSON")?;
+    ui.type_text("id:variable-default-0", "Dev")?;
+    ui.press("id:variables-ok")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft variables PERSON=Dev")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("hi $PERSON$ ${PERSON} \\$WHO$ $END$")
+    );
     Ok(())
 }
 
@@ -343,6 +459,21 @@ fn ValidationFixture() -> impl IntoElement {
         .items
         .push(template(&["typescript", "cpp"], "log"));
     assert!(validate(&live).is_err());
+    live.live_templates.items.pop();
+    let mut bad_vars = template(&["arkts"], "vars");
+    bad_vars.variables = vec![
+        open_deveco_core::model::LiveTemplateVariable {
+            name: "A".into(),
+            default: "x".into(),
+        },
+        open_deveco_core::model::LiveTemplateVariable {
+            name: "A".into(),
+            default: "y".into(),
+        },
+    ];
+    live.live_templates.items.push(bad_vars);
+    assert!(validate(&live).is_err());
+    live.live_templates.items.pop();
     live.live_templates.items.pop();
     live.live_templates
         .items
