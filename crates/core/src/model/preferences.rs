@@ -1,9 +1,13 @@
 //! Persistent IDE preferences and editable, revision-checked project metadata.
+mod code_style_preview;
 mod editor;
+mod wrapping;
 use super::ProductInfo;
+pub use code_style_preview::*;
 pub use editor::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
+pub use wrapping::*;
 
 /// CSS/OpenType weight used for the editor's main text by default.
 pub const DEFAULT_FONT_WEIGHT: u16 = 400;

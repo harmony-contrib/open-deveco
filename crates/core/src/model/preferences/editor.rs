@@ -1,5 +1,8 @@
 //! Editor behavior. A missing language profile inherits the existing formatter
 //! and general editor defaults, including the user's previous indentation.
+use super::wrapping::{
+    ArrayWrapping, ImportWrapping, ObjectWrapping, UnionIntersectionWrapping, VariableWrapping,
+};
 use super::*;
 use crate::LanguageId;
 
@@ -308,6 +311,13 @@ pub struct LanguageStyle {
     pub blank_lines_around_field_in_struct: u8,
     /// Minimum blank lines around ArkUI struct methods and component statements.
     pub blank_lines_around_method_in_struct: u8,
+    /// Arrays, object literals/type members, variable declarations, ES6
+    /// import/export specifier lists and union/intersection types.
+    pub array_wrapping: ArrayWrapping,
+    pub object_wrapping: ObjectWrapping,
+    pub variable_wrapping: VariableWrapping,
+    pub import_wrapping: ImportWrapping,
+    pub union_wrapping: UnionIntersectionWrapping,
 }
 impl Default for LanguageStyle {
     fn default() -> Self {
@@ -339,6 +349,11 @@ impl Default for LanguageStyle {
             blank_lines_around_method_in_interface: blank.around_method_in_interface,
             blank_lines_around_field_in_struct: blank.around_field_in_struct,
             blank_lines_around_method_in_struct: blank.around_method_in_struct,
+            array_wrapping: ArrayWrapping::default(),
+            object_wrapping: ObjectWrapping::default(),
+            variable_wrapping: VariableWrapping::default(),
+            import_wrapping: ImportWrapping::default(),
+            union_wrapping: UnionIntersectionWrapping::default(),
         }
     }
 }
@@ -373,6 +388,11 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             blank_lines_around_method_in_interface: u8,
             blank_lines_around_field_in_struct: u8,
             blank_lines_around_method_in_struct: u8,
+            array_wrapping: ArrayWrapping,
+            object_wrapping: ObjectWrapping,
+            variable_wrapping: VariableWrapping,
+            import_wrapping: ImportWrapping,
+            union_wrapping: UnionIntersectionWrapping,
         }
         impl Default for Raw {
             fn default() -> Self {
@@ -408,6 +428,11 @@ impl<'de> Deserialize<'de> for LanguageStyle {
                     blank_lines_around_field_in_struct: default.blank_lines_around_field_in_struct,
                     blank_lines_around_method_in_struct: default
                         .blank_lines_around_method_in_struct,
+                    array_wrapping: default.array_wrapping,
+                    object_wrapping: default.object_wrapping,
+                    variable_wrapping: default.variable_wrapping,
+                    import_wrapping: default.import_wrapping,
+                    union_wrapping: default.union_wrapping,
                 }
             }
         }
@@ -447,6 +472,11 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             blank_lines_around_method_in_interface: raw.blank_lines_around_method_in_interface,
             blank_lines_around_field_in_struct: raw.blank_lines_around_field_in_struct,
             blank_lines_around_method_in_struct: raw.blank_lines_around_method_in_struct,
+            array_wrapping: raw.array_wrapping,
+            object_wrapping: raw.object_wrapping,
+            variable_wrapping: raw.variable_wrapping,
+            import_wrapping: raw.import_wrapping,
+            union_wrapping: raw.union_wrapping,
         })
     }
 }
@@ -456,6 +486,11 @@ impl LanguageStyle {
             && (1..=16).contains(&self.indent_width)
             && (40..=320).contains(&self.line_width)
             && self.blank_line_rules().valid()
+            && self.array_wrapping.valid()
+            && self.object_wrapping.valid()
+            && self.variable_wrapping.valid()
+            && self.import_wrapping.valid()
+            && self.union_wrapping.valid()
     }
 
     pub fn blank_line_rules(self) -> crate::BlankLineRules {
@@ -513,6 +548,7 @@ impl EditorOptions {
 
 #[cfg(test)]
 mod tests {
+    use super::super::wrapping::WrapStrategy;
     use super::*;
 
     #[test]
@@ -682,6 +718,71 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
         assert_eq!(reopened.code_style.arkts, Some(style));
         assert!(reopened.valid());
+    }
+
+    #[test]
+    fn language_style_wrapping_rules_round_trip_with_legacy_defaults() {
+        let legacy: LanguageStyle = serde_json::from_str(
+            r#"{"line_width":80,"array_wrapping":{"strategy":"WrapAlways"},
+                "object_wrapping":{"strategy":"ChopDownIfLong"},
+                "variable_wrapping":{"strategy":"DoNotWrap"},
+                "union_wrapping":{"strategy":"WrapAlways","align_when_multiline":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.array_wrapping.strategy, WrapStrategy::WrapAlways);
+        assert!(legacy.array_wrapping.new_line_after_open_bracket);
+        assert!(legacy.array_wrapping.closing_bracket_on_new_line);
+        assert_eq!(
+            legacy.object_wrapping.strategy,
+            WrapStrategy::ChopDownIfLong
+        );
+        assert_eq!(legacy.variable_wrapping.strategy, WrapStrategy::DoNotWrap);
+        assert_eq!(
+            legacy.import_wrapping.strategy,
+            WrapStrategy::WrapIfNecessary
+        );
+        assert_eq!(legacy.union_wrapping.strategy, WrapStrategy::WrapAlways);
+        assert!(legacy.union_wrapping.align_when_multiline);
+        assert!(legacy.valid());
+
+        let style = LanguageStyle {
+            array_wrapping: ArrayWrapping {
+                strategy: WrapStrategy::DoNotWrap,
+                new_line_after_open_bracket: false,
+                closing_bracket_on_new_line: false,
+                align_when_multiline: true,
+            },
+            object_wrapping: ObjectWrapping {
+                strategy: WrapStrategy::WrapAlways,
+            },
+            variable_wrapping: VariableWrapping {
+                strategy: WrapStrategy::ChopDownIfLong,
+            },
+            import_wrapping: ImportWrapping {
+                strategy: WrapStrategy::WrapAlways,
+            },
+            union_wrapping: UnionIntersectionWrapping {
+                strategy: WrapStrategy::DoNotWrap,
+                align_when_multiline: true,
+            },
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(style).unwrap();
+        assert_eq!(saved["array_wrapping"]["strategy"], "DoNotWrap");
+        assert_eq!(saved["import_wrapping"]["strategy"], "WrapAlways");
+        let restored: LanguageStyle = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, style);
+
+        let mut options = EditorOptions::default();
+        options.code_style.arkts = Some(style);
+        let reopened: EditorOptions =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(reopened.code_style.arkts, Some(style));
+        assert!(reopened.valid());
+        assert!(
+            serde_json::from_str::<LanguageStyle>(r#"{"import_wrapping":{"strategy":"Bad"}}"#)
+                .is_err()
+        );
     }
 }
 
