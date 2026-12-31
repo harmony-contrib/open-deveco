@@ -1,7 +1,10 @@
 //! Portable editor preferences. Templates are plain text, never scripts or paths.
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::templates::PostfixTemplate;
+
+/// Selected context matching every editor language.
+pub const EVERYWHERE_CONTEXT: &str = "*";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,11 +66,12 @@ pub struct LiveTemplateGroup {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LiveTemplate {
     pub group: String,
-    pub language: String,
+    /// Selected contexts. Empty means the template is not applicable anywhere;
+    /// [`EVERYWHERE_CONTEXT`] alone means it applies to every language.
+    pub contexts: Vec<String>,
     pub abbreviation: String,
     pub description: String,
     pub text: String,
@@ -78,13 +82,100 @@ impl Default for LiveTemplate {
     fn default() -> Self {
         Self {
             group: String::new(),
-            language: "arkts".into(),
+            contexts: Vec::new(),
             abbreviation: String::new(),
             description: String::new(),
             text: String::new(),
             enabled: true,
             key: None,
         }
+    }
+}
+impl LiveTemplate {
+    /// Whether this template is offered in an editor whose language id is `language`.
+    pub fn applies_to(&self, language: &str) -> bool {
+        self.contexts
+            .iter()
+            .any(|context| context == EVERYWHERE_CONTEXT || context == language)
+    }
+}
+/// Read existing single-language templates as a one-item context list.
+#[derive(Deserialize)]
+#[serde(default)]
+struct LiveTemplateWire {
+    group: Option<String>,
+    contexts: Option<Vec<String>>,
+    language: Option<String>,
+    abbreviation: String,
+    description: String,
+    text: String,
+    enabled: bool,
+    key: Option<ExpansionKey>,
+}
+impl Default for LiveTemplateWire {
+    fn default() -> Self {
+        Self {
+            group: None,
+            contexts: None,
+            language: None,
+            abbreviation: String::new(),
+            description: String::new(),
+            text: String::new(),
+            enabled: true,
+            key: None,
+        }
+    }
+}
+fn normalize_contexts(contexts: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for context in contexts {
+        let context = if context.is_empty() {
+            EVERYWHERE_CONTEXT.to_owned()
+        } else {
+            context
+        };
+        if context == EVERYWHERE_CONTEXT {
+            return vec![EVERYWHERE_CONTEXT.to_owned()];
+        }
+        if !normalized.contains(&context) {
+            normalized.push(context);
+        }
+    }
+    normalized
+}
+impl<'de> Deserialize<'de> for LiveTemplate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = LiveTemplateWire::deserialize(deserializer)?;
+        let group = wire.group.unwrap_or_default();
+        let legacy_language = wire.language.clone();
+        let contexts = match (wire.contexts, wire.language) {
+            (Some(contexts), _) => normalize_contexts(contexts),
+            (None, Some(language)) => normalize_contexts([language]),
+            (None, None) => Vec::new(),
+        };
+        let group = if group.is_empty() {
+            let primary = legacy_language
+                .as_deref()
+                .or_else(|| {
+                    contexts
+                        .iter()
+                        .map(String::as_str)
+                        .find(|context| *context != EVERYWHERE_CONTEXT)
+                })
+                .unwrap_or("");
+            default_group_name(primary)
+        } else {
+            group
+        };
+        Ok(Self {
+            group,
+            contexts,
+            abbreviation: wire.abbreviation,
+            description: wire.description,
+            text: wire.text,
+            enabled: wire.enabled,
+            key: wire.key,
+        })
     }
 }
 
@@ -106,7 +197,7 @@ impl Default for LiveTemplates {
         .into_iter()
         .map(|(language, abbreviation, text)| LiveTemplate {
             group: default_group_name(language),
-            language: language.into(),
+            contexts: vec![language.into()],
             abbreviation: abbreviation.into(),
             text: text.into(),
             ..Default::default()
@@ -150,7 +241,12 @@ impl<'de> Deserialize<'de> for LiveTemplates {
         for item in &mut items {
             if item.group.is_empty() || !groups.iter().any(|g| g.name == item.group) {
                 let name = if item.group.is_empty() {
-                    default_group_name(&item.language)
+                    item.contexts
+                        .iter()
+                        .map(String::as_str)
+                        .find(|context| *context != EVERYWHERE_CONTEXT)
+                        .map(default_group_name)
+                        .unwrap_or_else(|| default_group_name(""))
                 } else {
                     item.group.clone()
                 };
@@ -325,6 +421,7 @@ mod tests {
         assert_eq!(templates.items[0].group, "ArkTS");
         assert_eq!(templates.items[1].group, "TypeScript");
         assert_eq!(templates.items[2].group, "ArkTS");
+        assert_eq!(templates.items[0].contexts, ["arkts"]);
         // The same language may live in independently named groups, and
         // group membership survives serialization.
         templates.groups.push(LiveTemplateGroup {
@@ -335,6 +432,58 @@ mod tests {
         let restored: LiveTemplates = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, templates);
         assert_eq!(restored.items[2].group, "Logging");
-        assert_eq!(restored.items[2].language, "arkts");
+        assert_eq!(restored.items[2].contexts, ["arkts"]);
+    }
+
+    #[test]
+    fn legacy_single_language_templates_load_as_contexts() {
+        let legacy = r#"{"language":"arkts","abbreviation":"logd","text":"console.debug($END$)"}"#;
+        let template: LiveTemplate = serde_json::from_str(legacy).unwrap();
+        assert_eq!(template.contexts, ["arkts"]);
+        assert_eq!(template.group, "ArkTS");
+        assert!(template.applies_to("arkts"));
+        assert!(!template.applies_to("typescript"));
+
+        let general = r#"{"language":"","abbreviation":"all","text":"x"}"#;
+        let template: LiveTemplate = serde_json::from_str(general).unwrap();
+        assert_eq!(template.contexts, [EVERYWHERE_CONTEXT]);
+        assert_eq!(template.group, "General");
+        assert!(template.applies_to("arkts"));
+        assert!(template.applies_to("rust"));
+    }
+
+    #[test]
+    fn multiple_contexts_roundtrip_and_distinguish_unset_from_everywhere() {
+        let template = LiveTemplate {
+            group: "Team".into(),
+            contexts: vec!["arkts".into(), "typescript".into()],
+            abbreviation: "log".into(),
+            text: "x".into(),
+            description: "d".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&template).unwrap();
+        let parsed: LiveTemplate = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, template);
+        assert_eq!(parsed.group, "Team");
+        assert!(parsed.applies_to("arkts"));
+        assert!(parsed.applies_to("typescript"));
+        assert!(!parsed.applies_to("javascript"));
+
+        let unset = LiveTemplate::default();
+        assert!(unset.contexts.is_empty());
+        assert!(!unset.applies_to("arkts"));
+        let everywhere = LiveTemplate {
+            contexts: vec![EVERYWHERE_CONTEXT.into()],
+            ..Default::default()
+        };
+        assert!(everywhere.applies_to("arkts"));
+        assert!(everywhere.applies_to("rust"));
+        let normalized: LiveTemplate = serde_json::from_str(
+            r#"{"contexts":["arkts","*","typescript","arkts"],"abbreviation":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(normalized.contexts, [EVERYWHERE_CONTEXT]);
+        assert_eq!(normalized.group, "General");
     }
 }

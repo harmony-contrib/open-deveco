@@ -139,16 +139,17 @@ impl Live {
         } else {
             LiveTemplate {
                 group: chosen_group.unwrap_or_default(),
-                language: selected
-                    .as_ref()
-                    .map(|item| item.language.clone())
-                    .filter(|language| !language.is_empty())
-                    .unwrap_or_else(|| "arkts".into()),
                 ..Default::default()
             }
         };
         if item.group.is_empty() {
-            item.group = open_deveco_core::model::default_group_name(&item.language);
+            let primary = item
+                .contexts
+                .iter()
+                .map(String::as_str)
+                .find(|context| *context != EVERYWHERE_CONTEXT)
+                .unwrap_or("");
+            item.group = open_deveco_core::model::default_group_name(primary);
         }
         let item_group = item.group.clone();
         edit(|p| {
@@ -207,7 +208,7 @@ impl Live {
                     .live_templates
                     .items
                     .iter()
-                    .any(|v| v.language == item.language && v.abbreviation == item.abbreviation)
+                    .any(|v| v.contexts == item.contexts && v.abbreviation == item.abbreviation)
                 {
                     p.live_templates.items.push(item);
                 }
@@ -427,6 +428,108 @@ impl Live {
     }
 }
 
+fn context_summary(template: &LiveTemplate) -> SharedString {
+    if template.contexts.is_empty() {
+        return tr("customization.no_contexts")();
+    }
+    if template.contexts.iter().any(|c| c == EVERYWHERE_CONTEXT) {
+        return tr("customization.everywhere")();
+    }
+    let mut labels = template
+        .contexts
+        .iter()
+        .map(|context| language(context).to_string())
+        .collect::<Vec<_>>();
+    labels.sort();
+    labels.join(", ").into()
+}
+fn toggle_context(current: Live, context: &str) {
+    current.update(|template| {
+        if let Some(index) = template.contexts.iter().position(|c| c == context) {
+            template.contexts.remove(index);
+        } else if context == EVERYWHERE_CONTEXT {
+            template.contexts = vec![EVERYWHERE_CONTEXT.to_owned()];
+        } else {
+            template.contexts.retain(|c| c != EVERYWHERE_CONTEXT);
+            template.contexts.push(context.to_owned());
+        }
+    });
+}
+fn context_picker(current: Live) -> impl IntoElement {
+    let summary = move || context_summary(&current.get());
+    let trigger = view()
+        .test_id("customization.context")
+        .accessible(true)
+        .label(move || {
+            SharedString::from(format!("{}: {}", tr("customization.context")(), summary()))
+        })
+        .focusable(true)
+        .cursor_pointer()
+        .w(px(198.))
+        .min_w(px(96.))
+        .flex_shrink(1.)
+        .min_h(px(27.))
+        .py_1()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().input)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .child(
+            text(summary)
+                .min_w(px(0.))
+                .flex_1()
+                .truncate()
+                .text_size(px(13.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || {
+                    if current.get().contexts.is_empty() {
+                        theme().muted_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 13., || {
+            color(theme().muted_foreground)
+        }));
+    let mut menu = crate::controls::popup_menu().trigger(trigger);
+    menu = menu.child(
+        crate::controls::icon_menu_check_action(
+            move || {
+                current
+                    .get()
+                    .contexts
+                    .iter()
+                    .any(|c| c == EVERYWHERE_CONTEXT)
+            },
+            tr("customization.everywhere"),
+            move || toggle_context(current, EVERYWHERE_CONTEXT),
+        )
+        .test_id("context-everywhere")
+        .close_on_select(false),
+    );
+    menu = menu.child(crate::controls::menu_divider());
+    for lang in languages() {
+        let checked = lang.to_owned();
+        let label = language(lang);
+        menu = menu.child(
+            crate::controls::icon_menu_check_action(
+                move || current.get().contexts.iter().any(|c| c == &checked),
+                label,
+                move || toggle_context(current, lang),
+            )
+            .test_id(&format!("context-{lang}"))
+            .close_on_select(false),
+        );
+    }
+    menu
+}
+
 pub(super) fn live() -> impl IntoElement {
     let pages = use_context::<super::super::PageSelection>().unwrap_or_default();
     let current = Live {
@@ -441,7 +544,6 @@ pub(super) fn live() -> impl IntoElement {
         }
     });
     let empty = || draft(|p| p.live_templates.items.is_empty());
-    let langs = languages();
     let focus_new = signal(false);
     let abbr_ref = element_ref();
     let group_open = signal(false);
@@ -485,7 +587,6 @@ pub(super) fn live() -> impl IntoElement {
         .child(when(
             move || !empty(),
             move || {
-                let values = langs.clone();
                 column()
                     .child(
                         row()
@@ -495,19 +596,7 @@ pub(super) fn live() -> impl IntoElement {
                                 move |v| current.update(|t| t.enabled = v),
                             ))
                             .child(text(tr("customization.context")).text_size(px(12.)))
-                            .child(choices(
-                                "customization.context",
-                                values,
-                                language,
-                                move || {
-                                    let t = current.get();
-                                    languages()
-                                        .into_iter()
-                                        .find(|k| *k == t.language)
-                                        .unwrap_or("arkts")
-                                },
-                                move |s| current.update(|t| t.language = s.into()),
-                            )),
+                            .child(context_picker(current)),
                     )
                     .child(dynamic(move || {
                         let count = draft(|p| p.live_templates.groups.len());

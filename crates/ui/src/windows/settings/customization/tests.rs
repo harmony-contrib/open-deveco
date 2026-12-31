@@ -96,6 +96,19 @@ fn SettingsFixture() -> impl IntoElement {
                                 .join("|")
                         })
                     )
+                }))
+                .child(text(|| {
+                    let contexts = draft(|c| {
+                        c.live_templates
+                            .items
+                            .last()
+                            .map(|t| t.contexts.join("+"))
+                            .unwrap_or_default()
+                    });
+                    format!(
+                        "Draft contexts {}",
+                        if contexts.is_empty() { "-" } else { &contexts }
+                    )
                 })),
         )
         .child(when(store::show_settings_modal, move || {
@@ -140,6 +153,48 @@ fn live_templates_and_file_headers_share_the_settings_transaction() -> Result<()
     ui.press("Apply edits")?;
     ui.wait_for("Applied templates 6")?;
     ui.wait_for("Saved")?;
+    Ok(())
+}
+
+#[test]
+fn live_template_contexts_multiselect_escape_and_no_contexts() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
+    ui.wait_for("Draft templates 6")?;
+    ui.wait_for("Draft contexts -")?;
+    ui.wait_for("No applicable contexts")?;
+    ui.type_text("id:customization.abbreviation", "ctx")?;
+    ui.type_text("id:customization.template_text", "ctx($END$)")?;
+    ui.press("id:customization.context")?;
+    ui.wait_for("id:context-everywhere")?;
+    ui.wait_for("id:context-arkts")?;
+    ui.wait_for("id:context-javascript")?;
+    ui.wait_for("id:context-typescript")?;
+    ui.press("id:context-arkts")?;
+    ui.press("id:context-typescript")?;
+    ui.wait_for("Draft contexts arkts+typescript")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:context-arkts", std::time::Duration::from_secs(1))?;
+    ui.wait_for("ArkTS, TypeScript")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("ctx")
+    );
+    ui.wait_for("Unsaved")?;
+    ui.press("id:customization.context")?;
+    ui.press("id:context-everywhere")?;
+    ui.wait_for("Draft contexts *")?;
+    ui.press_key("escape")?;
+    ui.wait_for("Everywhere")?;
+    ui.press("id:customization.context")?;
+    ui.press("id:context-everywhere")?;
+    ui.wait_for("Draft contexts -")?;
+    ui.press_key("escape")?;
+    ui.wait_for("No applicable contexts")?;
+    ui.wait_for("id:customization.template_text")?;
     Ok(())
 }
 
@@ -269,6 +324,31 @@ fn ValidationFixture() -> impl IntoElement {
     rules.filters[0].patterns[0] = rules.rules[1].pattern.clone();
     preferences.todo = Some(rules);
     validate(&preferences).unwrap();
+    let template = |contexts: &[&str], abbreviation: &str| LiveTemplate {
+        group: "ArkTS".into(),
+        contexts: contexts.iter().map(|c| (*c).to_owned()).collect(),
+        abbreviation: abbreviation.into(),
+        text: "x".into(),
+        ..Default::default()
+    };
+    let mut live = CustomizationPreferences::default();
+    live.live_templates.items.clear();
+    live.live_templates.items.push(template(&["arkts"], "log"));
+    live.live_templates
+        .items
+        .push(template(&["typescript"], "log"));
+    live.live_templates.items.push(template(&[], "log"));
+    validate(&live).unwrap();
+    live.live_templates
+        .items
+        .push(template(&["typescript", "cpp"], "log"));
+    assert!(validate(&live).is_err());
+    live.live_templates.items.pop();
+    live.live_templates
+        .items
+        .push(template(&[EVERYWHERE_CONTEXT], "all"));
+    live.live_templates.items.push(template(&["arkts"], "all"));
+    assert!(validate(&live).is_err());
     text("Validation complete")
 }
 
