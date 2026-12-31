@@ -787,6 +787,7 @@ fn execute_before_launch_steps(
     root: &std::path::Path,
     cfg: &open_deveco_core::RunConfiguration,
     all_configs: &[open_deveco_core::RunConfiguration],
+    modules: &[open_deveco_core::ModuleInfo],
     cancel: &execution::Cancellation,
     depth: usize,
 ) -> Result<Vec<String>, String> {
@@ -844,17 +845,54 @@ fn execute_before_launch_steps(
                 }
             }
             open_deveco_core::BeforeLaunchStep::HvigorTask { name, module } => {
+                let mut request = base_req.clone();
+                let task_module = match module.as_deref() {
+                    None => None,
+                    Some(module_name) => {
+                        let module = modules
+                            .iter()
+                            .find(|module| module.name == module_name)
+                            .ok_or_else(|| {
+                                format!("Before-Launch Hvigor module '{module_name}' was not found")
+                            })?;
+                        let targets = module
+                            .targets
+                            .iter()
+                            .filter(|target| target.applies_to(&cfg.product_name))
+                            .map(|target| target.name.clone())
+                            .collect::<Vec<_>>();
+                        let target_name = if module.name == cfg.module_name
+                            && targets.contains(&cfg.target_name)
+                        {
+                            cfg.target_name.clone()
+                        } else {
+                            targets.into_iter().next().ok_or_else(|| {
+                                format!(
+                                    "Before-Launch Hvigor module '{module_name}' has no target for product '{}'",
+                                    cfg.product_name
+                                )
+                            })?
+                        };
+                        request.module_name = module_name.to_owned();
+                        request.target_name.clone_from(&target_name);
+                        request.module_root = Some(module.root.clone());
+                        request.target = Some(match module.kind {
+                            open_deveco_core::ModuleKind::Har => open_deveco_core::BuildTarget::Har,
+                            open_deveco_core::ModuleKind::Hsp => open_deveco_core::BuildTarget::Hsp,
+                            _ => open_deveco_core::BuildTarget::Hap,
+                        });
+                        Some((module_name.to_owned(), target_name))
+                    }
+                };
                 let task = open_deveco_core::HvigorTask {
                     name: name.clone(),
                     group: "plugin".into(),
                     description: String::new(),
-                    module: module
-                        .as_ref()
-                        .map(|m| (m.clone(), cfg.target_name.clone())),
+                    module: task_module,
                 };
                 let rep = services
                     .build
-                    .run_hvigor_task(&base_req, &task)
+                    .run_hvigor_task(&request, &task)
                     .map_err(|e| e.to_string())?;
                 logs.extend(rep.logs);
                 if !rep.success {
@@ -872,6 +910,7 @@ fn execute_before_launch_steps(
                     root,
                     &target,
                     all_configs,
+                    modules,
                     cancel,
                     depth + 1,
                 )?);
@@ -990,6 +1029,7 @@ pub(super) fn trigger_plugin_execution(
     }
     let root = current_project_root();
     let all_configs = state().with_untracked(|s| s.profiles.items.clone());
+    let modules = state().with_untracked(|s| s.project.modules.clone());
     let cfg = active.clone();
     let (job, tx) = execution::Job::channel(if debug {
         Activity::Debug
@@ -1024,17 +1064,18 @@ pub(super) fn trigger_plugin_execution(
     });
     std::thread::spawn(move || {
         let mut collected_logs = Vec::new();
-        let outcome = execute_before_launch_steps(&services, &root, &cfg, &all_configs, &cancel, 0)
-            .and_then(|before_logs| {
-                collected_logs.extend(before_logs);
-                open_deveco_core::plugin::execute_plugin_run_configuration(
-                    &services.plugins,
-                    &cfg,
-                    &root,
-                    debug,
-                    Some(cancel.flag()),
-                )
-            });
+        let outcome =
+            execute_before_launch_steps(&services, &root, &cfg, &all_configs, &modules, &cancel, 0)
+                .and_then(|before_logs| {
+                    collected_logs.extend(before_logs);
+                    open_deveco_core::plugin::execute_plugin_run_configuration(
+                        &services.plugins,
+                        &cfg,
+                        &root,
+                        debug,
+                        Some(cancel.flag()),
+                    )
+                });
         let plugin_summary = outcome
             .as_ref()
             .map(|o| o.summary.clone())
@@ -2555,5 +2596,165 @@ mod sync_after_create_tests {
             execute_external_tool_step(&services, dir.path(), "ide.external:LintCheck", cancel)
                 .unwrap_err();
         assert!(fail_err.contains("failed"));
+    }
+
+    struct BeforeLaunchHvigorMock {
+        calls: std::sync::Mutex<Vec<(BuildRequest, open_deveco_core::HvigorTask)>>,
+    }
+
+    impl BuildService for BeforeLaunchHvigorMock {
+        fn name(&self) -> &'static str {
+            "before-launch-hvigor-mock"
+        }
+        fn sync_project(&self, _: &std::path::Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn build(&self, _: &std::path::Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
+            unreachable!()
+        }
+        fn run_hvigor_task(
+            &self,
+            req: &BuildRequest,
+            task: &open_deveco_core::HvigorTask,
+        ) -> CoreResult<BuildReport> {
+            self.calls.lock().unwrap().push((req.clone(), task.clone()));
+            Ok(BuildReport {
+                success: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    #[component]
+    fn HvigorBeforeLaunchHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let status = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .test_id("run-hvigor-before-launch")
+                    .on_press(move || {
+                        let root = PathBuf::from("demo");
+                        let module = |name: &str, target: &str| open_deveco_core::ModuleInfo {
+                            name: name.into(),
+                            kind: open_deveco_core::ModuleKind::Entry,
+                            root: root.join(name),
+                            targets: vec![open_deveco_core::ModuleTargetInfo {
+                                name: target.into(),
+                                apply_to_products: vec!["default".into()],
+                            }],
+                            abilities: Vec::new(),
+                            device_types: Vec::new(),
+                        };
+                        let modules = vec![
+                            module("entry", "entryTarget"),
+                            module("feature", "featureTarget"),
+                        ];
+                        let original = state().with_untracked(|s| s.project.clone());
+                        state().update(|s| {
+                            s.project = open_deveco_core::ProjectInfo {
+                                arkui_x: None,
+                                name: "Demo".into(),
+                                root: root.clone(),
+                                bundle_name: Some("com.example.demo".into()),
+                                modules: modules.clone(),
+                                products: vec![open_deveco_core::ProductInfo {
+                                    name: "default".into(),
+                                    ..Default::default()
+                                }],
+                                build_modes: vec!["debug".into(), "release".into()],
+                            };
+                        });
+                        let mock = Arc::new(BeforeLaunchHvigorMock {
+                            calls: std::sync::Mutex::new(Vec::new()),
+                        });
+                        let services = AppServices {
+                            build: mock.clone(),
+                            ..crate::services::test_services()
+                        };
+                        let cfg = open_deveco_core::RunConfiguration {
+                            name: "entry".into(),
+                            module_name: "entry".into(),
+                            product_name: "default".into(),
+                            target_name: "entryTarget".into(),
+                            before_launch: vec![
+                                open_deveco_core::BeforeLaunchStep::HvigorTask {
+                                    name: "assembleHap".into(),
+                                    module: Some("feature".into()),
+                                },
+                                open_deveco_core::BeforeLaunchStep::HvigorTask {
+                                    name: "assembleHap".into(),
+                                    module: Some("entry".into()),
+                                },
+                                open_deveco_core::BeforeLaunchStep::HvigorTask {
+                                    name: "assembleApp".into(),
+                                    module: None,
+                                },
+                            ],
+                            ..Default::default()
+                        };
+                        let job = execution::Job::new(Activity::Build(BuildTask::Build));
+                        let cancel = job.token();
+                        let logs = execute_before_launch_steps(
+                            &services,
+                            &root,
+                            &cfg,
+                            std::slice::from_ref(&cfg),
+                            &modules,
+                            &cancel,
+                            0,
+                        )
+                        .expect("before-launch tasks should run");
+                        state().update(|s| s.project = original);
+                        assert!(logs.is_empty());
+                        let calls = mock.calls.lock().unwrap();
+                        assert_eq!(calls.len(), 3);
+
+                        // Same-named module tasks must run on the module chosen in the step,
+                        // with that module's applicable target rather than the config target.
+                        assert_eq!(calls[0].0.module_name, "feature");
+                        assert_eq!(calls[0].0.target_name, "featureTarget");
+                        assert_eq!(
+                            calls[0].0.module_root.as_deref(),
+                            Some(root.join("feature").as_path())
+                        );
+                        assert_eq!(calls[0].0.target, Some(BuildTarget::Hap));
+                        assert_eq!(
+                            calls[0].1.module,
+                            Some(("feature".into(), "featureTarget".into()))
+                        );
+                        assert_eq!(calls[0].1.name, "assembleHap");
+
+                        assert_eq!(calls[1].0.module_name, "entry");
+                        assert_eq!(calls[1].0.target_name, "entryTarget");
+                        assert_eq!(
+                            calls[1].1.module,
+                            Some(("entry".into(), "entryTarget".into()))
+                        );
+                        assert_eq!(calls[1].1.name, "assembleHap");
+
+                        assert_eq!(calls[2].1.module, None);
+                        assert_eq!(calls[2].1.name, "assembleApp");
+                        status.set("verified".into());
+                    })
+                    .child(text("Run before-launch")),
+            )
+            .child(text(move || status.get()))
+    }
+
+    #[test]
+    fn hvigor_before_launch_executes_the_selected_module_and_target() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<HvigorBeforeLaunchHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:run-hvigor-before-launch")?;
+        app.press("id:run-hvigor-before-launch")?;
+        app.wait_for("verified")
     }
 }

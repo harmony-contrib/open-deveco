@@ -212,28 +212,38 @@ fn merge_tasks(defaults: Vec<HvigorTask>, discovered: Vec<HvigorTask>) -> Vec<Hv
     rows
 }
 
+fn tasks_for_state(s: &IdeState, config: &RunConfiguration) -> Vec<HvigorTask> {
+    let scopes = modules_for(s, &config.product_name);
+    let defaults = builtin_tasks(s, &scopes);
+    match &s.hvigor {
+        Some(list) if list.product == config.product_name && list.mode == config.build_mode => {
+            let discovered = list
+                .tasks
+                .iter()
+                .filter(|task| {
+                    task.module
+                        .as_ref()
+                        .is_none_or(|pair| scopes.contains(pair))
+                })
+                .cloned()
+                .collect();
+            merge_tasks(defaults, discovered)
+        }
+        _ => defaults,
+    }
+}
+
+/// Available tasks for a configuration's product and build mode. Used by the
+/// Before-Launch chooser so editing another configuration does not depend on
+/// the toolbar's active product.
+pub(crate) fn tasks_for(config: &RunConfiguration) -> Vec<HvigorTask> {
+    state().with(|s| tasks_for_state(s, config))
+}
+
 pub(crate) fn tasks() -> (String, Vec<HvigorTask>) {
     state().with(|s| {
         let active = configurations::active(s);
-        let scopes = modules(s);
-        let defaults = builtin_tasks(s, &scopes);
-        let rows = match &s.hvigor {
-            Some(list) if list.product == active.product_name && list.mode == active.build_mode => {
-                let discovered = list
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        task.module
-                            .as_ref()
-                            .is_none_or(|pair| scopes.contains(pair))
-                    })
-                    .cloned()
-                    .collect();
-                merge_tasks(defaults, discovered)
-            }
-            _ => defaults,
-        };
-        (s.project.name.clone(), rows)
+        (s.project.name.clone(), tasks_for_state(s, active))
     })
 }
 

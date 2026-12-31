@@ -119,6 +119,19 @@ pub(crate) struct ConfigurationPicker {
     pub selected: String,
 }
 
+/// Pending choice for a Before-Launch Hvigor task step. Like the external
+/// tool chooser, selection stays outside the configuration draft until
+/// confirmed, so cancelling leaves the row unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HvigorTaskPicker {
+    /// Step index being edited; `None` when adding a new step.
+    pub editing: Option<usize>,
+    /// Module name for a module-level task, or `None` for a project task.
+    pub module: Option<String>,
+    /// Task name selected in the picker.
+    pub name: String,
+}
+
 #[derive(Clone)]
 pub(super) struct Editor {
     rows: Vec<Draft>,
@@ -130,6 +143,7 @@ pub(super) struct Editor {
     pending_launch: Option<PendingLaunch>,
     external_tool_picker: Option<ExternalToolPicker>,
     configuration_picker: Option<ConfigurationPicker>,
+    hvigor_task_picker: Option<HvigorTaskPicker>,
     origin: crate::controls::viewport::InputFocus,
 }
 
@@ -145,6 +159,7 @@ impl Editor {
             pending_launch: None,
             external_tool_picker: None,
             configuration_picker: None,
+            hvigor_task_picker: None,
             origin: crate::controls::viewport::InputFocus::capture(),
         }
     }
@@ -1480,6 +1495,160 @@ pub(crate) fn confirm_configuration_picker() {
             .is_some_and(|row| apply_configuration_picker_target(row, &picker, &target));
         if applied {
             editor.configuration_picker = None;
+        }
+    });
+}
+
+pub(crate) fn hvigor_task_picker() -> Option<HvigorTaskPicker> {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .and_then(|e| e.hvigor_task_picker.clone())
+    })
+}
+
+/// Choices offered by the Before-Launch Hvigor task picker. Target variants
+/// collapse to their module because saved steps select a module and the
+/// executor resolves the target applicable to the configuration's product.
+pub(crate) fn hvigor_task_choices() -> Vec<open_deveco_core::HvigorTask> {
+    let (config, editing) = state().with(|s| {
+        let draft = s
+            .profile_editor
+            .as_ref()
+            .and_then(|e| e.rows.get(e.selected))
+            .map(|d| d.config.clone());
+        let config = draft.clone().unwrap_or_else(|| active(s).clone());
+        let editing = draft.as_ref().and_then(|config| {
+            let editor = s.profile_editor.as_ref()?;
+            let index = editor.hvigor_task_picker.as_ref()?.editing?;
+            match config.before_launch.get(index)? {
+                open_deveco_core::BeforeLaunchStep::HvigorTask { name, module } => {
+                    Some((name.clone(), module.clone()))
+                }
+                _ => None,
+            }
+        });
+        (config, editing)
+    });
+    let mut rows = super::hvigor::tasks_for(&config);
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|task| {
+        let module = task.module.as_ref().map(|(name, _)| name.clone());
+        seen.insert((module, task.name.clone()))
+    });
+    if let Some((name, module)) = editing
+        && !rows.iter().any(|task| {
+            task.name == name && task.module.as_ref().map(|(m, _)| m) == module.as_ref()
+        })
+    {
+        rows.push(open_deveco_core::HvigorTask {
+            module: module.map(|name| (name, String::new())),
+            name,
+            ..Default::default()
+        });
+    }
+    rows.sort_by(|a, b| {
+        let a_scope = a.module.as_ref().map_or("", |(name, _)| name.as_str());
+        let b_scope = b.module.as_ref().map_or("", |(name, _)| name.as_str());
+        a_scope.cmp(b_scope).then_with(|| a.name.cmp(&b.name))
+    });
+    rows
+}
+
+pub(crate) fn open_hvigor_task_picker(editing: Option<usize>) {
+    edit(|e, _| {
+        let current = editing.and_then(|index| {
+            let row = e.rows.get(e.selected)?;
+            match row.config.before_launch.get(index)? {
+                open_deveco_core::BeforeLaunchStep::HvigorTask { name, module } => {
+                    Some((name.clone(), module.clone()))
+                }
+                _ => None,
+            }
+        });
+        if editing.is_some() && current.is_none() {
+            return;
+        }
+        let (name, module) = current.unwrap_or_default();
+        e.hvigor_task_picker = Some(HvigorTaskPicker {
+            editing,
+            module,
+            name,
+        });
+    });
+}
+
+pub(crate) fn select_hvigor_task(module: Option<&str>, name: &str) {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor
+            && let Some(picker) = &mut editor.hvigor_task_picker
+        {
+            picker.module = module.map(str::to_owned);
+            picker.name = name.to_owned();
+        }
+    });
+}
+
+pub(crate) fn cancel_hvigor_task_picker() {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor {
+            editor.hvigor_task_picker = None;
+        }
+    });
+}
+
+pub(crate) fn hvigor_task_picker_selection_valid() -> bool {
+    let Some(picker) = hvigor_task_picker() else {
+        return false;
+    };
+    !picker.name.is_empty()
+        && hvigor_task_choices().iter().any(|task| {
+            task.name == picker.name
+                && task.module.as_ref().map(|(module, _)| module) == picker.module.as_ref()
+        })
+}
+
+pub(crate) fn confirm_hvigor_task_picker() {
+    let Some(picker) = hvigor_task_picker() else {
+        return;
+    };
+    if !hvigor_task_picker_selection_valid() {
+        return;
+    }
+    let step = open_deveco_core::BeforeLaunchStep::HvigorTask {
+        name: picker.name,
+        module: picker.module,
+    };
+    state().update(|s| {
+        let Some(editor) = &mut s.profile_editor else {
+            return;
+        };
+        let row = editor.selected;
+        let applied = if let Some(index) = picker.editing {
+            match editor
+                .rows
+                .get_mut(row)
+                .and_then(|draft| draft.config.before_launch.get_mut(index))
+            {
+                Some(existing)
+                    if matches!(
+                        existing,
+                        open_deveco_core::BeforeLaunchStep::HvigorTask { .. }
+                    ) =>
+                {
+                    *existing = step.clone();
+                    true
+                }
+                _ => false,
+            }
+        } else if let Some(draft) = editor.rows.get_mut(row) {
+            draft.config.before_launch.push(step.clone());
+            true
+        } else {
+            false
+        };
+        if applied {
+            editor.hvigor_task_picker = None;
         }
     });
 }
