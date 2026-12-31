@@ -192,6 +192,7 @@ pub(super) fn page() -> impl IntoElement {
         };
         column().children(slots.iter().map(move |&(role, key)| {
             item(
+                format!("color-role-{role}"),
                 move || nsh_core::t!(key),
                 move || selection.role.get() == role,
                 move || selection.role.set(role),

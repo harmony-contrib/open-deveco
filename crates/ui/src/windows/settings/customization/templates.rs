@@ -405,6 +405,7 @@ impl Live {
                 );
                 for i in indices {
                     rows = rows.child(view().pl_4().w_full().child(item(
+                        format!("live-template-{i}"),
                         move || {
                             let t = draft(|p| p.live_templates.items.get(i).cloned())
                                 .unwrap_or_default();
@@ -1124,10 +1125,13 @@ impl File {
         } else {
             FileTemplate::default()
         };
-        if duplicate {
-            next.name.push_str(" (2)");
-        }
-        edit(|p| p.file_templates.items_mut().push(next));
+        edit(|p| {
+            if duplicate {
+                let name = p.file_templates.available_duplicate_name(&next.name);
+                next.name = name;
+            }
+            p.file_templates.items_mut().push(next);
+        });
         let len = draft(|p| p.file_templates.items().len());
         self.select(len.saturating_sub(1), None);
     }
@@ -1187,6 +1191,7 @@ impl File {
             let mut rows = view().w_full().flex_col();
             for (i, count) in counts.get().into_iter().enumerate() {
                 rows = rows.child(item(
+                    format!("file-template-{i}"),
                     move || {
                         draft(|p| {
                             p.file_templates
@@ -1202,6 +1207,7 @@ impl File {
                 ));
                 for j in 0..count {
                     rows = rows.child(view().w_full().pl_4().child(item(
+                        format!("file-template-{i}-child-{j}"),
                         move || {
                             draft(|p| {
                                 p.file_templates
@@ -1542,6 +1548,7 @@ pub(super) fn files() -> impl IntoElement {
                         for (i, name) in include_names.get().into_iter().enumerate() {
                             let label = name.clone();
                             rows = rows.child(item(
+                                format!("include-item-{i}"),
                                 move || {
                                     if label.is_empty() {
                                         nsh_core::t!("customization.untitled")

@@ -202,6 +202,51 @@ fn SettingsFixture() -> impl IntoElement {
                     format!("Draft file texts {texts}")
                 }))
                 .child(text(|| {
+                    let names = draft(|c| {
+                        c.file_templates
+                            .items()
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!("Draft file names {names}")
+                }))
+                .child(text(|| {
+                    let names = store::editor_pref(|p| {
+                        p.customization
+                            .file_templates
+                            .items()
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!("Applied file names {names}")
+                }))
+                .child(text(|| {
+                    let details = draft(|c| {
+                        c.file_templates
+                            .items()
+                            .iter()
+                            .map(|t| {
+                                let children = t
+                                    .children
+                                    .iter()
+                                    .map(|ch| format!("{}=>{}", ch.extension, ch.text))
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                format!(
+                                    "{}:{}:{}:{}",
+                                    t.name, t.file.text, t.file.extension, children
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!("Draft file details {details}")
+                }))
+                .child(text(|| {
                     let error = store::preference_error()
                         .map(|error| error.to_string())
                         .unwrap_or_default();
@@ -998,5 +1043,104 @@ fn file_template_includes_edit_diagnose_and_apply() -> Result<(), String> {
     ui.press("Apply edits")?;
     ui.wait_for("Applied includes -")?;
     ui.wait_for("Saved")?;
+    Ok(())
+}
+
+#[test]
+fn file_template_copies_pick_unique_names_and_preserve_content() -> Result<(), String> {
+    const DEFAULT_NAMES: &str =
+        "ArkTS File|TypeScript File|C++ Source File|JSON5 File|JavaScript File|HML File|CSS File";
+    let mut ui = fixture();
+    ui.wait_for("View files")?;
+    ui.press("View files")?;
+    ui.wait_for(&format!("Draft file names {DEFAULT_NAMES}"))?;
+
+    // Give the source template body content and a child file to duplicate.
+    ui.type_text("id:customization.template_text", "ark body")?;
+    ui.press("id:template-child")?;
+    ui.type_text("id:customization.extension", "test.ets")?;
+    ui.type_text("id:customization.template_text", "child body")?;
+    ui.press("id:file-template-0")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("ark body")
+    );
+
+    // First copy picks (2); copying that copy picks (3) rather than nesting.
+    ui.press("id:template-copy")?;
+    let after_first = format!("{DEFAULT_NAMES}|ArkTS File (2)");
+    ui.wait_for(&format!("Draft file names {after_first}"))?;
+    let details = |ui: &Headless| -> String {
+        ui.screen()
+            .texts()
+            .into_iter()
+            .find_map(|text| text.strip_prefix("Draft file details ").map(str::to_owned))
+            .unwrap_or_default()
+    };
+    assert!(
+        details(&ui).contains("ArkTS File (2):ark body:ets:test.ets=>child body"),
+        "{}",
+        details(&ui)
+    );
+    ui.press("id:template-copy")?;
+    let after_copy_of_copy = format!("{after_first}|ArkTS File (3)");
+    ui.wait_for(&format!("Draft file names {after_copy_of_copy}"))?;
+
+    // Copying the original again collides with existing (2) and (3).
+    ui.press("id:file-template-0")?;
+    ui.press("id:template-copy")?;
+    let after_second_original = format!("{after_copy_of_copy}|ArkTS File (4)");
+    ui.wait_for(&format!("Draft file names {after_second_original}"))?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("ark body")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ets")
+    );
+
+    // Deleting the middle copy makes (2) available again.
+    ui.press("id:file-template-7")?;
+    ui.press("id:template-remove")?;
+    let after_delete = format!("{DEFAULT_NAMES}|ArkTS File (3)|ArkTS File (4)");
+    ui.wait_for(&format!("Draft file names {after_delete}"))?;
+
+    ui.press("id:file-template-7")?;
+    ui.press("id:template-copy")?;
+    let after_reuse = format!("{after_delete}|ArkTS File (2)");
+    ui.wait_for(&format!("Draft file names {after_reuse}"))?;
+
+    // Repeated copying after reusing the gap advances to the next free name.
+    ui.press("id:template-copy")?;
+    let final_names = format!("{after_reuse}|ArkTS File (5)");
+    ui.wait_for(&format!("Draft file names {final_names}"))?;
+    assert!(
+        details(&ui).contains("ArkTS File (5):ark body:ets:test.ets=>child body"),
+        "{}",
+        details(&ui)
+    );
+
+    // Validation accepts the unique names, and Apply/reopen keeps them.
+    ui.press("Apply edits")?;
+    ui.wait_for(&format!("Applied file names {final_names}"))?;
+    ui.wait_for("Saved")?;
+    ui.press("Close settings")?;
+    ui.press("View files")?;
+    ui.wait_for(&format!("Draft file names {final_names}"))?;
+    ui.press("id:file-template-9")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("ark body")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ets")
+    );
+    assert!(
+        details(&ui).contains("ArkTS File (2):ark body:ets:test.ets=>child body"),
+        "{}",
+        details(&ui)
+    );
     Ok(())
 }
