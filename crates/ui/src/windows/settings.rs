@@ -4953,4 +4953,303 @@ mod tests {
         assert_save_actions_layout(&app, 720., true, false)?;
         Ok(())
     }
+
+    static KEYMAP_LAYOUT_LOCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+    fn set_keymap_layout_locale(locale: crate::i18n::LanguageOption) {
+        let value = match locale {
+            crate::i18n::LanguageOption::ZhCn => 0,
+            crate::i18n::LanguageOption::ZhTw => 1,
+            crate::i18n::LanguageOption::En => 2,
+            crate::i18n::LanguageOption::Ru => 3,
+        };
+        KEYMAP_LAYOUT_LOCALE.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn keymap_layout_locale() -> crate::i18n::LanguageOption {
+        match KEYMAP_LAYOUT_LOCALE.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => crate::i18n::LanguageOption::ZhCn,
+            1 => crate::i18n::LanguageOption::ZhTw,
+            2 => crate::i18n::LanguageOption::En,
+            _ => crate::i18n::LanguageOption::Ru,
+        }
+    }
+
+    #[component]
+    fn KeymapLayoutFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(keymap_layout_locale());
+        crate::plugins::initialize();
+        store::mcp::test_support::prepare_test_workspace(std::path::PathBuf::from(
+            "/samples/keymap-layout",
+        ));
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Keymap);
+        view()
+            .size_full()
+            .flex_col()
+            .child(settings_window_content())
+    }
+
+    fn drag_settings_divider(app: &mut Headless, delta: f32) -> Result<(), String> {
+        let screen = app.screen();
+        for index in 0..screen.count("role:adjustable")? {
+            let selector = format!("role:adjustable >> nth={index}");
+            let Some(handle) = screen.layout(&selector)? else {
+                continue;
+            };
+            let bounds = handle.bounds;
+            if bounds.size.width < px(20.) && bounds.size.height > px(100.) {
+                return app.drag(&selector, point(px(delta), px(0.)), Default::default());
+            }
+        }
+        Err("settings sidebar handle not found".into())
+    }
+
+    fn assert_keymap_accessibility(
+        app: &Headless,
+        locale: &str,
+        export: &str,
+        restore: &str,
+    ) -> Result<(), String> {
+        for (id, name) in [
+            ("keymap.preset.deveco", "DevEco (IntelliJ)"),
+            ("keymap.preset.vscode", "VS Code"),
+            ("keymap.preset.eclipse", "Eclipse"),
+            ("keymap.preset.visual_studio", "Visual Studio"),
+            ("keymap.export", export),
+            ("keymap.restore", restore),
+        ] {
+            let node = app
+                .screen()
+                .accessibility(Some(&format!("id:{id}")))?
+                .ok_or_else(|| format!("{locale}: {id} should expose accessibility"))?;
+            assert_eq!(node.role, Some(AccessibilityRole::Button), "{locale}: {id}");
+            assert_eq!(node.name, name, "{locale}: {id} accessible name");
+            assert!(!node.disabled, "{locale}: {id} should be enabled");
+        }
+        Ok(())
+    }
+
+    fn assert_keymap_controls_layout(
+        app: &Headless,
+        locale: &str,
+        width: f32,
+        height: f32,
+    ) -> Result<(), String> {
+        let page = app
+            .screen()
+            .layout("id:keymap.page")?
+            .ok_or_else(|| format!("{locale}: keymap page missing at {width}x{height}"))?;
+        assert!(
+            !page.hidden && !page.clipped,
+            "{locale}: keymap page clipped at {width}x{height}: {:?}",
+            page.bounds
+        );
+        assert!(
+            page.bounds.left() >= px(-0.5)
+                && page.bounds.right() <= px(width + 0.5)
+                && page.bounds.top() >= px(-0.5)
+                && page.bounds.bottom() <= px(height + 0.5),
+            "{locale}: keymap page exceeds {width}x{height}: {:?}",
+            page.bounds
+        );
+        let content_left = page.bounds.left() + px(15.5);
+        let content_right = page.bounds.right() - px(15.5);
+        let mut controls = Vec::new();
+        for id in [
+            "keymap.preset.deveco",
+            "keymap.preset.vscode",
+            "keymap.preset.eclipse",
+            "keymap.preset.visual_studio",
+            "keymap.export",
+            "keymap.restore",
+            "keymap.filter",
+            "keymap.find-shortcut",
+            "keymap.system-conflicts",
+        ] {
+            let layout = app
+                .screen()
+                .layout(&format!("id:{id}"))?
+                .ok_or_else(|| format!("{locale}: {id} missing at {width}x{height}"))?;
+            assert!(!layout.hidden, "{locale}: {id} hidden at {width}x{height}");
+            assert!(
+                !layout.clipped,
+                "{locale}: {id} clipped at {width}x{height}: {:?}",
+                layout.bounds
+            );
+            assert!(
+                layout.bounds.left() >= content_left && layout.bounds.right() <= content_right,
+                "{locale}: {id} exceeds keymap content at {width}x{height}: {:?} in {:?}",
+                layout.bounds,
+                page.bounds
+            );
+            assert!(
+                layout.bounds.top() >= page.bounds.top() - px(0.5)
+                    && layout.bounds.bottom() <= page.bounds.bottom() + px(0.5),
+                "{locale}: {id} leaves keymap vertically at {width}x{height}: {:?} in {:?}",
+                layout.bounds,
+                page.bounds
+            );
+            if id.starts_with("keymap.preset.") || matches!(id, "keymap.export" | "keymap.restore")
+            {
+                bounds_containing_text(app, id)?;
+            }
+            controls.push((id, layout.bounds));
+        }
+        let header = app
+            .screen()
+            .layout("id:keymap.header")?
+            .ok_or_else(|| format!("{locale}: keymap header missing at {width}x{height}"))?;
+        assert!(
+            !header.clipped,
+            "{locale}: keymap header clipped at {width}x{height}"
+        );
+        for (id, bounds) in &controls[..6] {
+            assert!(
+                bounds.left() >= header.bounds.left() - px(0.5)
+                    && bounds.right() <= header.bounds.right() + px(0.5)
+                    && bounds.top() >= header.bounds.top() - px(0.5)
+                    && bounds.bottom() <= header.bounds.bottom() + px(0.5),
+                "{locale}: {id} leaves keymap header at {width}x{height}: {bounds:?} in {:?}",
+                header.bounds
+            );
+        }
+        let toolbar = app
+            .screen()
+            .layout("id:keymap.toolbar")?
+            .ok_or_else(|| format!("{locale}: keymap toolbar missing at {width}x{height}"))?;
+        assert!(
+            !toolbar.clipped,
+            "{locale}: keymap toolbar clipped at {width}x{height}"
+        );
+        for (id, bounds) in &controls[6..] {
+            assert!(
+                bounds.left() >= toolbar.bounds.left() - px(0.5)
+                    && bounds.right() <= toolbar.bounds.right() + px(0.5)
+                    && bounds.top() >= toolbar.bounds.top() - px(0.5)
+                    && bounds.bottom() <= toolbar.bounds.bottom() + px(0.5),
+                "{locale}: {id} leaves keymap toolbar at {width}x{height}: {bounds:?} in {:?}",
+                toolbar.bounds
+            );
+        }
+        for (index, (first_id, first)) in controls.iter().enumerate() {
+            for (second_id, second) in controls.iter().skip(index + 1) {
+                let overlap_x = first.left() < second.right() - px(0.5)
+                    && second.left() < first.right() - px(0.5);
+                let overlap_y = first.top() < second.bottom() - px(0.5)
+                    && second.top() < first.bottom() - px(0.5);
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "{locale}: {first_id} overlaps {second_id} at {width}x{height}: {first:?} {second:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keymap_header_and_toolbar_fit_inside_content_across_locales_widths_and_split_drags()
+    -> Result<(), String> {
+        struct Case {
+            lang: crate::i18n::LanguageOption,
+            name: &'static str,
+            export: &'static str,
+            restore: &'static str,
+        }
+        let cases = [
+            Case {
+                lang: crate::i18n::LanguageOption::En,
+                name: "en",
+                export: "Export Keymap",
+                restore: "Restore Defaults",
+            },
+            Case {
+                lang: crate::i18n::LanguageOption::Ru,
+                name: "ru",
+                export: "Экспортировать раскладку",
+                restore: "Сбросить всё",
+            },
+            Case {
+                lang: crate::i18n::LanguageOption::ZhCn,
+                name: "zh-CN",
+                export: "导出按键映射",
+                restore: "恢复默认值",
+            },
+            Case {
+                lang: crate::i18n::LanguageOption::ZhTw,
+                name: "zh-TW",
+                export: "匯出按鍵對應",
+                restore: "還原預設值",
+            },
+        ];
+        for case in cases {
+            set_keymap_layout_locale(case.lang);
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<KeymapLayoutFixture>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.viewport = Size::new(Points(980.0), Points(750.0));
+            let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+            app.wait_for("id:keymap.page")?;
+            app.wait_for("id:keymap.header")?;
+            app.wait_for("id:keymap.toolbar")?;
+            assert_keymap_accessibility(&app, case.name, case.export, case.restore)?;
+
+            for (width, height) in [(1280.0, 820.0), (980.0, 750.0), (720.0, 560.0)] {
+                app.set_viewport(Size::new(Points(width), Points(height)))?;
+                app.wait_for("id:keymap.page")?;
+                assert_keymap_controls_layout(&app, case.name, width, height)?;
+            }
+
+            app.set_viewport(Size::new(Points(980.0), Points(750.0)))?;
+            app.wait_for("id:keymap.page")?;
+            let initial_left = app
+                .screen()
+                .layout("id:keymap.page")?
+                .unwrap()
+                .bounds
+                .left();
+            drag_settings_divider(&mut app, 150.0)?;
+            app.wait_for("id:keymap.page")?;
+            let expanded_left = app
+                .screen()
+                .layout("id:keymap.page")?
+                .unwrap()
+                .bounds
+                .left();
+            assert!(
+                expanded_left > initial_left + px(80.),
+                "{}: sidebar did not expand: {initial_left:?} -> {expanded_left:?}",
+                case.name
+            );
+            assert_keymap_controls_layout(&app, case.name, 980.0, 750.0)?;
+
+            app.set_viewport(Size::new(Points(720.0), Points(560.0)))?;
+            app.wait_for("id:keymap.page")?;
+            assert_keymap_controls_layout(&app, case.name, 720.0, 560.0)?;
+
+            app.set_viewport(Size::new(Points(980.0), Points(750.0)))?;
+            app.wait_for("id:keymap.page")?;
+            for _ in 0..3 {
+                drag_settings_divider(&mut app, -150.0)?;
+            }
+            app.wait_for("id:keymap.page")?;
+            let narrowed_left = app
+                .screen()
+                .layout("id:keymap.page")?
+                .unwrap()
+                .bounds
+                .left();
+            assert!(
+                narrowed_left < initial_left - px(50.),
+                "{}: sidebar did not shrink: {initial_left:?} -> {narrowed_left:?}",
+                case.name
+            );
+            assert_keymap_controls_layout(&app, case.name, 980.0, 750.0)?;
+        }
+        set_keymap_layout_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
 }
