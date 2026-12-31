@@ -2748,6 +2748,7 @@ mod tests {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .gap_2()
                     .child(secondary_button("Go font", || {
                         store::select_settings_page(SettingsPage::Font)
@@ -2760,6 +2761,20 @@ mod tests {
                         format!(
                             "Font draft [{}]",
                             store::draft_pref(|p| p.editor_font.clone())
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "Draft weights {} {}",
+                            store::draft_pref(|p| p.font_weight),
+                            store::draft_pref(|p| p.bold_font_weight)
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "Applied weights {} {}",
+                            store::editor_pref(|p| p.font_weight),
+                            store::editor_pref(|p| p.bold_font_weight)
                         )
                     }))
                     .child(text(|| {
@@ -2865,6 +2880,195 @@ mod tests {
         assert!(!app.screen().enabled("id:settings-apply")?);
         assert!(app.screen().enabled("id:settings-back")?);
         assert!(!app.screen().enabled("id:settings-forward")?);
+        Ok(())
+    }
+
+    fn wait_preview_weights(app: &mut Headless, main: u16, bold: u16) -> Result<(), String> {
+        app.wait_until(
+            &format!("font preview weights {main}/{bold}"),
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style("id:font-preview-main >> text:/abcdefghijklmnopqrstuvwxyz/")
+                    .is_ok_and(|style| style.font_weight == main)
+                    && screen
+                        .span_style("id:font-preview-bold >> text:/abcdefghijklmnopqrstuvwxyz/")
+                        .is_ok_and(|style| style.font_weight == bold)
+            },
+        )
+    }
+
+    fn choose_weight(app: &mut Headless, selector: &str, option: &str) -> Result<(), String> {
+        app.press(selector)?;
+        app.wait_for(option)?;
+        app.press(option)
+    }
+
+    #[test]
+    fn font_typography_disclosure_survives_navigation() -> Result<(), String> {
+        let mut app = revert_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Show Typography Settings")?;
+        assert!(app.screen().layout("id:prefs.main_weight")?.is_none());
+
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+        app.wait_for("id:prefs.bold_weight")?;
+        app.wait_for("Main weight")?;
+        app.wait_for("Bold weight")?;
+
+        app.press("Go templates")?;
+        app.wait_for("Page LiveTemplates")?;
+        app.press("Go font")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("id:prefs.main_weight")?;
+        assert!(app.screen().layout("id:prefs.bold_weight")?.is_some());
+
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for_gone("id:prefs.main_weight", std::time::Duration::from_secs(1))?;
+        app.wait_for("Page Font")?;
+
+        // History navigation also keeps the expanded section on the Font page.
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+        app.press("Go templates")?;
+        app.wait_for("Page LiveTemplates")?;
+        app.press("id:settings-back")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("id:prefs.main_weight")?;
+        Ok(())
+    }
+
+    #[test]
+    fn font_weights_update_previews_and_apply_cancel_revert_reversibly() -> Result<(), String> {
+        let mut app = revert_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Draft weights 400 700")?;
+        app.wait_for("Applied weights 400 700")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+        app.type_text("id:prefs.family", "JetBrains Mono")?;
+        app.wait_for("Font draft [JetBrains Mono]")?;
+
+        choose_weight(&mut app, "id:prefs.main_weight", "Light")?;
+        app.wait_for("Draft weights 300 700")?;
+        choose_weight(&mut app, "id:prefs.bold_weight", "Semi Bold")?;
+        app.wait_for("Draft weights 300 600")?;
+        wait_preview_weights(&mut app, 300, 600)?;
+        assert_eq!(
+            app.screen()
+                .span_style("id:font-preview-code >> text:/const message/")?
+                .font_weight,
+            300
+        );
+
+        // Page Revert restores the saved font values and previews.
+        app.press("id:settings-revert")?;
+        app.wait_for("Draft weights 400 700")?;
+        app.wait_for("Font draft []")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+
+        // Apply persists selected weights; Cancel discards later edits.
+        app.type_text("id:prefs.family", "JetBrains Mono")?;
+        app.wait_for("Font draft [JetBrains Mono]")?;
+        choose_weight(&mut app, "id:prefs.main_weight", "Light")?;
+        choose_weight(&mut app, "id:prefs.bold_weight", "Semi Bold")?;
+        app.wait_for("Draft weights 300 600")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("Applied weights 300 600")?;
+        app.wait_for("Saved")?;
+
+        choose_weight(&mut app, "id:prefs.main_weight", "Medium")?;
+        app.wait_for("Draft weights 500 600")?;
+        wait_preview_weights(&mut app, 500, 600)?;
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(1))?;
+
+        app.press("Go font")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Applied weights 300 600")?;
+        app.wait_for("Draft weights 300 600")?;
+        wait_preview_weights(&mut app, 300, 600)?;
+
+        // Restore defaults resets the draft including weights and remains
+        // discardable by Cancel.
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+        app.press("Restore defaults")?;
+        app.wait_for("Draft weights 400 700")?;
+        app.wait_for("Font draft []")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-search", std::time::Duration::from_secs(1))?;
+
+        app.press("Go font")?;
+        app.wait_for("Page Font")?;
+        app.wait_for("Applied weights 300 600")?;
+        app.wait_for("Draft weights 300 600")?;
+        wait_preview_weights(&mut app, 300, 600)?;
+
+        // Applying Restore defaults commits the reversible reset.
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+        app.press("Restore defaults")?;
+        app.wait_for("Draft weights 400 700")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("Applied weights 400 700")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_font_weights_fall_back_and_disable_unavailable_choices() -> Result<(), String> {
+        let mut app = revert_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("Page Font")?;
+        app.press("id:prefs.typography.toggle")?;
+        app.wait_for("id:prefs.main_weight")?;
+
+        app.type_text("id:prefs.family", "JetBrains Mono")?;
+        choose_weight(&mut app, "id:prefs.main_weight", "Light")?;
+        choose_weight(&mut app, "id:prefs.bold_weight", "Semi Bold")?;
+        wait_preview_weights(&mut app, 300, 600)?;
+
+        // Menlo only ships regular and bold; requested weights stay in the
+        // draft, the preview falls back, and unavailable choices are disabled.
+        app.clear("id:prefs.family")?;
+        app.type_text("id:prefs.family", "Menlo")?;
+        app.wait_for("Draft weights 300 600")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+        app.wait_for("id:prefs.weight_note")?;
+        app.wait_for("text:/Unavailable weight/")?;
+        app.press("id:prefs.main_weight")?;
+        app.wait_for("Light")?;
+        assert!(!app.screen().enabled("Light")?);
+        assert!(app.screen().enabled("Regular")?);
+        assert!(app.screen().enabled("Bold")?);
+        app.wait_for("300 · unavailable")?;
+        // Choosing an available option closes the menu normally.
+        app.press("Regular")?;
+        app.wait_for("Draft weights 400 600")?;
+        wait_preview_weights(&mut app, 400, 700)?;
+
+        // Switching back to a multi-weight font clears the fallback state.
+        app.clear("id:prefs.family")?;
+        app.type_text("id:prefs.family", "JetBrains Mono")?;
+        wait_preview_weights(&mut app, 400, 600)?;
+        app.wait_for_gone("id:prefs.weight_note", std::time::Duration::from_secs(1))?;
+
+        // A single-weight font disables both weight selectors and uses its
+        // sole weight for both previews.
+        app.clear("id:prefs.family")?;
+        app.type_text("id:prefs.family", "Andale Mono")?;
+        wait_preview_weights(&mut app, 400, 400)?;
+        app.wait_for("id:prefs.weight_note")?;
+        app.wait_for("text:/only one weight/")?;
+        assert!(!app.screen().enabled("id:prefs.main_weight")?);
+        assert!(!app.screen().enabled("id:prefs.bold_weight")?);
         Ok(())
     }
 

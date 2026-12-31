@@ -50,7 +50,7 @@ pub(crate) use controller::{cancel_task, poll_host_events, refresh_catalog};
 pub(super) use custom_editor::{editor_workspace, show_source};
 pub(super) use editor::{
     EditorTarget, Target, byte_at, editor_menu, editor_menu_at, refactor_range, source_open,
-    syntax_decoration,
+    syntax_decoration, syntax_decoration_with_weight,
 };
 pub(super) use manager::{dialog_open, plugin_window};
 pub(crate) use settings::settings_page as settings_plugin_page;

@@ -4080,8 +4080,22 @@ mod tests {
         crate::workbench::apply_keymap(Default::default());
         crate::workbench::bind(false);
         store::seed_plugin_editor_arkts(
-            "const editorFontProbe = 1;\nconst secondProbe = 2;\nconst thirdProbe = 3;\n",
+            "const editorFontProbe = 1;\nconst secondProbe = 2;\nconst thirdProbe = 3;\nTODO boldProbe\n",
         );
+        let mut rules = open_deveco_core::model::TodoRules::default();
+        rules.rules[0].bold = true;
+        let pattern = rules.rules[0].pattern.clone();
+        let todo_path = std::path::PathBuf::from("active.ets");
+        store::todo::index().update(move |index| {
+            index.rules = Some(rules);
+            index.items = std::rc::Rc::new(vec![open_deveco_core::TodoMatch {
+                path: todo_path,
+                line: 4,
+                column: 1,
+                name: pattern,
+                text: "TODO boldProbe".into(),
+            }]);
+        });
         let action = |label: &'static str, id: &'static str, run: fn()| {
             crate::controls::secondary_button(label, run).test_id(id)
         };
@@ -4115,6 +4129,30 @@ mod tests {
                     }))
                     .child(action("Editor 14", "probe-editor-14", || {
                         store::quick_preference(|p| p.font_size = 14);
+                    }))
+                    .child(action("Font JetBrains", "probe-font-jetbrains", || {
+                        store::quick_preference(|p| p.editor_font = "JetBrains Mono".into());
+                    }))
+                    .child(action("Font Menlo", "probe-font-menlo", || {
+                        store::quick_preference(|p| p.editor_font = "Menlo".into());
+                    }))
+                    .child(action("Font default", "probe-font-default", || {
+                        store::quick_preference(|p| p.editor_font.clear());
+                    }))
+                    .child(action("Main 300", "probe-main-300", || {
+                        store::quick_preference(|p| p.font_weight = 300);
+                    }))
+                    .child(action("Main 400", "probe-main-400", || {
+                        store::quick_preference(|p| p.font_weight = 400);
+                    }))
+                    .child(action("Main 500", "probe-main-500", || {
+                        store::quick_preference(|p| p.font_weight = 500);
+                    }))
+                    .child(action("Bold 600", "probe-bold-600", || {
+                        store::quick_preference(|p| p.bold_font_weight = 600);
+                    }))
+                    .child(action("Bold 700", "probe-bold-700", || {
+                        store::quick_preference(|p| p.bold_font_weight = 700);
                     }))
                     .child(action("Split", "probe-split", || {
                         if let Some(index) = store::active_file_index() {
@@ -4191,6 +4229,55 @@ mod tests {
         app.press("视图")?;
         app.press("当前编辑器")?;
         app.press(command)
+    }
+
+    fn wait_editor_weights(app: &mut Headless, main: u16, bold: u16) -> Result<(), String> {
+        app.wait_until(
+            &format!("editor weights {main}/{bold}"),
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style("id:workspace-editor >> text:/editorFontProbe/")
+                    .is_ok_and(|style| style.font_weight == main)
+                    && screen
+                        .span_style("id:workspace-editor >> text:/TODO/")
+                        .is_ok_and(|style| style.font_weight == bold)
+            },
+        )
+    }
+
+    #[test]
+    fn editor_applies_configured_main_and_bold_font_weights_and_fallbacks() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TypographyHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).expect("editor font weights");
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("text:/editorFontProbe/")?;
+        wait_editor_weights(&mut app, 400, 700)?;
+
+        app.press("id:probe-font-jetbrains")?;
+        wait_editor_weights(&mut app, 400, 700)?;
+        app.press("id:probe-main-300")?;
+        wait_editor_weights(&mut app, 300, 700)?;
+        app.press("id:probe-bold-600")?;
+        wait_editor_weights(&mut app, 300, 600)?;
+        app.press("id:probe-main-500")?;
+        wait_editor_weights(&mut app, 500, 600)?;
+
+        // Menlo supports only regular/bold: the same fallback as the settings
+        // preview applies to the live editor.
+        app.press("id:probe-font-menlo")?;
+        wait_editor_weights(&mut app, 400, 700)?;
+
+        app.press("id:probe-font-jetbrains")?;
+        wait_editor_weights(&mut app, 500, 600)?;
+        app.press("id:probe-main-400")?;
+        app.press("id:probe-bold-700")?;
+        wait_editor_weights(&mut app, 400, 700)?;
+        app.press("id:probe-font-default")?;
+        wait_editor_weights(&mut app, 400, 700)?;
+        Ok(())
     }
 
     #[test]

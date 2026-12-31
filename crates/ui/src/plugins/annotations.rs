@@ -700,7 +700,7 @@ fn current(group: GroupId, serial: u64) -> bool {
     })
 }
 
-fn build_span_decoration(mark: &SpanMark) -> Option<EditorDecoration> {
+fn build_span_decoration(mark: &SpanMark, bold_weight: FontWeight) -> Option<EditorDecoration> {
     if mark.range.start == mark.range.end && !mark.legacy_gutter {
         return None;
     }
@@ -733,7 +733,7 @@ fn build_span_decoration(mark: &SpanMark) -> Option<EditorDecoration> {
         styled = true;
     }
     if mark.bold {
-        style = style.font_weight(FontWeight::BOLD);
+        style = style.font_weight(bold_weight);
         styled = true;
     }
     if let Some((underline, u_color)) = mark.underline {
@@ -781,15 +781,27 @@ fn build_virtual_decoration(v: &VirtualMark) -> EditorDecoration {
     d
 }
 
+#[cfg(test)]
 pub(crate) fn decorations_for(group: GroupId) -> Vec<EditorDecoration> {
+    decorations_for_weight(group, crate::editor::typography::bold_font_weight())
+}
+
+pub(crate) fn decorations_for_weight(
+    group: GroupId,
+    bold_weight: FontWeight,
+) -> Vec<EditorDecoration> {
+    let repeats = crate::editor::typography::weight_refresh_repeats(bold_weight);
     pane_map().with(|m| {
         let Some(state) = m.panes.get(&group) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for mark in &state.overlays.marks {
-            if let Some(span_dec) = build_span_decoration(mark) {
-                out.push(span_dec);
+            if let Some(span_dec) = build_span_decoration(mark, bold_weight) {
+                let copies = if mark.bold { 1 + repeats } else { 1 };
+                for _ in 0..copies {
+                    out.push(span_dec.clone());
+                }
             }
             if let Some(virt) = &mark.virtual_text {
                 out.push(build_virtual_decoration(virt));

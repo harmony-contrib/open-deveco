@@ -22,7 +22,7 @@ mod smart;
 pub(crate) mod status;
 pub mod tab_menu;
 pub(crate) mod templates;
-mod typography;
+pub(crate) mod typography;
 
 pub use pane::editor_pane;
 pub(crate) use typography::{CodeViewTypography, PaneEditorTypography, code_label_style};

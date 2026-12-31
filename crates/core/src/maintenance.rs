@@ -176,6 +176,12 @@ pub struct PortableEditorSettings {
     pub font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
+    /// Weight of the editor's main text. Missing in older exports.
+    #[serde(default = "default_editor_font_weight")]
+    pub font_weight: u16,
+    /// Weight of bold editor text. Missing in older exports.
+    #[serde(default = "default_bold_font_weight")]
+    pub bold_font_weight: u16,
     pub tab_width: u8,
     pub spaces: bool,
     pub wrap: bool,
@@ -190,6 +196,14 @@ pub struct PortableEditorSettings {
 pub struct PortableWorkspaceSettings {
     pub breadcrumbs: crate::BreadcrumbPosition,
     pub breadcrumb_members: bool,
+}
+
+fn default_editor_font_weight() -> u16 {
+    crate::model::DEFAULT_FONT_WEIGHT
+}
+
+fn default_bold_font_weight() -> u16 {
+    crate::model::DEFAULT_BOLD_FONT_WEIGHT
 }
 
 impl From<&crate::IdePreferences> for PortableIdeSettings {
@@ -207,6 +221,8 @@ impl From<&crate::IdePreferences> for PortableIdeSettings {
                 font: p.editor_font.clone(),
                 font_size: p.font_size,
                 line_height_percent: p.line_height_percent,
+                font_weight: p.font_weight,
+                bold_font_weight: p.bold_font_weight,
                 tab_width: p.tab_width,
                 spaces: p.spaces,
                 wrap: p.wrap,
@@ -242,6 +258,8 @@ impl PortableIdeSettings {
             prefs.editor_font.clone_from(&editor.font);
             prefs.font_size = editor.font_size;
             prefs.line_height_percent = editor.line_height_percent;
+            prefs.font_weight = editor.font_weight;
+            prefs.bold_font_weight = editor.bold_font_weight;
             prefs.tab_width = editor.tab_width;
             prefs.spaces = editor.spaces;
             prefs.wrap = editor.wrap;
@@ -260,6 +278,29 @@ impl PortableIdeSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_editor_weights_preserve_legacy_defaults() {
+        let legacy: PortableIdeSettings = serde_json::from_str(
+            r#"{"version":1,"editor":{"font":"Menlo","font_size":14,"line_height_percent":150,"tab_width":2,"spaces":true,"wrap":false,"ligatures":false,"spell_enabled":true,"inlay_hints":true,"inline_debug_values":true}}"#,
+        )
+        .unwrap();
+        let editor = legacy.editor.unwrap();
+        assert_eq!(editor.font_weight, crate::model::DEFAULT_FONT_WEIGHT);
+        assert_eq!(
+            editor.bold_font_weight,
+            crate::model::DEFAULT_BOLD_FONT_WEIGHT
+        );
+        let prefs = crate::IdePreferences {
+            font_weight: 300,
+            bold_font_weight: 600,
+            ..Default::default()
+        };
+        let mut restored = crate::IdePreferences::default();
+        PortableIdeSettings::from(&prefs).apply_to(&mut restored);
+        assert_eq!(restored.font_weight, 300);
+        assert_eq!(restored.bold_font_weight, 600);
+    }
 
     #[test]
     fn survey_url_requires_a_controlled_https_endpoint() {

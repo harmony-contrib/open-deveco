@@ -541,7 +541,11 @@ fn utf16_byte_offset(line: &str, start_utf16: u32) -> Option<usize> {
 
 // Reuse the indexed matches instead of running pattern searches in a render pass.
 // Only apply a decoration when the indexed text still matches the editor buffer.
-fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecoration> {
+fn todo_decorations(
+    path: &std::path::Path,
+    content: &str,
+    bold_weight: FontWeight,
+) -> Vec<EditorDecoration> {
     store::todo::index().with(|index| {
         let Some(rules) = &index.rules else {
             return Vec::new();
@@ -593,7 +597,14 @@ fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecorati
                         .ok()
                         .map(|color| (rule.effect, color)),
                 };
-                decorations.push(plugins::syntax_decoration(span, style));
+                let decoration = plugins::syntax_decoration_with_weight(span, style, bold_weight);
+                // The editor caches row spans by content; repeat the bold
+                // decoration per weight step so rows rebuild when the
+                // configured bold weight changes without altering the look.
+                let repeats = super::typography::weight_refresh_repeats(bold_weight);
+                for _ in 0..=repeats {
+                    decorations.push(decoration.clone());
+                }
             }
             if lines.is_empty() {
                 break;
@@ -1242,9 +1253,11 @@ fn code_editor_pane(
     let syntax_viewport = signal((0, 127));
     let syntax = target.syntax(display, syntax_viewport);
     let simplified = computed(move || store::banners::simplified(group));
+    let typography = super::typography::editor_typography();
     let todo = computed(move || {
+        let bold_weight = typography.get().1;
         path.get()
-            .map(|file| todo_decorations(&file, &display.get()))
+            .map(|file| todo_decorations(&file, &display.get(), bold_weight))
             .unwrap_or_default()
     });
     let coverage = store::coverage_decorations(group);
@@ -1514,7 +1527,10 @@ fn code_editor_pane(
                             }
                             decorations.extend(store::semantic_decorations(group));
                             decorations.extend(todo.get());
-                            decorations.extend(plugins::annotations::decorations_for(group));
+                            decorations.extend(plugins::annotations::decorations_for_weight(
+                                group,
+                                typography.get().1,
+                            ));
                             decorations.extend(super::navigation::marks(group));
                             if active() {
                                 decorations.extend(store::rename_ranges().into_iter().map(|r| {
@@ -2785,7 +2801,7 @@ mod debug_gutter_tests {
                                 .unwrap_or_default();
                             let content = store::active_content();
                             let ch = utf16_char_at(&content, caret).unwrap_or('?');
-                            let ranges = todo_decorations(&target_path, &content)
+                            let ranges = todo_decorations(&target_path, &content, FontWeight::BOLD)
                                 .into_iter()
                                 .map(|d| {
                                     format!(
@@ -2829,8 +2845,12 @@ mod debug_gutter_tests {
                                     },
                                 ]);
                             });
-                            let count =
-                                todo_decorations(&stale_path, &store::active_content()).len();
+                            let count = todo_decorations(
+                                &stale_path,
+                                &store::active_content(),
+                                FontWeight::BOLD,
+                            )
+                            .len();
                             store::quick_preference(|p| p.customization.todo = None);
                             snapshot.set(format!("StaleDecos {count}"));
                         },

@@ -5,6 +5,11 @@ pub use editor::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+/// CSS/OpenType weight used for the editor's main text by default.
+pub const DEFAULT_FONT_WEIGHT: u16 = 400;
+/// CSS/OpenType weight used for bold editor text and syntax tokens by default.
+pub const DEFAULT_BOLD_FONT_WEIGHT: u16 = 700;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PullStrategy {
     Configured,
@@ -209,6 +214,10 @@ pub struct IdePreferences {
     pub editor_font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
+    /// Editor text weight selected in the Font page's typography settings.
+    pub font_weight: u16,
+    /// Weight for bold editor text and bold syntax tokens.
+    pub bold_font_weight: u16,
     pub tab_width: u8,
     pub spaces: bool,
     pub wrap: bool,
@@ -282,6 +291,8 @@ impl Default for IdePreferences {
             editor_font: String::new(),
             font_size: 14,
             line_height_percent: 150,
+            font_weight: DEFAULT_FONT_WEIGHT,
+            bold_font_weight: DEFAULT_BOLD_FONT_WEIGHT,
             tab_width: 2,
             spaces: true,
             wrap: false,
@@ -485,6 +496,22 @@ mod interface_tests {
         assert_eq!(old.font_size, 16);
         assert!(!old.notifications.do_not_disturb);
         assert!(old.notifications.muted_groups.is_empty());
+    }
+
+    #[test]
+    fn font_weights_default_and_round_trip_backward_compatibly() {
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert_eq!(old.font_weight, DEFAULT_FONT_WEIGHT);
+        assert_eq!(old.bold_font_weight, DEFAULT_BOLD_FONT_WEIGHT);
+        let prefs = IdePreferences {
+            font_weight: 300,
+            bold_font_weight: 600,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.font_weight, 300);
+        assert_eq!(restored.bold_font_weight, 600);
     }
 
     #[test]
