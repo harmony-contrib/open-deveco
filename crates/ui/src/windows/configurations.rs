@@ -3477,4 +3477,112 @@ mod tests {
         app.wait_for_gone("id:hvigor-task-picker", gone)?;
         Ok(())
     }
+    #[component]
+    fn UnsupportedTargetPickerHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let root = std::env::temp_dir().join("open-deveco-test-before-launch-targets");
+            profiles::seed_profiles_for_test(
+                open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root,
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![],
+                    products: vec![],
+                    build_modes: vec![],
+                },
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        open_deveco_core::RunConfiguration {
+                            name: "entry".into(),
+                            ..Default::default()
+                        },
+                        open_deveco_core::RunConfiguration {
+                            name: "Build".into(),
+                            kind: open_deveco_core::RunConfigurationKind::HvigorTask,
+                            hvigor_task: "assembleApp".into(),
+                            ..Default::default()
+                        },
+                        open_deveco_core::RunConfiguration {
+                            name: "Attach".into(),
+                            kind: open_deveco_core::RunConfigurationKind::Attach,
+                            ..Default::default()
+                        },
+                    ],
+                    active: 0,
+                },
+            );
+        });
+        configuration_target_harness_body()
+    }
+
+    #[test]
+    fn before_launch_configuration_picker_disables_unsupported_and_persists_selection()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<UnsupportedTargetPickerHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:open-config-targets")?;
+        app.press("id:open-config-targets")?;
+        app.wait_for("id:before-launch-add")?;
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-config")?;
+        app.press("id:before-launch-add-config")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("text:/steps=0 first=none picker=editing=new selected=/")?;
+
+        // Supported configurations are selectable; interactive or asynchronous
+        // kinds are disabled with an explanation.
+        assert!(app.screen().enabled("id:configuration-choice.0")?);
+        assert!(!app.screen().enabled("id:configuration-choice.1")?);
+        app.wait_for("id:configuration-reason.1")?;
+        app.wait_for("text:/cannot run as a Before-Launch step/")?;
+        assert!(!app.screen().enabled("id:configuration-picker-ok")?);
+        app.press("id:configuration-choice.0")?;
+        app.wait_for("text:/picker=editing=new selected=Build/")?;
+        assert!(app.screen().enabled("id:configuration-picker-ok")?);
+
+        // Cancelling keeps the draft unchanged.
+        app.press("id:configuration-picker-cancel")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=0 first=none picker=closed/")?;
+
+        // Confirming inserts the chosen configuration and persists its name.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-config")?;
+        app.press("id:before-launch-add-config")?;
+        app.wait_for("id:configuration-picker")?;
+        app.press("id:configuration-choice.0")?;
+        app.press("id:configuration-picker-ok")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+        app.wait_for("text:/steps=1 first=config:Build picker=closed/")?;
+        app.wait_for("text:/Run Another Configuration: Build/")?;
+
+        // Existing rows reopen the picker with their current target selected.
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:configuration-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=Build/")?;
+        app.press("id:configuration-picker-cancel")?;
+        app.wait_for_gone("id:configuration-picker", gone)?;
+
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        {
+            let recorded = saved.lock().unwrap();
+            let last = recorded.last().expect("persisted configuration");
+            assert_eq!(
+                last.items[0].before_launch,
+                vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                    name: "Build".into(),
+                }]
+            );
+        }
+        Ok(())
+    }
 }
