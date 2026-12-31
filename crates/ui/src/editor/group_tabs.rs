@@ -104,10 +104,10 @@ fn close_button(
     tab: Tab,
     title: Memo<SharedString>,
     active: Memo<bool>,
-    dirty: Memo<bool>,
+    marked: Memo<bool>,
     hovered: Signal<bool>,
 ) -> impl IntoElement {
-    let dot = move || dirty.get() && !hovered.get();
+    let dot = move || marked.get() && !hovered.get();
     nsh_base::button()
         .test_id(&tab_id(tab.group, &format!("close-tab-{}", tab.index)))
         .accessibility_label(move || {
@@ -115,7 +115,7 @@ fn close_button(
         })
         .tooltip(controls::hint_tooltip_with_shortcut("editor.close_tab"))
         .style_when(
-            move || !active.get() && !hovered.get() && !dirty.get(),
+            move || !active.get() && !hovered.get() && !marked.get(),
             |s| s.opacity(0.),
         )
         .on_press(move || tab.close())
@@ -136,14 +136,15 @@ fn close_button(
 
 /// Reserve the close-button slot when the button is hidden so dirty
 /// indicators and title bounds stay stable across edits and preference changes.
-fn hidden_close_status(group: GroupId, dirty: Memo<bool>) -> impl IntoElement {
+/// The slot stays reserved even while the modified marker is hidden.
+fn hidden_close_status(group: GroupId, marked: Memo<bool>) -> impl IntoElement {
     view()
         .w(px(18.))
         .h(px(18.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .child(when(move || dirty.get(), move || unsaved_dot(group)))
+        .child(when(move || marked.get(), move || unsaved_dot(group)))
 }
 
 fn horizontal_tab_row_height() -> f32 {
@@ -235,6 +236,9 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         }
     });
     let dirty = computed(move || store::is_tab_dirty(index));
+    let mark_modified =
+        computed(move || store::editor_pref(|p| p.editor_options.editor_tabs.mark_modified));
+    let marked = computed(move || dirty.get() && mark_modified.get());
     let title = computed(move || store::tab_title(index));
     let language = computed(move || store::tab_language(index));
     let close_position = computed(move || {
@@ -293,7 +297,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                 view()
                     .pl_1p5()
                     .flex_shrink_0()
-                    .child(close_button(tab, title, active, dirty, hovered))
+                    .child(close_button(tab, title, active, marked, hovered))
             },
         ))
         .child(
@@ -302,6 +306,9 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                 .role(AccessibilityRole::Tab)
                 .accessible(true)
                 .label(move || title.get())
+                .optional_accessibility_description(move || {
+                    (dirty.get() && !mark_modified.get()).then(|| tr("editor.unsaved")())
+                })
                 .focusable(true)
                 .accessibility_state(move || AccessibilityState {
                     selected: active.get(),
@@ -379,11 +386,11 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         )
         .child(when(
             move || close_position.get() == CloseButtonPosition::Right,
-            move || close_button(tab, title, active, dirty, hovered),
+            move || close_button(tab, title, active, marked, hovered),
         ))
         .child(when(
             move || close_position.get() == CloseButtonPosition::None,
-            move || hidden_close_status(group, dirty),
+            move || hidden_close_status(group, marked),
         ))
         .child(when(
             move || active.get(),
@@ -1677,6 +1684,12 @@ mod tests {
         });
     }
 
+    fn set_mark_modified(show: bool) {
+        store::quick_preference(move |p| {
+            p.editor_options.editor_tabs.mark_modified = show;
+        });
+    }
+
     #[component]
     fn CloseButtonHarness() -> impl IntoElement {
         crate::projects::test_scope();
@@ -1716,6 +1729,12 @@ mod tests {
                     .child(crate::controls::secondary_button("Edit Split", || {
                         store::focus_group(GroupId::SPLIT);
                         store::update_active_content("edited".into());
+                    }))
+                    .child(crate::controls::secondary_button("Mark Off", || {
+                        set_mark_modified(false)
+                    }))
+                    .child(crate::controls::secondary_button("Mark On", || {
+                        set_mark_modified(true)
                     })),
             )
             .child(text(|| {
@@ -1731,6 +1750,14 @@ mod tests {
                     "focus {} active {:?}",
                     store::focused_group().index(),
                     store::active_file_index()
+                )
+            }))
+            .child(text(|| {
+                format!(
+                    "mark {} dirty {} {}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.mark_modified) as u8,
+                    store::is_tab_dirty(0) as u8,
+                    store::is_tab_dirty(2) as u8
                 )
             }))
             .child(crate::editor::editor_pane())
@@ -1873,6 +1900,78 @@ mod tests {
         app.wait_for("focus 1 active Some(2)")?;
         app.press_key("cmd+w")?;
         app.wait_for("close None tabs [0] []")?;
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_mark_keeps_dirty_state_alignment_and_accessibility_in_split_panes()
+    -> Result<(), String> {
+        let mut app = start_close_button_harness()?;
+        app.wait_for("mark 1 dirty 0 0")?;
+        app.press("Edit Primary")?;
+        app.press("Edit Split")?;
+        app.wait_for("mark 1 dirty 1 1")?;
+        app.wait_for("id:tab-unsaved")?;
+        app.wait_for("id:split-tab-unsaved")?;
+
+        for position in ["Right", "Left", "None"] {
+            app.press(&format!("Close {position}"))?;
+            app.wait_for(&format!("close {position} tabs [0, 1] [2]"))?;
+            app.press("Mark On")?;
+            app.wait_for("mark 1 dirty 1 1")?;
+            app.wait_for("id:tab-unsaved")?;
+            app.wait_for("id:split-tab-unsaved")?;
+            let title = bounds_of(&app, "id:tab-title-0")?;
+            let split_title = bounds_of(&app, "id:split-tab-title-2")?;
+            let tab = app
+                .screen()
+                .accessibility(Some("id:editor-tab-0"))?
+                .unwrap();
+            assert_eq!(tab.role, Some(AccessibilityRole::Tab));
+            assert!(!tab.name.is_empty());
+
+            app.press("Mark Off")?;
+            app.wait_for("mark 0 dirty 1 1")?;
+            app.wait_for_gone("id:tab-unsaved", std::time::Duration::from_secs(1))?;
+            app.wait_for_gone("id:split-tab-unsaved", std::time::Duration::from_secs(1))?;
+            assert_eq!(title, bounds_of(&app, "id:tab-title-0")?);
+            assert_eq!(split_title, bounds_of(&app, "id:split-tab-title-2")?);
+            assert_eq!(
+                app.screen()
+                    .accessibility_description("id:editor-tab-0")?
+                    .as_deref(),
+                Some("Unsaved changes"),
+                "{position}: hidden marker keeps dirty accessibility state"
+            );
+            assert_eq!(
+                app.screen()
+                    .accessibility_description("id:split-editor-tab-2")?
+                    .as_deref(),
+                Some("Unsaved changes")
+            );
+            assert!(
+                app.screen()
+                    .accessibility_state("id:split-editor-tab-2")?
+                    .selected,
+                "{position}: hidden marker keeps the selected tab state"
+            );
+            let tab = app
+                .screen()
+                .accessibility(Some("id:editor-tab-0"))?
+                .unwrap();
+            assert_eq!(tab.role, Some(AccessibilityRole::Tab));
+            assert!(!tab.name.is_empty());
+            app.press("Mark On")?;
+            app.wait_for("mark 1 dirty 1 1")?;
+            app.wait_for("id:tab-unsaved")?;
+            app.wait_for("id:split-tab-unsaved")?;
+            assert_eq!(title, bounds_of(&app, "id:tab-title-0")?);
+            assert_eq!(split_title, bounds_of(&app, "id:split-tab-title-2")?);
+            assert_eq!(
+                app.screen().accessibility_description("id:editor-tab-0")?,
+                None
+            );
+        }
         Ok(())
     }
 

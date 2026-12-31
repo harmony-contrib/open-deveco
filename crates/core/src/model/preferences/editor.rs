@@ -258,6 +258,9 @@ pub struct EditorTabs {
     pub layout: TabsLayout,
     pub position: TabPosition,
     pub close_button_position: CloseButtonPosition,
+    /// Show a dot marking modified tabs. Hiding the marker only changes its
+    /// visibility; unsaved state and close confirmation stay active.
+    pub mark_modified: bool,
     pub icons: bool,
     pub extensions: bool,
     pub parent_on_duplicate: bool,
@@ -308,6 +311,7 @@ impl Default for EditorTabs {
             layout: TabsLayout::Scroll,
             position: TabPosition::Top,
             close_button_position: CloseButtonPosition::Right,
+            mark_modified: true,
             icons: true,
             extensions: true,
             parent_on_duplicate: true,
@@ -629,11 +633,13 @@ mod tests {
             CloseButtonPosition::Right
         );
         assert_eq!(options.editor_tabs.limit, 30);
+        assert!(options.editor_tabs.mark_modified);
         let legacy_tabs: EditorTabs = serde_json::from_str("{}").unwrap();
         assert_eq!(
             legacy_tabs.close_button_position,
             CloseButtonPosition::Right
         );
+        assert!(legacy_tabs.mark_modified);
         for value in [
             CloseButtonPosition::Left,
             CloseButtonPosition::Right,
@@ -690,6 +696,8 @@ mod tests {
         let legacy_tabs: EditorTabs = serde_json::from_str(r#"{"position":"Top"}"#).unwrap();
         assert!(!legacy_tabs.pinned_separate_row);
         assert!(!legacy_tabs.pinned_row_enabled());
+        tabs.mark_modified = false;
+        assert!(!tabs.mark_modified);
         tabs.pinned_separate_row = true;
         for position in [TabPosition::Top, TabPosition::Bottom] {
             tabs.position = position;
