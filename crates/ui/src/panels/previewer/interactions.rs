@@ -6,10 +6,16 @@ use nsh_core::{
 };
 use nsh_engine::{EngineConfig, Size};
 use nsh_testing::{Headless, TouchAction, TouchPointer};
-use open_deveco_core::{AppServices, CoreResult, PreviewService};
+use open_deveco_core::{
+    AppServices, CoreError, CoreResult, OutlineSymbol, PreviewService, ProjectInfo, ProjectService,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 fn setup() {
@@ -284,4 +290,233 @@ fn narrow_multi_device_grid_keeps_controls_and_settings_reachable() -> Result<()
     );
     ui.press("id:preview.settings-close")?;
     ui.wait_for_gone("id:preview.settings", Duration::from_secs(1))
+}
+
+struct PreviewProject {
+    inner: Arc<dyn ProjectService>,
+    presets: Mutex<Vec<PreviewPreset>>,
+    persist: AtomicBool,
+    saves: AtomicUsize,
+}
+
+impl PreviewProject {
+    fn new() -> Self {
+        Self {
+            inner: crate::services::test_services().project,
+            presets: Mutex::new(Vec::new()),
+            persist: AtomicBool::new(false),
+            saves: AtomicUsize::new(0),
+        }
+    }
+    fn allow_persistence(&self, allow: bool) {
+        self.persist.store(allow, Ordering::SeqCst);
+    }
+    fn saved(&self) -> Vec<PreviewPreset> {
+        self.presets.lock().unwrap().clone()
+    }
+    fn saves(&self) -> usize {
+        self.saves.load(Ordering::SeqCst)
+    }
+}
+
+impl ProjectService for PreviewProject {
+    fn name(&self) -> &'static str {
+        "preview-test-project"
+    }
+    fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+        self.inner.detect_project(root)
+    }
+    fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+        self.inner.list_recent_projects()
+    }
+    fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
+        self.inner.save_recent_project(project)
+    }
+    fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+        self.inner.list_project_files(root)
+    }
+    fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
+        self.inner.read_project_file(file_path)
+    }
+    fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
+        self.inner.write_project_file(file_path, content)
+    }
+    fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
+        self.inner.rename_project_file(old_path, new_path)
+    }
+    fn create_project_entry(
+        &self,
+        workspace_root: &Path,
+        relative_path: &Path,
+        is_dir: bool,
+    ) -> CoreResult<()> {
+        self.inner
+            .create_project_entry(workspace_root, relative_path, is_dir)
+    }
+    fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()> {
+        self.inner
+            .delete_project_entry(workspace_root, relative_path)
+    }
+    fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+        self.inner.index_resources(workspace_root)
+    }
+    fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
+        self.inner.extract_outline(file_path, content)
+    }
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        self.inner.load_toolchain_settings()
+    }
+    fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+        self.inner.save_toolchain_settings(settings)
+    }
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        self.inner.load_ui_locale()
+    }
+    fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        self.inner.save_ui_locale(locale)
+    }
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        self.inner.load_log_level()
+    }
+    fn save_log_level(&self, level: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+        self.inner.save_log_level(level)
+    }
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        self.inner.detect_toolchain_settings()
+    }
+    fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
+        self.inner.watch_workspace(workspace_root)
+    }
+    fn take_workspace_changed(&self) -> bool {
+        self.inner.take_workspace_changed()
+    }
+    fn resolve_resource(
+        &self,
+        workspace_root: &Path,
+        resource_expr: &str,
+    ) -> CoreResult<Option<String>> {
+        self.inner.resolve_resource(workspace_root, resource_expr)
+    }
+    fn preview_presets(&self, _root: &Path) -> CoreResult<Vec<PreviewPreset>> {
+        Ok(self.saved())
+    }
+    fn save_preview_presets(&self, _root: &Path, presets: &[PreviewPreset]) -> CoreResult<()> {
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        if !self.persist.load(Ordering::SeqCst) {
+            return Err(CoreError::NotImplemented("preview profiles"));
+        }
+        *self.presets.lock().unwrap() = presets.to_vec();
+        Ok(())
+    }
+}
+
+fn install_preview_project(project: Arc<PreviewProject>) -> Restore {
+    let original = app_services();
+    let mut services = crate::services::test_services();
+    services.project = project;
+    set_app_services(services);
+    Restore(original)
+}
+
+fn open_new_profile(ui: &mut Headless) -> Result<(), String> {
+    ui.wait_for("id:preview.devices")?;
+    ui.press("id:preview.devices")?;
+    ui.wait_for("id:profiles.new")?;
+    ui.press("id:profiles.new")?;
+    ui.wait_for("id:profiles.name")
+}
+
+#[test]
+fn profile_form_revalidates_edits_and_shows_save_failure_in_place() -> Result<(), String> {
+    let project = Arc::new(PreviewProject::new());
+    let _restore = install_preview_project(project.clone());
+    let mut ui = start_controls();
+    open_new_profile(&mut ui)?;
+
+    // Empty ID: submitting shows validation and keeps the form open.
+    ui.press("id:profiles.ok")?;
+    ui.wait_for("id:profiles.error")?;
+    let invalid = "Enter a unique ID, 20–3000 px per side, 120–640 DPI and a radius up to half the shorter side.";
+    assert!(ui.screen().shows(invalid), "{:?}", ui.screen().texts());
+    assert_eq!(ui.screen().input_text("id:profiles.name")?, Some(""));
+
+    // Correcting the ID updates validation immediately and clears the stale error.
+    ui.type_text("id:profiles.name", "Lab")?;
+    ui.wait_for_gone("id:profiles.error", Duration::from_secs(1))?;
+    assert_eq!(ui.screen().input_text("id:profiles.name")?, Some("Lab"));
+    assert_eq!(project.saves(), 0);
+
+    // Switching the device type updates the draft fields in the open form.
+    ui.press("Phone")?;
+    ui.wait_for("Tablet")?;
+    ui.press("Tablet")?;
+    ui.wait_until("Tablet dimensions", Duration::from_secs(1), |screen| {
+        screen.input_text("id:profiles.width").ok().flatten() == Some("2560")
+            && screen.input_text("id:profiles.height").ok().flatten() == Some("1600")
+            && screen.input_text("id:profiles.dpi").ok().flatten() == Some("400")
+    })?;
+    assert!(!ui.screen().matches("id:profiles.error")?);
+
+    // A non-persistable service fails the save: the draft stays open with the reason.
+    ui.press("id:profiles.ok")?;
+    let reason = "feature not implemented: preview profiles";
+    ui.wait_until("save failure shown", Duration::from_secs(1), |screen| {
+        screen.matches("id:profiles.error") == Ok(true) && screen.shows(reason)
+    })?;
+    assert_eq!(project.saves(), 1);
+    assert!(project.saved().is_empty());
+    assert_eq!(ui.screen().input_text("id:profiles.name")?, Some("Lab"));
+    assert_eq!(ui.screen().input_text("id:profiles.width")?, Some("2560"));
+    assert_eq!(ui.screen().input_text("id:profiles.height")?, Some("1600"));
+    assert_eq!(ui.screen().input_text("id:profiles.dpi")?, Some("400"));
+    assert!(ui.screen().matches("id:profiles.manager")?);
+    Ok(())
+}
+
+#[test]
+fn profile_form_retains_draft_after_save_failure_and_succeeds_on_retry() -> Result<(), String> {
+    let project = Arc::new(PreviewProject::new());
+    let _restore = install_preview_project(project.clone());
+    let mut ui = start_controls();
+    open_new_profile(&mut ui)?;
+
+    ui.type_text("id:profiles.name", "Lab")?;
+    ui.press("Phone")?;
+    ui.wait_for("Tablet")?;
+    ui.press("Tablet")?;
+    ui.wait_until("Tablet dimensions", Duration::from_secs(1), |screen| {
+        screen.input_text("id:profiles.width").ok().flatten() == Some("2560")
+    })?;
+
+    ui.press("id:profiles.ok")?;
+    let reason = "feature not implemented: preview profiles";
+    ui.wait_until("save failure shown", Duration::from_secs(1), |screen| {
+        screen.matches("id:profiles.error") == Ok(true) && screen.shows(reason)
+    })?;
+    assert_eq!(project.saves(), 1);
+    assert_eq!(ui.screen().input_text("id:profiles.name")?, Some("Lab"));
+
+    // Retrying after persistence becomes available saves the retained draft and closes.
+    project.allow_persistence(true);
+    ui.press("id:profiles.ok")?;
+    ui.wait_for_gone("id:profiles.name", Duration::from_secs(1))?;
+    assert_eq!(project.saves(), 2);
+    let saved = project.saved();
+    let profile = saved
+        .iter()
+        .find(|preset| preset.id == "Lab")
+        .expect("saved profile");
+    assert_eq!(
+        profile.profile.device,
+        open_deveco_core::PreviewDevice::Tablet
+    );
+    assert_eq!(profile.profile.width, 2560);
+    assert_eq!(profile.profile.height, 1600);
+    assert_eq!(profile.profile.dpi, 400);
+
+    // The saved profile is listed and can be reopened without stale errors.
+    ui.wait_for("Lab")?;
+    let row = ui.screen().layout("id:profiles.manager")?.unwrap();
+    assert!(!row.clipped);
+    Ok(())
 }
