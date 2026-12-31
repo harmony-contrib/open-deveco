@@ -24,6 +24,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         SettingsPage::LiveTemplates => &[
             "customization.abbreviation",
             "customization.expand",
+            "customization.reformat_style",
             "customization.context",
             "customization.group",
             "customization.live_template",

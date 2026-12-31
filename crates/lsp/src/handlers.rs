@@ -512,6 +512,7 @@ impl LspManager {
                     body,
                     contexts: detected.clone(),
                     variables: Vec::new(),
+                    reformat: false,
                 });
             }
         }

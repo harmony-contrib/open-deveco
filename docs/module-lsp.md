@@ -369,7 +369,7 @@ Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附�
 
 ## Postfix 补全、实时模板与 ArkUI 智能编辑
 
-`postfix` 模块提供 `.if`、`.else`、`.for`、`.fori`、`.forof`、`.log`、`.var`、`.let`、`.const`、`.return`、`.await`、`.not`、`.null`、`.nn` 等后缀补全，支持成员链、调用链与下标接收者，并允许用户在自定义偏好中通过 `$EXPR$` 覆盖或追加模板。补全列表在输入 `.` 后同时给出当前接收者的后缀候选。`templates` 模块实现多语境实时模板运行时，支持 `$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$`、`$PROJECT_NAME$`、`$$` 转义以及 `${1:默认值}` / `$1` / `$0` 制表位；自定义模板的 `$VAR$` 变量按配置的默认值展开并依照变量停靠顺序生成制表位，重复变量共享同一制表位索引，转义美元不参与变量替换。默认模板覆盖 ArkUI 页面、ArkUI 组件、ArkTS 类、接口、函数、语句、表达式与 TypeScript 八个语境组，自定义实时模板按语言合并到同一目录。`statement` 模块实现 Complete Current Statement，根据未闭合定界符补全括号、花括号与分号，并在控制语句或代码块后换入缩进行。
+`postfix` 模块提供 `.if`、`.else`、`.for`、`.fori`、`.forof`、`.log`、`.var`、`.let`、`.const`、`.return`、`.await`、`.not`、`.null`、`.nn` 等后缀补全，支持成员链、调用链与下标接收者，并允许用户在自定义偏好中通过 `$EXPR$` 覆盖或追加模板。补全列表在输入 `.` 后同时给出当前接收者的后缀候选。`templates` 模块实现多语境实时模板运行时，支持 `$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$`、`$PROJECT_NAME$`、`$$` 转义以及 `${1:默认值}` / `$1` / `$0` 制表位；自定义模板的 `$VAR$` 变量按配置的默认值展开并依照变量停靠顺序生成制表位，重复变量共享同一制表位索引，转义美元不参与变量替换。默认模板覆盖 ArkUI 页面、ArkUI 组件、ArkTS 类、接口、函数、语句、表达式与 TypeScript 八个语境组，自定义实时模板按语言合并到同一目录，并携带其 `reformat` 偏好供编辑器和模板目录插入路径使用。`statement` 模块实现 Complete Current Statement，根据未闭合定界符补全括号、花括号与分号，并在控制语句或代码块后换入缩进行。
 
 `source` 模块新增 ArkUI `Wrap With`（`Column` / `Row` / `Stack` / `Flex` / `Scroll` / `If` / `ForEach` / `@Builder`）与 `Remove Wrap`，选择或光标所在的组件树经解析模型确认后包裹或剥离容器。`Generate ArkTSDoc` 为类、组件、接口、方法或属性生成含 `@param` / `@returns` 的文档注释；`Introduce Parameter Object` 将方法参数替换为接口对象并更新方法体内的引用；`Apply Code Linter Code Style` 应用全部 Code Linter 快速修复；`Create Resource` 支持显式选择 `string` / `color` / `float` 类型与限定词目录，写入对应 `element/<kind>.json` 并原位替换为 `$r('app.<kind>.<name>')`。以上动作同时作为编辑器 `Alt+Enter` 意图和重构/生成菜单入口暴露。
 

@@ -553,6 +553,7 @@ pub fn builtin_templates() -> Vec<LiveTemplateItem> {
             body: (*body).into(),
             contexts: contexts.to_vec(),
             variables: Vec::new(),
+            reformat: false,
         })
         .collect()
 }
@@ -816,6 +817,7 @@ pub fn live_template_catalog(
             body: template.text.clone(),
             contexts: contexts.clone(),
             variables: effective_template_variables(&template.text, &template.variables),
+            reformat: template.reformat,
         });
     }
     items.sort_by(|a, b| a.abbreviation.cmp(&b.abbreviation));
@@ -1002,6 +1004,7 @@ mod tests {
                 text: text.into(),
                 enabled: true,
                 key: None,
+                reformat: true,
                 variables: Vec::new(),
             }
         };
@@ -1019,6 +1022,11 @@ mod tests {
         let pos = TextPosition { line: 1, column: 2 };
         let ets = live_template_catalog(Path::new("Main.ets"), source, pos, &custom);
         assert!(ets.iter().any(|t| t.abbreviation == "mine"));
+        assert!(
+            ets.iter()
+                .find(|t| t.abbreviation == "mine")
+                .is_some_and(|t| t.reformat)
+        );
         assert!(ets.iter().any(|t| t.abbreviation == "every"));
         assert!(!ets.iter().any(|t| t.abbreviation == "nope"));
         assert!(!ets.iter().any(|t| t.abbreviation == "unset"));

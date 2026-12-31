@@ -69,6 +69,9 @@ pub struct LiveTemplateItem {
     /// User-defined `$NAME$` defaults and dock order for custom templates.
     #[serde(default)]
     pub variables: Vec<super::customization::LiveTemplateVariable>,
+    /// Reformat the expanded text with the document's code style.
+    #[serde(default)]
+    pub reformat: bool,
 }
 
 /// Runtime values substituted into `$NAME$` variables.

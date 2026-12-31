@@ -712,6 +712,14 @@ pub(super) fn live() -> impl IntoElement {
                         ),
                     ))
                     .child(
+                        option_checkbox(
+                            "customization.reformat_style",
+                            move || current.get().reformat,
+                            move |v| current.update(|t| t.reformat = v),
+                        )
+                        .test_id("customization.reformat"),
+                    )
+                    .child(
                         row()
                             .justify_between()
                             .child(
