@@ -152,6 +152,10 @@ mod tests {
                 },
             )]
             .into(),
+            ide_inspection_profiles: open_deveco_core::model::IdeInspectionProfiles {
+                named: [("Shared".into(), Default::default())].into(),
+                ..Default::default()
+            },
             git: "/private/git".into(),
             http_proxy: "http://secret@example.com".into(),
             terminal_env: [("TOKEN".into(), "secret".into())].into(),
@@ -173,6 +177,8 @@ mod tests {
                     "secret",
                     "agc_cli",
                     "inspection_profiles",
+                    "ide_inspection_profiles",
+                    "Shared",
                     "project_disable_new",
                     "named_disable_new",
                     "disable_new",
@@ -188,6 +194,10 @@ mod tests {
             let mut local = IdePreferences {
                 git: "/local/git".into(),
                 inspection_profiles: [("/local/project".into(), Default::default())].into(),
+                ide_inspection_profiles: open_deveco_core::model::IdeInspectionProfiles {
+                    named: [("Local".into(), Default::default())].into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             transfer.apply_to(&mut local);
@@ -198,12 +208,14 @@ mod tests {
                     .inspection_profiles
                     .contains_key(Path::new("/local/project"))
             );
+            assert!(local.ide_inspection_profiles.named.contains_key("Local"));
             PortableIdeSettings::from(&IdePreferences::default()).apply_to(&mut local);
             assert!(
                 local
                     .inspection_profiles
                     .contains_key(Path::new("/local/project"))
             );
+            assert!(local.ide_inspection_profiles.named.contains_key("Local"));
             assert!(local.terminal_env.is_empty());
             assert!(
                 write(

@@ -78,7 +78,12 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "settings.inspection_scopes_title",
             "editor_options.profile",
             "editor_options.manage_profiles",
+            "editor_options.copy_to_ide",
             "editor_options.copy_profile",
+            "editor_options.project_scope",
+            "editor_options.ide_scope",
+            "editor_options.project_scope_hint",
+            "editor_options.ide_scope_hint",
             "editor_options.rename_profile",
             "editor_options.delete_profile",
             "editor_options.export_profile",
@@ -2062,6 +2067,39 @@ mod tests {
     }
 
     #[test]
+    fn copy_to_ide_dialog_explains_scope_prefills_name_and_cancels() -> Result<(), String> {
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Copy to IDE…")?;
+        ui.wait_for("id:inspection.profile.name")?;
+        ui.wait_for(
+            "Saved in IDE settings and shared by all projects. The current project profile stays unchanged.",
+        )?;
+        assert_eq!(
+            ui.screen().input_text("id:inspection.profile.name")?,
+            Some("Project Default copy")
+        );
+        ui.clear("id:inspection.profile.name")?;
+        ui.type_text("id:inspection.profile.name", "Default")?;
+        ui.wait_for("Use a unique name of up to 100 characters.")?;
+        ui.clear("id:inspection.profile.name")?;
+        ui.type_text("id:inspection.profile.name", "Shared\n")?;
+        ui.wait_for("Shared")?;
+        ui.wait_for("Unsaved")?;
+        ui.press("Shared")?;
+        ui.wait_for("IDE")?;
+        ui.wait_for("Project")?;
+        ui.press("Project Default")?;
+        ui.wait_for("Project Default")?;
+        ui.press("Discard edits")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Project Default")
+    }
+
+    #[test]
     fn inspections_policy_checkbox_is_per_profile_and_discards_with_cancel() -> Result<(), String> {
         let checked = |ui: &Headless| -> Result<bool, String> {
             Ok(ui
@@ -2173,7 +2211,7 @@ mod tests {
         ui.press("Manage Inspection Profiles")?;
         ui.press("Import Profile…")?;
         ui.wait_for("id:inspection.profile.import.name")?;
-        ui.wait_for("A profile with this name already exists. Choose a different name.")?;
+        ui.wait_for("A profile with this name already exists in this project.")?;
         assert!(
             !ui.screen()
                 .enabled("id:inspection.profile.import.confirm")?
@@ -2181,7 +2219,7 @@ mod tests {
         ui.clear("id:inspection.profile.import.name")?;
         ui.type_text("id:inspection.profile.import.name", "Tablet")?;
         ui.wait_for_gone(
-            "A profile with this name already exists. Choose a different name.",
+            "A profile with this name already exists in this project.",
             std::time::Duration::from_secs(1),
         )?;
         assert!(

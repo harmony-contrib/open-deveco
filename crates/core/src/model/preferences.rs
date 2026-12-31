@@ -165,6 +165,9 @@ pub struct IdePreferences {
     pub find_history: BTreeMap<PathBuf, Vec<String>>,
     #[serde(default)]
     pub inspection_profiles: BTreeMap<PathBuf, InspectionProfiles>,
+    /// Named inspection profiles stored at IDE scope and shared across projects.
+    #[serde(default)]
+    pub ide_inspection_profiles: IdeInspectionProfiles,
     /// Per-rule editor rendering overrides. Missing entries follow the
     /// diagnostic severity and never affect lint results or builds.
     #[serde(default)]
@@ -252,6 +255,7 @@ impl Default for IdePreferences {
             local_scopes: BTreeMap::new(),
             find_history: BTreeMap::new(),
             inspection_profiles: BTreeMap::new(),
+            ide_inspection_profiles: Default::default(),
             inspection_highlighting: BTreeMap::new(),
             inspection_scopes: BTreeMap::new(),
             customization: Default::default(),

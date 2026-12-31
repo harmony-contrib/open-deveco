@@ -358,7 +358,10 @@ pub enum InspectionProfile {
     #[default]
     Project,
     Default,
+    /// A named profile stored in the current project's preferences.
     Named(String),
+    /// A named profile stored in IDE preferences and shared by all projects.
+    Ide(String),
 }
 
 /// Named project-relative glob scope used by inspection rule overrides.
@@ -612,12 +615,14 @@ impl InspectionProfileDocument {
 }
 
 impl InspectionProfiles {
-    /// Snapshot stored for `id`. Only `Project` and `Default` always exist.
+    /// Snapshot stored for a project-scope `id`. Only `Project` and `Default`
+    /// always exist; IDE-scope profiles live in [`IdeInspectionProfiles`].
     pub fn overrides(&self, id: &InspectionProfile) -> Option<&InspectionOverrides> {
         match id {
             InspectionProfile::Project => Some(&self.project),
             InspectionProfile::Default => Some(&self.default_rules),
             InspectionProfile::Named(name) => self.named.get(name),
+            InspectionProfile::Ide(_) => None,
         }
     }
 
@@ -626,6 +631,7 @@ impl InspectionProfiles {
             InspectionProfile::Project => Some(&mut self.project),
             InspectionProfile::Default => Some(&mut self.default_rules),
             InspectionProfile::Named(name) => self.named.get_mut(name),
+            InspectionProfile::Ide(_) => None,
         }
     }
 
@@ -637,6 +643,7 @@ impl InspectionProfiles {
             InspectionProfile::Named(name) => {
                 self.named_disable_new.get(name).copied().unwrap_or(false)
             }
+            InspectionProfile::Ide(_) => false,
         }
     }
 
@@ -651,6 +658,44 @@ impl InspectionProfiles {
                     self.named_disable_new.remove(name);
                 }
             }
+            InspectionProfile::Ide(_) => {}
+        }
+    }
+}
+
+/// Named inspection profiles stored in IDE preferences and shared across every
+/// project. Project-scope profiles remain in
+/// [`IdePreferences::inspection_profiles`](crate::IdePreferences).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdeInspectionProfiles {
+    pub named: BTreeMap<String, InspectionOverrides>,
+    /// Named IDE profiles that disable newly introduced rules by default.
+    pub named_disable_new: BTreeMap<String, bool>,
+}
+
+impl IdeInspectionProfiles {
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty() && self.named_disable_new.is_empty()
+    }
+
+    pub fn overrides(&self, name: &str) -> Option<&InspectionOverrides> {
+        self.named.get(name)
+    }
+
+    pub fn overrides_mut(&mut self, name: &str) -> Option<&mut InspectionOverrides> {
+        self.named.get_mut(name)
+    }
+
+    pub fn disable_new_rules(&self, name: &str) -> bool {
+        self.named_disable_new.get(name).copied().unwrap_or(false)
+    }
+
+    pub fn set_disable_new_rules(&mut self, name: &str, disable: bool) {
+        if disable {
+            self.named_disable_new.insert(name.to_owned(), true);
+        } else {
+            self.named_disable_new.remove(name);
         }
     }
 }
@@ -759,6 +804,46 @@ mod inspection_profile_tests {
         profiles.set_disable_new_rules(&InspectionProfile::Named("Mobile".into()), false);
         assert!(profiles.named_disable_new.is_empty());
         assert!(profiles.named.contains_key("Mobile"));
+    }
+
+    #[test]
+    fn ide_scope_profiles_round_trip_independently_of_project_profiles() {
+        let json = r#"{
+            "active": {"Ide": "Shared"},
+            "project": {},
+            "default_rules": {},
+            "named": {"Local": {"arkts-no-var": [false, "Warning"]}}
+        }"#;
+        let profiles: InspectionProfiles = serde_json::from_str(json).unwrap();
+        assert_eq!(profiles.active, InspectionProfile::Ide("Shared".into()));
+        assert!(profiles.overrides(&profiles.active).is_none());
+        assert!(!profiles.disable_new_rules(&profiles.active));
+
+        let mut ide = IdeInspectionProfiles::default();
+        ide.named.insert(
+            "Shared".into(),
+            [(
+                "arkts-no-var".into(),
+                InspectionRuleOverride {
+                    enabled: true,
+                    severity: crate::DiagnosticSeverity::Error,
+                    scopes: Vec::new(),
+                },
+            )]
+            .into(),
+        );
+        ide.set_disable_new_rules("Shared", true);
+        let restored: IdeInspectionProfiles =
+            serde_json::from_str(&serde_json::to_string(&ide).unwrap()).unwrap();
+        assert_eq!(restored, ide);
+        assert!(restored.disable_new_rules("Shared"));
+        restored
+            .overrides("Shared")
+            .expect("IDE profile snapshot")
+            .contains_key("arkts-no-var");
+        ide.set_disable_new_rules("Shared", false);
+        assert!(ide.named_disable_new.is_empty());
+        assert!(!ide.is_empty());
     }
 }
 
