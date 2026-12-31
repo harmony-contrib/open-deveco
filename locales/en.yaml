@@ -6137,6 +6137,7 @@ editor_options:
   tab_right: "Right"
   tab_bottom: "Bottom"
   tab_none: "None"
+  tab_bar_hidden: "The tab bar is hidden. Tab appearance options keep their values and apply again when the tab bar is shown."
   icons: "Show file icon"
   extensions: "Show file extension"
   parent: "Show directory for non-unique file names"

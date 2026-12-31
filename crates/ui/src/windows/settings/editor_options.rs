@@ -2,7 +2,7 @@
 use super::*;
 use crate::controls::{
     button, config_menu, config_menu_with_state, config_menu_with_test_id, lucide_icon,
-    menu_action, option_checkbox,
+    menu_action, option_checkbox, option_checkbox_with_state,
 };
 use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
@@ -60,6 +60,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.tab_right",
             "editor_options.tab_bottom",
             "editor_options.tab_none",
+            "editor_options.tab_bar_hidden",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -364,6 +365,34 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
             )
         };
     }
+    macro_rules! check_id {
+        ($key:literal,$group:ident.$field:ident) => {
+            option_checkbox(
+                concat!("editor_options.", $key),
+                || store::draft_pref(|p| p.editor_options.$group.$field),
+                |value| store::edit_pref(|p| p.editor_options.$group.$field = value),
+            )
+            .test_id(concat!("editor_options.", $key))
+        };
+    }
+    macro_rules! tab_appearance {
+        ($key:literal,$field:ident) => {
+            option_checkbox_with_state(
+                concat!("editor_options.", $key),
+                || !store::draft_pref(|p| p.editor_options.editor_tabs.appearance_enabled()),
+                || store::draft_pref(|p| p.editor_options.editor_tabs.$field),
+                |value| {
+                    store::edit_pref(|p| {
+                        let tabs = &mut p.editor_options.editor_tabs;
+                        if tabs.appearance_enabled() {
+                            tabs.$field = value;
+                        }
+                    })
+                },
+            )
+            .test_id(concat!("editor_options.", $key))
+        };
+    }
     let body = view().w_full().min_w(px(0.)).flex_col().gap_3();
     match page {
         EditorGeneral => body
@@ -460,15 +489,26 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 || store::draft_pref(|p| p.editor_options.editor_tabs.position),
                 |v| store::edit_pref(|p| p.editor_options.editor_tabs.position = v),
             ))
-            .child(check!("icons", editor_tabs.icons))
-            .child(check!("extensions", editor_tabs.extensions))
-            .child(check!("parent", editor_tabs.parent_on_duplicate))
-            .child(check!("full_path", editor_tabs.full_path))
-            .child(check!("sort", editor_tabs.alphabetical))
-            .child(check!("preview", editor_tabs.preview))
+            .child(when(
+                || store::draft_pref(|p| p.editor_options.editor_tabs.position.is_hidden()),
+                || {
+                    text(tr("editor_options.tab_bar_hidden"))
+                        .test_id("editor_options.tab_bar_hidden")
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                        .whitespace_normal()
+                },
+            ))
+            .child(tab_appearance!("icons", icons))
+            .child(tab_appearance!("extensions", extensions))
+            .child(tab_appearance!("parent", parent_on_duplicate))
+            .child(tab_appearance!("full_path", full_path))
+            .child(check_id!("sort", editor_tabs.alphabetical))
+            .child(check_id!("preview", editor_tabs.preview))
             .child(limit_field())
-            .child(choice(
+            .child(choice_with_id(
                 "editor_options.policy",
+                Some("editor_options.policy"),
                 [
                     (TabPolicy::Unchanged, "editor_options.unchanged"),
                     (TabPolicy::Unused, "editor_options.unused"),
@@ -476,8 +516,9 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 || store::draft_pref(|p| p.editor_options.editor_tabs.policy),
                 |v| store::edit_pref(|p| p.editor_options.editor_tabs.policy = v),
             ))
-            .child(choice(
+            .child(choice_with_id(
                 "editor_options.active_tab",
+                Some("editor_options.active_tab"),
                 [
                     (AfterClose::Left, "editor_options.left"),
                     (AfterClose::Right, "editor_options.right"),
@@ -1210,6 +1251,7 @@ mod tests {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .child(secondary_button(
                         "Apply edits",
                         store::apply_toolchain_draft,
@@ -1279,6 +1321,44 @@ mod tests {
                     .child(text(|| {
                         let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
                         format!("tabs draft {:?} {:?}", tabs.position, tabs.layout)
+                    }))
+                    .child(text(|| {
+                        let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!(
+                            "tabs appearance saved {}{}{}{}{}{}",
+                            tabs.icons as u8,
+                            tabs.extensions as u8,
+                            tabs.parent_on_duplicate as u8,
+                            tabs.full_path as u8,
+                            tabs.alphabetical as u8,
+                            tabs.preview as u8
+                        )
+                    }))
+                    .child(text(|| {
+                        let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!(
+                            "tabs appearance draft {}{}{}{}{}{}",
+                            tabs.icons as u8,
+                            tabs.extensions as u8,
+                            tabs.parent_on_duplicate as u8,
+                            tabs.full_path as u8,
+                            tabs.alphabetical as u8,
+                            tabs.preview as u8
+                        )
+                    }))
+                    .child(text(|| {
+                        let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!(
+                            "tabs closing saved {:?} {:?} {}",
+                            tabs.policy, tabs.after_close, tabs.limit
+                        )
+                    }))
+                    .child(text(|| {
+                        let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!(
+                            "tabs closing draft {:?} {:?} {}",
+                            tabs.policy, tabs.after_close, tabs.limit
+                        )
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -1338,7 +1418,7 @@ mod tests {
 
     fn tabs_settings_app() -> Result<Headless, String> {
         let mut ui = Headless::start(nsh_engine::EngineConfig {
-            viewport: nsh_engine::Size::new(px(1080.), px(1080.)),
+            viewport: nsh_engine::Size::new(px(1080.), px(1800.)),
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
         })
         .expect("editor options");
@@ -1430,6 +1510,163 @@ mod tests {
         ui.press("Apply edits")?;
         ui.wait_for("tabs saved Right MultipleRows")?;
         ui.wait_for("Scroll tabs panel")
+    }
+
+    #[test]
+    fn hidden_tab_position_disables_bar_appearance_and_restores_configuration() -> Result<(), String>
+    {
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("tabs appearance draft 111101")?;
+        choose_tabs_menu(&mut ui, "editor_options.layout", "Multiple rows")?;
+        ui.wait_for("tabs draft Top MultipleRows")?;
+        ui.press("Show file icon")?;
+        ui.wait_for("tabs appearance draft 011101")?;
+        ui.press("Show file extension")?;
+        ui.wait_for("tabs appearance draft 001101")?;
+        ui.press("Show directory for non-unique file names")?;
+        ui.wait_for("tabs appearance draft 000101")?;
+        ui.press("Show full path on mouse hover")?;
+        ui.wait_for("tabs appearance draft 000001")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
+        ui.wait_for("tabs draft None MultipleRows")?;
+        ui.wait_for("id:editor_options.tab_bar_hidden")?;
+        for control in [
+            "editor_options.layout",
+            "editor_options.icons",
+            "editor_options.extensions",
+            "editor_options.parent",
+            "editor_options.full_path",
+        ] {
+            let selector = format!("id:{control}");
+            assert!(
+                !ui.screen().enabled(&selector)?,
+                "{control} must be disabled while the tab bar is hidden"
+            );
+        }
+        for control in [
+            "editor_options.tab_position",
+            "editor_options.sort",
+            "editor_options.preview",
+            "editor_options.limit",
+            "editor_options.policy",
+            "editor_options.active_tab",
+        ] {
+            let selector = format!("id:{control}");
+            assert!(
+                ui.screen().enabled(&selector)?,
+                "{control} must stay enabled while the tab bar is hidden"
+            );
+        }
+        // Disabled appearance controls keep showing the stored choice and
+        // reject presses instead of discarding the configuration.
+        ui.wait_for("tabs appearance draft 000001")?;
+        ui.wait_for("Multiple rows")?;
+        assert!(ui.press("Show file icon").is_err());
+        assert!(ui.press("id:editor_options.layout").is_err());
+        ui.wait_for("tabs appearance draft 000001")?;
+        ui.wait_for("tabs draft None MultipleRows")?;
+
+        // Closing policy and activation stay interactive while hidden.
+        choose_tabs_menu(&mut ui, "editor_options.policy", "Close unused tabs")?;
+        ui.wait_for("tabs closing draft Unused Right 30")?;
+        choose_tabs_menu(
+            &mut ui,
+            "editor_options.active_tab",
+            "Activate most recently opened tab",
+        )?;
+        ui.wait_for("tabs closing draft Unused Recent 30")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Top")?;
+        ui.wait_for("tabs draft Top MultipleRows")?;
+        ui.wait_for_gone(
+            "id:editor_options.tab_bar_hidden",
+            std::time::Duration::from_secs(1),
+        )?;
+        for control in [
+            "editor_options.layout",
+            "editor_options.icons",
+            "editor_options.extensions",
+            "editor_options.parent",
+            "editor_options.full_path",
+        ] {
+            let selector = format!("id:{control}");
+            assert!(
+                ui.screen().enabled(&selector)?,
+                "{control} must be enabled again after the tab bar returns"
+            );
+        }
+        ui.wait_for("tabs appearance draft 000001")?;
+        ui.wait_for("Multiple rows")?;
+        ui.press("Show file icon")?;
+        ui.wait_for("tabs appearance draft 100001")
+    }
+
+    #[test]
+    fn hidden_tab_position_apply_cancel_and_reopen_preserve_appearance() -> Result<(), String> {
+        let mut ui = tabs_settings_app()?;
+        choose_tabs_menu(&mut ui, "editor_options.layout", "Squeeze tabs")?;
+        ui.wait_for("tabs draft Top Squeeze")?;
+        ui.press("Show file icon")?;
+        ui.wait_for("tabs appearance draft 011101")?;
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
+        ui.wait_for("tabs draft None Squeeze")?;
+        ui.wait_for("id:editor_options.tab_bar_hidden")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        assert!(!ui.screen().enabled("id:editor_options.icons")?);
+        ui.wait_for("Squeeze tabs")?;
+        ui.wait_for("tabs appearance draft 011101")?;
+
+        ui.press("Apply edits")?;
+        ui.wait_for("tabs saved None Squeeze")?;
+        ui.wait_for("tabs draft None Squeeze")?;
+        ui.wait_for("tabs appearance saved 011101")?;
+        ui.wait_for("tabs appearance draft 011101")?;
+        ui.wait_for("Saved")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        assert!(!ui.screen().enabled("id:editor_options.icons")?);
+        ui.wait_for("Squeeze tabs")?;
+
+        // Closing policy stays editable under a hidden bar; discard restores it.
+        choose_tabs_menu(&mut ui, "editor_options.policy", "Close unused tabs")?;
+        ui.wait_for("tabs closing draft Unused Right 30")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.layout",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("tabs saved None Squeeze")?;
+        ui.wait_for("tabs draft None Squeeze")?;
+        ui.wait_for("tabs appearance saved 011101")?;
+        ui.wait_for("tabs appearance draft 011101")?;
+        ui.wait_for("tabs closing saved Unchanged Right 30")?;
+        ui.wait_for("tabs closing draft Unchanged Right 30")?;
+        ui.wait_for("id:editor_options.tab_bar_hidden")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        assert!(!ui.screen().enabled("id:editor_options.icons")?);
+        ui.wait_for("Squeeze tabs")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Bottom")?;
+        ui.wait_for("tabs draft Bottom Squeeze")?;
+        ui.wait_for("tabs saved None Squeeze")?;
+        ui.wait_for_gone(
+            "id:editor_options.tab_bar_hidden",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(ui.screen().enabled("id:editor_options.layout")?);
+        assert!(ui.screen().enabled("id:editor_options.icons")?);
+        assert!(ui.screen().enabled("id:editor_options.extensions")?);
+        assert!(ui.screen().enabled("id:editor_options.parent")?);
+        assert!(ui.screen().enabled("id:editor_options.full_path")?);
+        ui.wait_for("tabs appearance draft 011101")?;
+        ui.wait_for("Squeeze tabs")?;
+
+        ui.press("Apply edits")?;
+        ui.wait_for("tabs saved Bottom Squeeze")?;
+        ui.wait_for("tabs appearance saved 011101")?;
+        ui.wait_for("tabs closing saved Unchanged Right 30")?;
+        ui.wait_for("Saved")
     }
 
     #[test]

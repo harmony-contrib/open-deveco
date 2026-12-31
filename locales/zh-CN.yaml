@@ -6137,6 +6137,7 @@ editor_options:
   tab_right: "右侧"
   tab_bottom: "底部"
   tab_none: "无"
+  tab_bar_hidden: "标签栏已隐藏。标签外观选项会保留当前值，并在重新显示标签栏后生效。"
   icons: "显示文件图标"
   extensions: "显示文件扩展名"
   parent: "同名文件显示所在目录"

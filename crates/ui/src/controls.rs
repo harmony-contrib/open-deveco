@@ -2873,7 +2873,29 @@ pub(crate) fn option_checkbox(
     checked: impl Fn() -> bool + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> nsh_base::CheckboxElement {
-    labeled_checkbox(crate::i18n::tr(key), checked, set)
+    option_checkbox_with_state(key, || false, checked, set)
+}
+
+/// A labelled option checkbox whose disabled state follows app state while
+/// keeping its checked value visible.
+pub(crate) fn option_checkbox_with_state(
+    key: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    checked: impl Fn() -> bool + Copy + 'static,
+    set: impl Fn(bool) + 'static,
+) -> nsh_base::CheckboxElement {
+    state_checkbox(
+        crate::i18n::tr(key),
+        move || {
+            if checked() {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            }
+        },
+        disabled,
+        set,
+    )
 }
 
 pub(crate) fn labeled_checkbox(
