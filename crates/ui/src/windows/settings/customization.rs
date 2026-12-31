@@ -6,7 +6,8 @@ use open_deveco_core::model::{
     CustomizationPreferences, EVERYWHERE_CONTEXT, EditorTint, ExpansionKey, FileTemplate,
     FileTemplateInclude, FileTemplates, LiveTemplate, LiveTemplateGroup, TemplateFile, TodoFilter,
     TodoIcon, TodoRule, TodoRules, file_template_include_diagnostics,
-    valid_file_template_scheme_name, valid_include_name, valid_template_variables,
+    live_template_contexts_overlap, valid_file_template_scheme_name, valid_include_name,
+    valid_template_variables,
 };
 use std::collections::HashSet;
 mod colors;
@@ -69,16 +70,6 @@ fn valid_hex(value: &str) -> bool {
 fn valid_bg(value: &str) -> bool {
     value.is_empty() || valid_hex(value)
 }
-fn contexts_overlap(a: &[String], b: &[String]) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    if a.iter().any(|c| c == EVERYWHERE_CONTEXT) || b.iter().any(|c| c == EVERYWHERE_CONTEXT) {
-        return true;
-    }
-    a.iter().any(|c| b.contains(c))
-}
-
 pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
     let mut colors = HashSet::new();
     if value.colors.iter().any(|t| {
@@ -106,7 +97,8 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
             || item.text.trim().is_empty()
             || !groups.contains(item.group.trim())
             || abbreviations.iter().any(|(abbreviation, contexts)| {
-                *abbreviation == item.abbreviation && contexts_overlap(contexts, &item.contexts)
+                *abbreviation == item.abbreviation
+                    && live_template_contexts_overlap(contexts, &item.contexts)
             })
         {
             return Err(nsh_core::t!("customization.bad_live"));

@@ -321,6 +321,73 @@ pub fn rename_template_variables(text: &str, renames: &[(String, String)]) -> St
     output
 }
 
+/// Whether two live-template context lists can both apply to at least one
+/// editor language. Empty contexts apply nowhere; [`EVERYWHERE_CONTEXT`]
+/// overlaps every non-empty context list.
+pub fn live_template_contexts_overlap(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.iter().any(|context| context == EVERYWHERE_CONTEXT)
+        || b.iter().any(|context| context == EVERYWHERE_CONTEXT)
+    {
+        return true;
+    }
+    a.iter().any(|context| b.contains(context))
+}
+
+/// Whether `abbreviation` is already used by a template in `contexts`'
+/// language scope. Empty contexts only collide with other empty-context
+/// templates so drafts without applicable contexts still get distinct labels.
+pub fn live_template_abbreviation_taken(
+    items: &[LiveTemplate],
+    abbreviation: &str,
+    contexts: &[String],
+) -> bool {
+    items.iter().any(|item| {
+        item.abbreviation == abbreviation
+            && (live_template_contexts_overlap(&item.contexts, contexts)
+                || (item.contexts.is_empty() && contexts.is_empty()))
+    })
+}
+
+fn live_template_copy_base(abbreviation: &str) -> String {
+    let cleaned: String = abbreviation
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let stem = cleaned.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    if stem.ends_with("_copy") {
+        stem.to_owned()
+    } else {
+        format!("{cleaned}_copy")
+    }
+}
+
+/// Suggest a non-empty abbreviation without spaces for duplicating a template
+/// in `contexts`. Existing names in disjoint contexts do not block it; repeated
+/// collisions advance through `_copy`, `_copy1`, `_copy2`, ... without
+/// stacking suffixes or parsing arbitrarily long numeric tails.
+pub fn unique_live_template_abbreviation(
+    abbreviation: &str,
+    contexts: &[String],
+    items: &[LiveTemplate],
+) -> String {
+    let base = live_template_copy_base(abbreviation);
+    if !live_template_abbreviation_taken(items, &base, contexts) {
+        return base;
+    }
+    // Every existing item can occupy at most one candidate, so the finite
+    // list guarantees a free suffix.
+    for suffix in 1..=items.len().saturating_add(1) {
+        let candidate = format!("{base}{suffix}");
+        if !live_template_abbreviation_taken(items, &candidate, contexts) {
+            return candidate;
+        }
+    }
+    format!("{base}{}", items.len().saturating_add(2))
+}
+
 /// A user-named folder in the Live Templates tree. Its name is independent
 /// of the language contexts of the templates it contains.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1136,6 +1203,113 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn live_template_duplicate_abbreviations_stay_unique_in_context_scope() {
+        let template = |contexts: &[&str], abbreviation: &str| LiveTemplate {
+            group: "ArkTS".into(),
+            contexts: contexts.iter().map(|c| (*c).to_owned()).collect(),
+            abbreviation: abbreviation.into(),
+            text: "x($END$)".into(),
+            ..Default::default()
+        };
+        let arkts = vec!["arkts".to_owned()];
+        let typescript = vec!["typescript".to_owned()];
+        let everywhere = vec![EVERYWHERE_CONTEXT.to_owned()];
+        let empty = Vec::new();
+        assert!(live_template_contexts_overlap(&arkts, &arkts));
+        assert!(!live_template_contexts_overlap(&arkts, &typescript));
+        assert!(!live_template_contexts_overlap(&arkts, &empty));
+        assert!(live_template_contexts_overlap(&everywhere, &typescript));
+
+        let items = vec![template(&["arkts"], "logd")];
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &arkts, &items),
+            "logd_copy"
+        );
+        let items = vec![
+            template(&["arkts"], "logd"),
+            template(&["arkts"], "logd_copy"),
+        ];
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &arkts, &items),
+            "logd_copy1"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd_copy", &arkts, &items),
+            "logd_copy1"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd_copy1", &arkts, &items),
+            "logd_copy1"
+        );
+        let items = vec![
+            template(&["arkts"], "logd"),
+            template(&["arkts"], "logd_copy"),
+            template(&["arkts"], "logd_copy1"),
+        ];
+        assert_eq!(
+            unique_live_template_abbreviation("logd_copy1", &arkts, &items),
+            "logd_copy2"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd_copy", &arkts, &items),
+            "logd_copy2"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &typescript, &items),
+            "logd_copy"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &everywhere, &items),
+            "logd_copy2"
+        );
+
+        let numeric = vec![
+            template(&["arkts"], "logd2"),
+            template(&["arkts"], "logd2_copy"),
+        ];
+        assert_eq!(
+            unique_live_template_abbreviation("logd2", &arkts, &numeric),
+            "logd2_copy1"
+        );
+        let long = format!("logd_copy{}", "9".repeat(64));
+        let long_items = vec![
+            template(&["arkts"], &long),
+            template(&["arkts"], "logd_copy"),
+        ];
+        assert_eq!(
+            unique_live_template_abbreviation(&long, &arkts, &long_items),
+            "logd_copy1"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("my log", &arkts, &[]),
+            "mylog_copy"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("   ", &arkts, &[]),
+            "_copy"
+        );
+        let no_contexts = vec![template(&[], "logd"), template(&[], "logd_copy")];
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &empty, &no_contexts),
+            "logd_copy1"
+        );
+        assert_eq!(
+            unique_live_template_abbreviation("logd", &arkts, &no_contexts),
+            "logd_copy"
+        );
+        assert!(live_template_abbreviation_taken(
+            &no_contexts,
+            "logd_copy",
+            &empty
+        ));
+        assert!(!live_template_abbreviation_taken(
+            &no_contexts,
+            "logd_copy",
+            &arkts
+        ));
     }
 
     #[test]
