@@ -706,6 +706,8 @@ navigation:
   move_bookmark_to_list: "移動到書籤列表"
   next_match: "選取下一個符合項"
   ending: "行分隔符號"
+  ending_auto: "使用自動行分隔符"
+  ending_auto_hint: "清除目前檔案的行分隔符覆寫，改用 EditorConfig 或偵測到的行分隔符"
   encoding: "檔案編碼"
   add_bom: "加入 BOM"
   remove_bom: "移除 BOM"

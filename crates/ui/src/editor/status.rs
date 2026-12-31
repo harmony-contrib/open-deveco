@@ -367,6 +367,47 @@ fn configure_indents_hint() -> SharedString {
         .unwrap_or_default()
 }
 
+fn ending_menu() -> impl IntoElement {
+    popup_menu()
+        .placement(Placement::Top)
+        .trigger(dropdown_trigger(
+            || format::ending().label().into(),
+            "status-ending",
+            "navigation.ending",
+        ))
+        .child(heading("navigation.ending"))
+        .children(Ending::ALL.into_iter().map(|value| {
+            let name = match value {
+                Ending::Lf => "navigation.lf",
+                Ending::Crlf => "navigation.crlf",
+                Ending::Cr => "navigation.cr",
+            };
+            when(
+                move || format::ending() != value,
+                move || {
+                    icon_menu_radio_action(
+                        move || format::ending() == value,
+                        tr(name),
+                        move || format::set_ending(value),
+                    )
+                    .disabled(|| format::locked(store::focused_group()))
+                },
+            )
+        }))
+        .child(when(format::ending_overridden, || {
+            view().flex_col().child(menu_divider()).child(
+                icon_menu_action_detail(
+                    Some(Lucide::SlidersHorizontal),
+                    tr("navigation.ending_auto"),
+                    tr("navigation.ending_auto_hint"),
+                    format::reset_ending,
+                )
+                .test_id("status-ending-auto")
+                .disabled(|| format::locked(store::focused_group())),
+            )
+        }))
+}
+
 pub(crate) fn column_selection_indicator() -> impl IntoElement {
     let active = move || store::column_selection_mode();
     crate::controls::button()
@@ -461,34 +502,7 @@ pub(crate) fn controls() -> impl IntoElement {
                             )
                         },
                     ))
-                    .child(when(
-                        || widget_visible(StatusWidget::Ending),
-                        || {
-                            popup_menu()
-                                .placement(Placement::Top)
-                                .trigger(dropdown_trigger(
-                                    || format::ending().label().into(),
-                                    "status-ending",
-                                    "navigation.ending",
-                                ))
-                                .child(heading("navigation.ending"))
-                                .children([Ending::Lf, Ending::Crlf, Ending::Cr].into_iter().map(
-                                    |value| {
-                                        let name = match value {
-                                            Ending::Lf => "navigation.lf",
-                                            Ending::Crlf => "navigation.crlf",
-                                            Ending::Cr => "navigation.cr",
-                                        };
-                                        icon_menu_radio_action(
-                                            move || format::ending() == value,
-                                            tr(name),
-                                            move || format::set_ending(value),
-                                        )
-                                        .disabled(|| format::locked(store::focused_group()))
-                                    },
-                                ))
-                        },
-                    ))
+                    .child(when(|| widget_visible(StatusWidget::Ending), ending_menu))
                     .child(when(
                         || widget_visible(StatusWidget::Encoding),
                         || {
@@ -1082,6 +1096,265 @@ mod tests {
         app.wait_for("id:status-indent >> 2 spaces")?;
         app.press("id:status-indent")?;
         app.wait_for("Active source: Default")?;
+        Ok(())
+    }
+
+    #[component]
+    fn EndingMenuHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::test_seed_language_files(&[
+            ("lf.txt", LanguageId::PlainText, "first\nsecond\n"),
+            ("crlf.txt", LanguageId::PlainText, "first\r\nsecond\r\n"),
+            ("cr.txt", LanguageId::PlainText, "first\rsecond\r"),
+            ("single.txt", LanguageId::PlainText, "single"),
+        ]);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(ending_menu())
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        crate::controls::secondary_button("lf", || store::select_file(0))
+                            .test_id("test-ending-file-0"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("crlf", || store::select_file(1))
+                            .test_id("test-ending-file-1"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("cr", || store::select_file(2))
+                            .test_id("test-ending-file-2"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("single", || store::select_file(3))
+                            .test_id("test-ending-file-3"),
+                    ),
+            )
+            .child(
+                crate::controls::secondary_button("Toggle Lock", format::toggle_lock)
+                    .test_id("test-ending-lock"),
+            )
+            .child(
+                crate::controls::secondary_button("No-op Ending", || {
+                    format::set_ending(format::ending());
+                })
+                .test_id("test-ending-noop"),
+            )
+            .child(text(|| format!("Ending {}", format::ending().label())))
+            .child(text(|| {
+                format!("Overridden {}", format::ending_overridden())
+            }))
+            .child(text(|| {
+                format!("Locked {}", format::locked(store::focused_group()))
+            }))
+            .child(text(|| {
+                format!("Content {:?}", store::active_content().as_str())
+            }))
+            .child(text(|| {
+                let dirty = store::active_file_index().is_some_and(store::is_tab_dirty);
+                format!("Dirty {dirty}")
+            }))
+    }
+
+    fn start_ending_app() -> Headless {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EndingMenuHarness>());
+        config.viewport = nsh_engine::Size::new(px(1024.), px(720.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).expect("ending menu harness");
+        app.wait_for("id:test-ending-noop")
+            .expect("ending menu harness renders");
+        app
+    }
+
+    #[test]
+    fn ending_menu_hides_current_format_and_confirms_first_actionable_target() -> Result<(), String>
+    {
+        let mut app = start_ending_app();
+        let cases = [
+            (
+                0usize,
+                "LF",
+                "CRLF",
+                "CR",
+                r#"Content "first\r\nsecond\r\n""#,
+            ),
+            (1, "CRLF", "LF", "CR", r#"Content "first\nsecond\n""#),
+            (2, "CR", "LF", "CRLF", r#"Content "first\nsecond\n""#),
+        ];
+        for (idx, current, target, other, content) in cases {
+            app.press(&format!("id:test-ending-file-{idx}"))?;
+            app.wait_for(&format!("Ending {current}"))?;
+            app.wait_for("Overridden false")?;
+
+            app.press_key("tab")?;
+            app.press_key("down")?;
+            app.wait_for(&format!("role:menuitemradio[/^{target} - /]"))?;
+            assert!(
+                !app.screen()
+                    .matches(&format!("role:menuitemradio[/^{current} - /]"))?,
+                "{current} must not be listed as a conversion target"
+            );
+            assert!(
+                app.screen()
+                    .matches(&format!("role:menuitemradio[/^{other} - /]"))?,
+                "{other} should remain an actionable target"
+            );
+            assert_eq!(app.screen().count("role:menuitemradio")?, 2);
+
+            app.press_key("enter")?;
+            app.wait_for(&format!("Ending {target}"))?;
+            app.wait_for("Overridden true")?;
+            app.wait_for(content)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ending_menu_keyboard_moves_among_actionable_targets_and_cancel_preserves_state()
+    -> Result<(), String> {
+        let mut app = start_ending_app();
+        app.press("id:test-ending-file-0")?;
+        app.wait_for("Ending LF")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("role:menuitemradio[/^CRLF - /]")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Ending CR")?;
+        app.wait_for("Overridden true")?;
+        app.wait_for(r#"Content "first\rsecond\r""#)?;
+
+        app.press("id:test-ending-file-1")?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden false")?;
+        app.wait_for("Dirty false")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("role:menuitemradio[/^LF - /]")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("role:menuitemradio[/^LF - /]", Duration::from_secs(1))?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden false")?;
+        app.wait_for("Dirty false")?;
+        app.wait_for(r#"Content "first\r\nsecond\r\n""#)?;
+        Ok(())
+    }
+
+    #[test]
+    fn ending_menu_locked_file_blocks_conversion_and_automatic_restore() -> Result<(), String> {
+        let mut app = start_ending_app();
+        app.press("id:test-ending-lock")?;
+        app.wait_for("Locked true")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("role:menuitemradio[/^CRLF - /]")?;
+        assert!(!app.screen().enabled("role:menuitemradio[/^CRLF - /]")?);
+        assert!(!app.screen().enabled("role:menuitemradio[/^CR - /]")?);
+        assert!(!app.screen().matches("role:menuitemradio[/^LF - /]")?);
+        app.press_key("enter")?;
+        app.wait_for("Ending LF")?;
+        app.wait_for("Overridden false")?;
+        app.wait_for("Dirty false")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("role:menuitemradio[/^CRLF - /]", Duration::from_secs(1))?;
+
+        app.press("id:test-ending-lock")?;
+        app.wait_for("Locked false")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("role:menuitemradio[/^CRLF - /]")?;
+        app.press_key("enter")?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden true")?;
+
+        app.press("id:test-ending-lock")?;
+        app.wait_for("Locked true")?;
+        app.press_key("tab")?;
+        app.press_key("down")?;
+        app.wait_for("id:status-ending-auto")?;
+        assert!(!app.screen().enabled("id:status-ending-auto")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:status-ending-auto", Duration::from_secs(1))?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn ending_menu_noop_conversion_never_records_override_or_dirty_state() -> Result<(), String> {
+        let mut app = start_ending_app();
+        for (idx, ending, content) in [
+            (0usize, "LF", r#"Content "first\nsecond\n""#),
+            (1, "CRLF", r#"Content "first\r\nsecond\r\n""#),
+            (2, "CR", r#"Content "first\rsecond\r""#),
+        ] {
+            app.press(&format!("id:test-ending-file-{idx}"))?;
+            app.wait_for(&format!("Ending {ending}"))?;
+            app.wait_for("Overridden false")?;
+            app.wait_for("Dirty false")?;
+            app.press("id:test-ending-noop")?;
+            app.wait_for("Overridden false")?;
+            app.wait_for("Dirty false")?;
+            app.wait_for(content)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ending_override_persists_per_file_and_automatic_restore_clears_it() -> Result<(), String> {
+        let mut app = start_ending_app();
+        app.press("id:test-ending-file-3")?;
+        app.wait_for("Ending LF")?;
+        app.wait_for("Overridden false")?;
+        app.wait_for(r#"Content "single""#)?;
+        app.press("id:status-ending")?;
+        app.wait_for("role:menuitemradio[/^CRLF - /]")?;
+        assert!(!app.screen().matches("role:menuitemradio[/^LF - /]")?);
+        assert!(!app.screen().matches("id:status-ending-auto")?);
+        app.press("role:menuitemradio[/^CRLF - /]")?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden true")?;
+        app.wait_for(r#"Content "single""#)?;
+        app.wait_for("Dirty false")?;
+
+        app.press("id:status-ending")?;
+        app.wait_for("id:status-ending-auto")?;
+        app.press("id:status-ending-auto")?;
+        app.wait_for("Ending LF")?;
+        app.wait_for("Overridden false")?;
+        app.wait_for_gone("id:status-ending-auto", Duration::from_secs(1))?;
+        app.press("id:status-ending")?;
+        app.wait_for("role:menuitemradio[/^CRLF - /]")?;
+        assert!(!app.screen().matches("id:status-ending-auto")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("role:menuitemradio[/^CRLF - /]", Duration::from_secs(1))?;
+
+        app.press("id:test-ending-file-0")?;
+        app.wait_for("Ending LF")?;
+        app.press("id:status-ending")?;
+        app.press("role:menuitemradio[/^CRLF - /]")?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden true")?;
+        app.press("id:test-ending-file-1")?;
+        app.wait_for("Ending CRLF")?;
+        app.press("id:status-ending")?;
+        app.press("role:menuitemradio[/^CR - /]")?;
+        app.wait_for("Ending CR")?;
+        app.wait_for("Overridden true")?;
+        app.press("id:test-ending-file-0")?;
+        app.wait_for("Ending CRLF")?;
+        app.wait_for("Overridden true")?;
+        app.press("id:test-ending-file-1")?;
+        app.wait_for("Ending CR")?;
+        app.wait_for("Overridden true")?;
         Ok(())
     }
 }

@@ -706,6 +706,8 @@ navigation:
   move_bookmark_to_list: "Move to Bookmark List"
   next_match: "Add Selection for Next Occurrence"
   ending: "Line Separator"
+  ending_auto: "Use Automatic Line Ending"
+  ending_auto_hint: "Clear this file's line ending override and follow EditorConfig or detected line endings"
   encoding: "File Encoding"
   add_bom: "Add BOM"
   remove_bom: "Remove BOM"

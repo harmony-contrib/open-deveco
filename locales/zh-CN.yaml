@@ -706,6 +706,8 @@ navigation:
   move_bookmark_to_list: "移动到书签列表"
   next_match: "选择下一个匹配项"
   ending: "行分隔符"
+  ending_auto: "使用自动行分隔符"
+  ending_auto_hint: "清除当前文件的行分隔符覆盖，改用 EditorConfig 或检测到的行分隔符"
   encoding: "文件编码"
   add_bom: "添加 BOM"
   remove_bom: "移除 BOM"
