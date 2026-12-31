@@ -5,7 +5,7 @@ pub(crate) use ide::{export_settings, import_settings, restore_settings};
 mod notices;
 mod snapshot;
 mod survey;
-pub(crate) use about::{about_window, show_about};
+pub(crate) use about::{about_window, copy_about, show_about};
 use notices::{Notice, show};
 pub(super) use notices::{feedback_open, notice_window, open_feedback, report};
 pub(crate) use snapshot::{show_snapshot, snapshot_window};

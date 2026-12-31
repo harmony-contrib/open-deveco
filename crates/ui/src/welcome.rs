@@ -184,7 +184,27 @@ fn brand_header() -> impl IntoElement {
                     .text_size(px(12.0))
                     .line_height(LineHeight::Normal)
                     .text_color(move || theme().muted_foreground),
-                ),
+                )
+                .child(copy_about_link()),
+        )
+}
+
+fn copy_about_link() -> impl IntoElement {
+    button()
+        .test_id("welcome.copy_about")
+        .accessibility_label(tr("welcome.copy_about"))
+        .on_press(crate::maintenance::copy_about)
+        .px(px(0.))
+        .py(px(0.))
+        .rounded(px(3.))
+        .cursor_pointer()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .child(
+            text(tr("welcome.copy_about"))
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(crate::theme::link),
         )
 }
 
@@ -321,7 +341,16 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                     tr("maintenance.logs"),
                     None,
                     crate::maintenance::logs,
-                )),
+                ))
+                .child(
+                    icon_menu_action(
+                        Some(Lucide::Info),
+                        tr("welcome.copy_about"),
+                        None,
+                        crate::maintenance::copy_about,
+                    )
+                    .test_id("welcome.copy_about.menu"),
+                ),
         )
 }
 
@@ -1587,6 +1616,109 @@ mod tests {
         app.wait_for_gone(
             "Open-DevEco 已是最新版本。",
             std::time::Duration::from_secs(2),
+        )
+    }
+
+    #[component]
+    fn WelcomeBrandHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::notices::start_clock();
+        view()
+            .size_full()
+            .p_4()
+            .bg(move || theme().sidebar)
+            .child(brand_header())
+            .child(crate::notices::stack())
+    }
+
+    fn assert_about_clipboard(text: &str, lang: crate::LanguageOption) {
+        let expected = |key: &'static str| crate::i18n::startup_message(lang, key);
+        assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+        assert!(
+            text.contains(expected("maintenance.build").as_str()),
+            "{text}"
+        );
+        assert!(
+            text.contains(expected("maintenance.platform").as_str()),
+            "{text}"
+        );
+        let profile = if cfg!(debug_assertions) {
+            expected("maintenance.development")
+        } else {
+            expected("maintenance.release")
+        };
+        assert!(text.contains(profile.as_str()), "{text}");
+        assert!(text.contains(std::env::consts::OS), "{text}");
+        assert!(text.contains(std::env::consts::ARCH), "{text}");
+        assert!(
+            !text.contains('/') && !text.contains('\\'),
+            "local path leaked into about text: {text}"
+        );
+    }
+
+    #[test]
+    fn welcome_copy_about_is_keyboard_accessible_and_reports_copy() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<WelcomeBrandHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(260.0), Points(180.0));
+        let mut app = Headless::start(config).expect("start welcome brand header harness");
+        app.wait_for("id:welcome.copy_about")?;
+        let node = app
+            .screen()
+            .accessibility(Some("id:welcome.copy_about"))?
+            .ok_or_else(|| "copy about link should expose accessibility".to_owned())?;
+        assert_eq!(node.name, "Copy About");
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        let text = app.screen().clipboard().unwrap_or_default().to_owned();
+        assert_about_clipboard(&text, crate::LanguageOption::En);
+        app.wait_for("About information copied to clipboard")
+    }
+
+    #[test]
+    fn welcome_copy_about_copies_metadata_without_paths() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(920.0), Points(680.0));
+        let mut app = Headless::start(config).expect("start welcome copy about");
+        app.wait_for("id:welcome.copy_about")?;
+        app.press("id:welcome.copy_about")?;
+        let text = app.screen().clipboard().unwrap_or_default().to_owned();
+        assert_about_clipboard(&text, crate::LanguageOption::ZhCn);
+        app.wait_for(
+            crate::i18n::startup_message(crate::LanguageOption::ZhCn, "maintenance.about_copied")
+                .as_str(),
+        )
+    }
+
+    #[test]
+    fn welcome_copy_about_is_reachable_from_compact_options_menu() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(640.0), Points(460.0));
+        let mut app = Headless::start(config).expect("start compact welcome copy about");
+        app.wait_for("id:welcome-options")?;
+        app.set_viewport(Size::new(Points(640.0), Points(460.0)))?;
+        app.wait_until(
+            "compact mode hides the brand header link",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .layout("id:welcome.copy_about")
+                    .is_ok_and(|layout| layout.is_none())
+            },
+        )?;
+        app.press("id:welcome-options")?;
+        app.wait_for("id:welcome.copy_about.menu")?;
+        app.press("id:welcome.copy_about.menu")?;
+        let text = app.screen().clipboard().unwrap_or_default().to_owned();
+        assert_about_clipboard(&text, crate::LanguageOption::ZhCn);
+        app.wait_for(
+            crate::i18n::startup_message(crate::LanguageOption::ZhCn, "maintenance.about_copied")
+                .as_str(),
         )
     }
 
