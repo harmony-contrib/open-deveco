@@ -1172,7 +1172,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 ),
                 Item::separator(),
                 action("menu.analyze_stack_trace", || {
-                    store::select_bottom_stripe_tab(BottomTab::HiLog)
+                    crate::panels::faultlog::open_stack_trace()
                 }),
             ],
         ),
