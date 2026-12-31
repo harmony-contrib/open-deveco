@@ -1,3 +1,4 @@
+mod filters;
 mod profiles;
 mod scopes;
 use super::*;
@@ -72,6 +73,12 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         }
         Inspections => &[
             "settings.inspections",
+            "settings.inspections_filter",
+            "settings.inspections_filter_menu",
+            "settings.inspections_filter_language",
+            "settings.inspections_filter_weak_warning",
+            "settings.inspections_filter_unknown_language",
+            "settings.inspections_filter_clear",
             "settings.inspections_disable_new",
             "settings.inspections_disable_new_hint",
             "settings.inspections_global_scope_title",
@@ -1523,19 +1530,27 @@ fn inspections() -> View {
                 .text_size(px(12.)),
         );
     }
-    // Global search selects a settings page. Only the page's own filter
-    // narrows its rules. Keep each row mounted while its values change.
-    let filter = signal(String::new());
+    // Global search selects a settings page. Only the page's own text query
+    // and view-only filters narrow its rules. Keep each row mounted while its
+    // values change.
+    let query = signal(String::new());
+    let filter = signal(filters::FilterState::default());
     // Groups start expanded. Search uses a separate collapsed set so clearing
     // the filter restores the expansion state from before the search.
     let collapsed = signal(std::collections::BTreeSet::<String>::new());
     let search_collapsed = signal(std::collections::BTreeSet::<String>::new());
     register_local_search(
-        move || filter.with_untracked(|value| !value.is_empty()),
-        move || filter.set(String::new()),
+        move || {
+            filter.with_untracked(|state| state.is_active())
+                || query.with_untracked(|value| !value.is_empty())
+        },
+        move || {
+            filter.set(filters::FilterState::default());
+            query.set(String::new());
+        },
     );
     let expand_all = move || {
-        if filter.with_untracked(|value| !value.trim().is_empty()) {
+        if query.with_untracked(|value| !value.trim().is_empty()) {
             search_collapsed.set(std::collections::BTreeSet::new());
         } else {
             collapsed.set(std::collections::BTreeSet::new());
@@ -1549,18 +1564,30 @@ fn inspections() -> View {
                 .map(|rule| rule.group.clone())
                 .collect::<std::collections::BTreeSet<_>>()
         });
-        if filter.with_untracked(|value| !value.trim().is_empty()) {
+        if query.with_untracked(|value| !value.trim().is_empty()) {
             search_collapsed.set(groups);
         } else {
             collapsed.set(groups);
         }
     };
-    let codes = rules.with_untracked(|d| {
+    let rule_entries = rules.with_untracked(|d| {
         d.value
             .iter()
-            .map(|rule| (rule.group.clone(), rule.code.clone()))
+            .map(|rule| {
+                (
+                    rule.group.clone(),
+                    rule.code.clone(),
+                    filters::language_of(rule),
+                )
+            })
             .collect::<Vec<_>>()
     });
+    let languages = rule_entries
+        .iter()
+        .map(|(_, _, language)| *language)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     let list = view()
         .w_full()
         .min_w(px(0.))
@@ -1604,19 +1631,37 @@ fn inspections() -> View {
                         narrow,
                         selection,
                     };
-                    let needle = filter.get().trim().to_lowercase();
+                    let state = filter.get();
+                    let needle = query.get().trim().to_lowercase();
                     let searching = !needle.is_empty();
+                    let severities = state.has_severity_filter().then(|| {
+                        rules.with(|d| d.value.iter().map(|rule| rule.severity).collect::<Vec<_>>())
+                    });
                     let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
-                    for (index, (group, code)) in codes.iter().enumerate() {
+                    for (index, (group, code, language)) in rule_entries.iter().enumerate() {
+                        if !state.accepts_language(*language) {
+                            continue;
+                        }
+                        if let Some(severities) = &severities {
+                            let Some(severity) = severities.get(index).copied() else {
+                                continue;
+                            };
+                            if !state.accepts_severity(severity) {
+                                continue;
+                            }
+                        }
                         if needle.is_empty()
                             || code.to_lowercase().contains(&needle)
                             || group.to_lowercase().contains(&needle)
                         {
-                            groups.entry(group).or_default().push((index, code));
+                            groups
+                                .entry(group.as_str())
+                                .or_default()
+                                .push((index, code.as_str()));
                         }
                     }
                     if groups.is_empty() {
-                        return text(tr(if codes.is_empty() {
+                        return text(tr(if rule_entries.is_empty() {
                             "settings.inspections_unavailable"
                         } else {
                             "settings.inspections_empty"
@@ -1761,15 +1806,16 @@ fn inspections() -> View {
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .child(filters::menu(filter, query, &languages))
                 .child(
                     view().flex_1().min_w(px(0.)).child(
                         text_field()
                             .w_full()
                             .test_id("inspections-filter")
                             .placeholder(tr_string("settings.inspections_filter"))
-                            .value(move || filter.get())
+                            .value(move || query.get())
                             .on_change(move |v: &str| {
-                                filter.set(v.to_owned());
+                                query.set(v.to_owned());
                                 search_collapsed.set(std::collections::BTreeSet::new());
                             }),
                     ),
@@ -2850,6 +2896,141 @@ mod tests {
     }
 
     #[test]
+    fn inspection_filters_combine_with_query_clear_and_keep_settings_clean() -> Result<(), String> {
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let initial = vec![
+            LintRuleInfo {
+                code: "arkts-no-var".into(),
+                group: "ArkTS".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Error,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Error,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "arkts-no-any".into(),
+                group: "ArkTS".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Warning,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Warning,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "@hw-stylistic/component-name".into(),
+                group: "Stylistic".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Information,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Information,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "arkts-hint-rule".into(),
+                group: "ArkTS".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Hint,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Hint,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "@cppaudit/close-handle-scope".into(),
+                group: "C/C++ Native".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Error,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Error,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "plugin-custom-rule".into(),
+                group: "Plugin (demo)".into(),
+                enabled: true,
+                severity: DiagnosticSeverity::Warning,
+                default_enabled: true,
+                default_severity: DiagnosticSeverity::Warning,
+                scopes: Vec::new(),
+            },
+        ];
+        let state = Arc::new(Mutex::new(initial));
+        set_app_services(AppServices {
+            lsp: Arc::new(RecordingPolicy(state)),
+            ..old
+        });
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("plugin-custom-rule")?;
+        ui.wait_for("Saved")?;
+
+        // Severity checkboxes narrow through an allow-list without touching
+        // the rule draft; Weak Warning covers Information and Hint together.
+        ui.press("id:inspections.filter")?;
+        ui.wait_for("id:inspections.filter.error")?;
+        ui.press("id:inspections.filter.error")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("@cppaudit/close-handle-scope")?;
+        ui.wait_for_gone("arkts-no-any", std::time::Duration::from_secs(2))?;
+        ui.wait_for_gone("arkts-hint-rule", std::time::Duration::from_secs(2))?;
+        ui.wait_for_gone(
+            "@hw-stylistic/component-name",
+            std::time::Duration::from_secs(2),
+        )?;
+
+        ui.press("id:inspections.filter")?;
+        ui.wait_for("id:inspections.filter.warning")?;
+        ui.press("id:inspections.filter.warning")?;
+        ui.wait_for("arkts-no-any")?;
+        ui.wait_for("plugin-custom-rule")?;
+        ui.wait_for_gone(
+            "@hw-stylistic/component-name",
+            std::time::Duration::from_secs(2),
+        )?;
+
+        // Language selection combines with the severity allow-list and names
+        // the unknown-language bucket explicitly.
+        ui.press("id:inspections.filter")?;
+        ui.wait_for("id:inspections.filter.language")?;
+        ui.press("id:inspections.filter.language")?;
+        ui.wait_for("id:inspections.filter.language.arkts")?;
+        ui.wait_for("id:inspections.filter.language.cpp")?;
+        ui.wait_for("id:inspections.filter.language.unknown")?;
+        ui.press("id:inspections.filter.language.arkts")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("arkts-no-any")?;
+        ui.wait_for_gone(
+            "@cppaudit/close-handle-scope",
+            std::time::Duration::from_secs(2),
+        )?;
+        ui.wait_for_gone("plugin-custom-rule", std::time::Duration::from_secs(2))?;
+        ui.wait_for("Saved")?;
+
+        // The text query is applied on top of the severity and language filters.
+        ui.type_text("id:inspections-filter", "no-any")?;
+        ui.wait_for("arkts-no-any")?;
+        ui.wait_for_gone("arkts-no-var", std::time::Duration::from_secs(2))?;
+        ui.wait_for("Saved")?;
+
+        // Clear restores every rule and clears the query without dirtying settings.
+        ui.press("id:inspections.filter")?;
+        ui.wait_for("id:inspections.filter.clear")?;
+        ui.press("id:inspections.filter.clear")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.wait_for("arkts-no-any")?;
+        ui.wait_for("arkts-hint-rule")?;
+        ui.wait_for("@hw-stylistic/component-name")?;
+        ui.wait_for("@cppaudit/close-handle-scope")?;
+        ui.wait_for("plugin-custom-rule")?;
+        assert_eq!(ui.screen().input_text("id:inspections-filter")?, Some(""));
+        ui.wait_for("Saved")?;
+        Ok(())
+    }
+
+    #[test]
     fn inspection_highlighting_is_independent_from_severity_and_resets() -> Result<(), String> {
         let mut ui = fixture();
         ui.wait_for("View inspections")?;
@@ -2983,7 +3164,7 @@ mod tests {
             lsp: Arc::new(RecordingPolicy(state.clone())),
             ..old
         });
-        let mut ui = fixture();
+        let mut ui = fixture_at(920., 1800.);
         ui.wait_for("View inspections")?;
         ui.press("View inspections")?;
         ui.wait_for("arkts-no-var")?;
