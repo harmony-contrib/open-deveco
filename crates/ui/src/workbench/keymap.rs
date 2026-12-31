@@ -573,6 +573,48 @@ fn row_matches_query(row: &RowData, shortcuts: &str, raw_keys_text: &str, query:
         .contains(query)
 }
 
+fn row_is_visible(
+    row: &RowData,
+    conflicts: &[ShortcutConflict],
+    shortcuts: &str,
+    raw_keys_text: &str,
+    query: &str,
+    conflicts_only: bool,
+) -> bool {
+    if conflicts_only && conflicts.is_empty() {
+        return false;
+    }
+    row_matches_query(row, shortcuts, raw_keys_text, query)
+}
+
+fn filtered_row_indices(
+    prefs: &KeymapSettings,
+    plugin_shortcuts: &HashMap<String, (String, String)>,
+    os: Os,
+    apple: bool,
+    query: &str,
+    conflicts_only: bool,
+) -> Vec<usize> {
+    let rows = rows_for(prefs);
+    let report = conflict_report(&rows, plugin_shortcuts, os, apple);
+    let query = query.trim().to_lowercase();
+    rows.iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            let (shortcuts, raw_keys_text) = row_binding_text(row, plugin_shortcuts, apple);
+            row_is_visible(
+                row,
+                &report[*index],
+                &shortcuts,
+                &raw_keys_text,
+                &query,
+                conflicts_only,
+            )
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 fn conflict_shortcut_label(key: &str, os: Os, apple: bool) -> String {
     parse_shortcut(key, apple)
         .map(|shortcut| shortcut.label(os, apple))
@@ -699,7 +741,9 @@ pub(crate) fn export_keymap(prefs: &KeymapSettings) -> String {
 
 #[derive(Clone, Copy)]
 struct Editor {
-    selected: Signal<usize>,
+    selected: Signal<Option<usize>>,
+    query: Signal<String>,
+    conflicts_only: Signal<bool>,
     draft: Signal<String>,
     message: Signal<String>,
     notice: Signal<String>,
@@ -708,22 +752,68 @@ struct Editor {
 
 impl Editor {
     fn select(self, index: usize) {
-        self.selected.set(index);
+        self.selected.set(Some(index));
         self.draft.set(row_shortcut(index));
         self.message.set(String::new());
         self.notice.set(String::new());
     }
+    fn clear_selection(self) {
+        self.selected.set(None);
+        self.draft.set(String::new());
+        self.message.set(String::new());
+        self.notice.set(String::new());
+    }
+    fn visible_indices(self) -> Vec<usize> {
+        let prefs = settings();
+        let plugin_shortcuts = crate::plugins::effective_shortcuts_for(&prefs);
+        filtered_row_indices(
+            &prefs,
+            &plugin_shortcuts,
+            super::runtime_os(),
+            super::runtime_apple_keys(),
+            &self.query.get(),
+            self.conflicts_only.get(),
+        )
+    }
+    fn active_selection(self) -> Option<usize> {
+        let index = self.selected.get()?;
+        if self.visible_indices().contains(&index) {
+            Some(index)
+        } else {
+            self.reconcile();
+            None
+        }
+    }
+    fn reconcile(self) {
+        let visible = self.visible_indices();
+        if self
+            .selected
+            .get()
+            .is_some_and(|index| visible.contains(&index))
+        {
+            return;
+        }
+        match visible.first().copied() {
+            Some(index) => self.select(index),
+            None => self.clear_selection(),
+        }
+    }
     fn result(self, result: Result<(), String>) {
         match result {
             Ok(()) => {
-                self.select(self.selected.get());
+                self.reconcile();
+                if let Some(index) = self.selected.get() {
+                    self.select(index);
+                }
                 self.notice.set(nsh_core::t!("workbench.saved"));
             }
             Err(error) => self.message.set(error),
         }
     }
     fn assign(self, key: Option<String>) {
-        let index = self.selected.get();
+        let Some(index) = self.active_selection() else {
+            return;
+        };
         let target = rows_for(&settings())
             .into_iter()
             .nth(index)
@@ -735,6 +825,9 @@ impl Editor {
         self.result(result);
     }
     fn apply(self) {
+        if self.active_selection().is_none() {
+            return;
+        }
         let draft = self.draft.get().trim().to_lowercase();
         if draft.is_empty() {
             self.message.set(nsh_core::t!("workbench.invalid"))
@@ -836,7 +929,11 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
                                 key.to_string()
                             }
                         };
-                        let default_key = row_default_key(editor.selected.get());
+                        let default_key = editor
+                            .selected
+                            .get()
+                            .map(row_default_key)
+                            .unwrap_or_default();
                         if !protected_shortcut(
                             &parse_shortcut(&chord, apple_keys())
                                 .unwrap_or(Shortcut::Mouse(MouseShortcut::Middle)),
@@ -907,8 +1004,8 @@ fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
     let lookup = move |token: &str| {
         if let Some(index) = find_action_by_shortcut(&settings(), token, apple_keys()) {
             let label = row_label(index);
-            editor.select(index);
             query.set(label.to_string());
+            editor.select(index);
             editor
                 .notice
                 .set(format!("{}: {label}", tr("workbench.matched")()));
@@ -1049,24 +1146,29 @@ pub(crate) fn settings_page() -> impl IntoElement {
             })
         })
         .unwrap_or_default();
-    let editor = Editor {
-        selected: signal(index),
-        draft: signal(row_shortcut(index)),
-        message: signal(String::new()),
-        notice: signal(String::new()),
-        chord: signal(false),
-    };
     let query = signal(if requested.is_some() || plugin_requested {
         row_label(index)
     } else {
         String::new()
     });
+    let showing_conflicts = signal(false);
+    let editor = Editor {
+        selected: signal(Some(index)),
+        query,
+        conflicts_only: showing_conflicts,
+        draft: signal(row_shortcut(index)),
+        message: signal(String::new()),
+        notice: signal(String::new()),
+        chord: signal(false),
+    };
     crate::windows::settings::register_local_search(
         move || query.with_untracked(|value| !value.is_empty()),
-        move || query.set(String::new()),
+        move || {
+            query.set(String::new());
+            editor.reconcile();
+        },
     );
     let finding = signal(false);
-    let showing_conflicts = signal(false);
     let preset = move |value, label, id: &'static str| {
         let selected = move || settings().preset == value;
         secondary_button(tr(label), move || {
@@ -1183,7 +1285,10 @@ pub(crate) fn settings_page() -> impl IntoElement {
                         .test_id("keymap.filter")
                         .placeholder(tr_string("workbench.filter"))
                         .value(move || query.get())
-                        .on_change(move |next: &str| query.set(next.to_owned())),
+                        .on_change(move |next: &str| {
+                            query.set(next.to_owned());
+                            editor.reconcile();
+                        }),
                 )
                 .child(
                     secondary_button(tr("workbench.find_shortcut"), move || {
@@ -1207,6 +1312,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                         move || {
                             showing_conflicts.update(|value| *value = !*value);
                             editor.message.set(String::new());
+                            editor.reconcile();
                         },
                     )
                     .test_id("keymap.system-conflicts")
@@ -1303,7 +1409,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                     continue;
                 }
                 let (shortcuts, raw_keys_text) = row_binding_text(row, &plugin_shortcuts, apple);
-                if !row_matches_query(row, &shortcuts, &raw_keys_text, &q) {
+                if !row_is_visible(row, &report[index], &shortcuts, &raw_keys_text, &q, false) {
                     continue;
                 }
                 let label = row.label.clone();
@@ -1374,14 +1480,18 @@ pub(crate) fn settings_page() -> impl IntoElement {
                     let conflicts_only = showing_conflicts.get();
                     for (index, row) in all_rows.iter().enumerate() {
                         let conflicts = &report[index];
-                        if conflicts_only && conflicts.is_empty() {
-                            continue;
-                        }
                         let (shortcuts, raw_keys_text) =
                             row_binding_text(row, &plugin_shortcuts, apple);
                         let label = row.label.clone();
                         let group = row.group.clone();
-                        if !row_matches_query(row, &shortcuts, &raw_keys_text, &q) {
+                        if !row_is_visible(
+                            row,
+                            conflicts,
+                            &shortcuts,
+                            &raw_keys_text,
+                            &q,
+                            conflicts_only,
+                        ) {
                             continue;
                         }
                         if last.as_deref() != Some(group.as_str()) {
@@ -1400,7 +1510,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                                     .into_element(),
                             );
                         }
-                        let selected = move || editor.selected.get() == index;
+                        let selected = move || editor.selected.get() == Some(index);
                         let color = move || {
                             if selected() {
                                 theme().sidebar_primary_foreground
@@ -1461,9 +1571,11 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 })),
         )
         .child(
-            text(move || SharedString::from(row_label(editor.selected.get())))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD),
+            text(move || {
+                SharedString::from(editor.selected.get().map(row_label).unwrap_or_default())
+            })
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD),
         )
         .child(
             view()
@@ -1491,17 +1603,20 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 )
                 .child(
                     primary_button(tr("workbench.assign"), move || editor.apply())
-                        .test_id("keymap.assign"),
+                        .test_id("keymap.assign")
+                        .disabled(move || editor.selected.get().is_none()),
                 )
                 .child(
                     secondary_button(tr("workbench.remove"), move || {
                         editor.assign(Some(String::new()))
                     })
-                    .test_id("keymap.remove"),
+                    .test_id("keymap.remove")
+                    .disabled(move || editor.selected.get().is_none()),
                 )
                 .child(
                     secondary_button(tr("workbench.reset"), move || editor.assign(None))
-                        .test_id("keymap.reset"),
+                        .test_id("keymap.reset")
+                        .disabled(move || editor.selected.get().is_none()),
                 ),
         )
         .child(
@@ -1564,7 +1679,9 @@ mod tests {
         crate::workbench::apply_keymap(Default::default());
         crate::workbench::bind(false);
         let editor = Editor {
-            selected: signal(0),
+            selected: signal(Some(0)),
+            query: signal(String::new()),
+            conflicts_only: signal(false),
             draft: signal(String::new()),
             message: signal(String::new()),
             notice: signal(String::new()),
@@ -1807,6 +1924,128 @@ mod tests {
                 .any(|text| text.contains("Keymap exported")),
             "focused Export Keymap should run on Return"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn no_filter_matches_clears_keymap_selection_and_disables_edits() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KeymapSettingsHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(900.), px(760.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.filter")?;
+        let duplicate = ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.duplicate")
+            .unwrap();
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&format!("id:keymap.row-{duplicate}"))?;
+        app.press(&format!("id:keymap.row-{duplicate}"))?;
+        assert!(
+            app.screen()
+                .selected(&format!("id:keymap.row-{duplicate}"))?
+        );
+        assert!(app.screen().enabled("id:keymap.remove")?);
+
+        app.clear("id:keymap.filter")?;
+        app.type_text("id:keymap.filter", "ZQQZ")?;
+        app.wait_for_gone(
+            &format!("id:keymap.row-{duplicate}"),
+            std::time::Duration::from_secs(1),
+        )?;
+        for id in ["id:keymap.assign", "id:keymap.remove", "id:keymap.reset"] {
+            assert!(
+                !app.screen().enabled(id)?,
+                "{id} should be disabled without matches"
+            );
+        }
+        assert!(
+            app.press("id:keymap.remove").is_err(),
+            "disabled Remove should reject presses"
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("Duplicate Line")),
+            "filtered-out selection should be cleared from the editor"
+        );
+
+        app.clear("id:keymap.filter")?;
+        app.wait_for("id:keymap.row-0")?;
+        assert!(app.screen().selected("id:keymap.row-0")?);
+        for id in ["id:keymap.assign", "id:keymap.remove", "id:keymap.reset"] {
+            assert!(
+                app.screen().enabled(id)?,
+                "{id} should be enabled after clearing the query"
+            );
+        }
+
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&format!("id:keymap.row-{duplicate}"))?;
+        assert!(
+            app.screen()
+                .selected(&format!("id:keymap.row-{duplicate}"))?
+        );
+        assert!(
+            app.screen().texts().iter().any(|text| text.contains("⌘D")),
+            "Duplicate Line keeps its binding: {:?}",
+            app.screen().texts()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn filter_changes_keep_selection_on_visible_rows() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KeymapSettingsHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(900.), px(760.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.filter")?;
+        let duplicate = ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.duplicate")
+            .unwrap();
+        let duplicate_up = ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.duplicate_up")
+            .unwrap();
+        let join = ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.join")
+            .unwrap();
+        assert!(app.screen().selected("id:keymap.row-0")?);
+
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&format!("id:keymap.row-{duplicate}"))?;
+        app.wait_for(&format!("id:keymap.row-{duplicate_up}"))?;
+        assert!(
+            app.screen()
+                .selected(&format!("id:keymap.row-{duplicate}"))?
+        );
+        app.press(&format!("id:keymap.row-{duplicate_up}"))?;
+        assert!(
+            app.screen()
+                .selected(&format!("id:keymap.row-{duplicate_up}"))?
+        );
+
+        app.clear("id:keymap.filter")?;
+        app.wait_for("id:keymap.row-0")?;
+        assert!(
+            app.screen()
+                .selected(&format!("id:keymap.row-{duplicate_up}"))?,
+            "widening the filter should keep a still-visible selection"
+        );
+
+        app.type_text("id:keymap.filter", "Join Lines")?;
+        app.wait_for(&format!("id:keymap.row-{join}"))?;
+        assert!(
+            app.screen().selected(&format!("id:keymap.row-{join}"))?,
+            "filtering out the selected action should select a visible result"
+        );
+        assert!(app.screen().enabled("id:keymap.remove")?);
         Ok(())
     }
 
