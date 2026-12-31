@@ -1522,8 +1522,9 @@ fn dirty_dot(data: Signal<CompareTab>) -> impl IntoElement {
                 .test_id("compare-tab-unsaved")
                 .accessible(true)
                 .label(tr("editor.unsaved"))
-                .w(px(7.))
-                .h(px(7.))
+                .w(move || px(crate::theme::display::editor_tab_dirty_size()))
+                .h(move || px(crate::theme::display::editor_tab_dirty_size()))
+                .flex_shrink_0()
                 .rounded_full()
                 .bg(|| theme().ring)
         },
@@ -1632,16 +1633,18 @@ fn compare_tab(split: bool, id: u64, data: Signal<CompareTab>) -> impl IntoEleme
                         .shadow_md()
                         .child(text(title).text_color(|| theme().popover_foreground)),
                 )
-                .child(crate::controls::lucide_icon(
+                .child(crate::controls::reactive_lucide_icon(
                     Lucide::GitCompare,
-                    15.,
+                    crate::theme::display::editor_tab_icon_size,
                     || color(theme().ring),
                 ))
                 .child(
                     text(title)
                         .max_w(px(240.))
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(move || {
+                            px(crate::theme::display::editor_tab_overlay_label_size())
+                        })
                         .text_color(|| theme().foreground),
                 )
                 .child(dirty_dot(data)),

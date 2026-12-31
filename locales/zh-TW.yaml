@@ -6144,6 +6144,7 @@ editor_options:
   close_none: "無"
   mark_modified: "標記已修改的檔案"
   pinned_separate_row: "在單獨一行中顯示釘選分頁"
+  small_font: "標籤使用小字型"
   icons: "顯示檔案圖示"
   extensions: "顯示副檔名"
   parent: "同名檔案顯示所在目錄"

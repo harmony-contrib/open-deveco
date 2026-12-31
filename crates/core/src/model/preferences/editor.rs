@@ -282,6 +282,10 @@ pub struct EditorTabs {
     /// Show pinned tabs in their own row above regular tabs. Legacy settings
     /// missing this field keep the shared-row behavior.
     pub pinned_separate_row: bool,
+    /// Render tab labels, icons and close controls with the compact small-font
+    /// metrics without changing editor text. Legacy settings keep the standard
+    /// label size.
+    pub small_font: bool,
 }
 impl EditorTabs {
     /// Whether tab-bar-only appearance choices (layout, icons, titles and
@@ -332,6 +336,7 @@ impl Default for EditorTabs {
             preview: true,
             insertion: TabInsertion::End,
             pinned_separate_row: false,
+            small_font: false,
         }
     }
 }
@@ -665,6 +670,7 @@ mod tests {
         assert_eq!(options.editor_tabs.insertion, TabInsertion::End);
         assert!(!options.editor_tabs.pinned_separate_row);
         assert!(!options.editor_tabs.pinned_row_enabled());
+        assert!(!options.editor_tabs.small_font);
         assert!(options.valid());
         assert!(options.editorconfig);
         assert!(options.detect_indent);
@@ -713,6 +719,7 @@ mod tests {
         assert!(!legacy_tabs.pinned_row_enabled());
         tabs.mark_modified = false;
         assert!(!tabs.mark_modified);
+        assert!(!legacy_tabs.small_font);
         for value in [TabInsertion::End, TabInsertion::NextToCurrent] {
             let encoded = serde_json::to_string(&value).unwrap();
             let decoded: TabInsertion = serde_json::from_str(&encoded).unwrap();
@@ -730,9 +737,11 @@ mod tests {
             assert!(!tabs.pinned_row_enabled());
             assert!(tabs.pinned_separate_row, "stored preference must survive");
         }
+        tabs.small_font = true;
         let json = serde_json::to_string(&tabs).unwrap();
         let restored: EditorTabs = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, tabs);
+        assert!(restored.small_font);
     }
 
     #[test]

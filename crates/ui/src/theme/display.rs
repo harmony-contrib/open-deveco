@@ -245,9 +245,76 @@ pub(crate) fn stripe_more_row_height() -> f32 {
     scaled_floor(if compact_mode() { 20.0 } else { 22.0 })
 }
 
-/// Editor tab strip height.
+/// Standard editor-tab label size at the default interface text scale.
+pub(crate) const EDITOR_TAB_LABEL_SIZE: f32 = 13.5;
+/// Label size used when "Use small font for labels" is enabled.
+pub(crate) const EDITOR_TAB_SMALL_LABEL_SIZE: f32 = 12.0;
+
+/// Whether the editor tab bar uses the compact small-font metrics. Reads the
+/// committed preference so callers stay reactive.
+pub(crate) fn editor_tab_small_font() -> bool {
+    store::editor_pref(|prefs| prefs.editor_options.editor_tabs.small_font)
+}
+
+/// Editor-tab label text size. NSH applies the interface text multiplier on
+/// top, so the label follows interface scaling independently of editor text.
+pub(crate) fn editor_tab_label_size() -> f32 {
+    if editor_tab_small_font() {
+        EDITOR_TAB_SMALL_LABEL_SIZE
+    } else {
+        EDITOR_TAB_LABEL_SIZE
+    }
+}
+
+/// Label size for diff, compare and resource tabs sharing the editor tab bar.
+pub(crate) fn editor_tab_overlay_label_size() -> f32 {
+    if editor_tab_small_font() { 11.5 } else { 13.0 }
+}
+
+/// File and type icon size aligned with the current tab label size.
+pub(crate) fn editor_tab_icon_size() -> f32 {
+    if editor_tab_small_font() { 13.0 } else { 15.0 }
+}
+
+pub(crate) fn editor_tab_pin_size() -> f32 {
+    if editor_tab_small_font() { 10.0 } else { 11.0 }
+}
+
+/// Dirty indicator diameter kept centered inside the close-button slot.
+pub(crate) fn editor_tab_dirty_size() -> f32 {
+    if editor_tab_small_font() { 6.0 } else { 7.0 }
+}
+
+/// Close-button hit slot and its glyph, sized with the tab row.
+pub(crate) fn editor_tab_close_size() -> f32 {
+    if editor_tab_small_font() { 16.0 } else { 18.0 }
+}
+
+pub(crate) fn editor_tab_close_icon_size() -> f32 {
+    if editor_tab_small_font() { 11.0 } else { 12.0 }
+}
+
+/// Horizontal chrome reserved beside a squeezed or wrapped tab title.
+pub(crate) fn editor_tab_title_overhead() -> f32 {
+    if editor_tab_small_font() { 76.0 } else { 82.0 }
+}
+
+/// Editor tab strip height. The small-font preference reduces the row floor;
+/// larger interface text still grows the row so labels never overflow.
 pub(crate) fn editor_tab_bar_height() -> f32 {
-    scaled_floor(if compact_mode() { 32.0 } else { 40.0 })
+    let small = editor_tab_small_font();
+    let base = scaled_floor(match (compact_mode(), small) {
+        (true, true) => 28.0,
+        (true, false) => 32.0,
+        (false, true) => 34.0,
+        (false, false) => 40.0,
+    });
+    let scale = font_scale().max(1.0);
+    if scale > 1.0 {
+        base.max(editor_tab_label_size() * scale * 1.2 + 12.0)
+    } else {
+        base
+    }
 }
 
 /// Individual editor tab height fitting cleanly above the 1px strip border.
