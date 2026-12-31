@@ -91,6 +91,16 @@ struct PendingLaunch {
     config_name: String,
 }
 
+/// Pending choice for a Before-Launch external tool step. Selection stays
+/// outside the configuration draft until the picker is confirmed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExternalToolPicker {
+    /// Step index being edited; `None` when adding a new step.
+    pub editing: Option<usize>,
+    /// Stable registry ID selected in the picker.
+    pub selected: String,
+}
+
 #[derive(Clone)]
 pub(super) struct Editor {
     rows: Vec<Draft>,
@@ -100,6 +110,7 @@ pub(super) struct Editor {
     issue: Option<ValidationIssue>,
     next_nonce: u64,
     pending_launch: Option<PendingLaunch>,
+    external_tool_picker: Option<ExternalToolPicker>,
     origin: crate::controls::viewport::InputFocus,
 }
 
@@ -113,6 +124,7 @@ impl Editor {
             issue: None,
             next_nonce: 0,
             pending_launch: None,
+            external_tool_picker: None,
             origin: crate::controls::viewport::InputFocus::capture(),
         }
     }
@@ -1181,6 +1193,126 @@ pub(crate) fn update(change: impl FnOnce(&mut Draft)) {
     edit(|e, _| {
         if let Some(draft) = e.rows.get_mut(e.selected) {
             change(draft);
+        }
+    });
+}
+
+fn find_external_tool<'a>(
+    tools: &'a [open_deveco_core::model::developer_tools::ExternalTool],
+    reference: &str,
+) -> Option<&'a open_deveco_core::model::developer_tools::ExternalTool> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return None;
+    }
+    tools
+        .iter()
+        .find(|tool| tool.action().id == reference)
+        .or_else(|| tools.iter().find(|tool| tool.action().title == reference))
+}
+
+pub(crate) fn external_tool_picker() -> Option<ExternalToolPicker> {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .and_then(|e| e.external_tool_picker.clone())
+    })
+}
+
+pub(crate) fn open_external_tool_picker(editing: Option<usize>) {
+    let tools = super::external_tools();
+    edit(|e, _| {
+        let reference = editing.and_then(|index| {
+            let row = e.rows.get(e.selected)?;
+            match row.config.before_launch.get(index)? {
+                open_deveco_core::BeforeLaunchStep::ExternalTool { command } => {
+                    Some(command.clone())
+                }
+                _ => None,
+            }
+        });
+        if editing.is_some() && reference.is_none() {
+            return;
+        }
+        let selected = reference
+            .as_deref()
+            .and_then(|reference| find_external_tool(&tools, reference))
+            .map(|tool| tool.action().id)
+            .unwrap_or_default();
+        e.external_tool_picker = Some(ExternalToolPicker { editing, selected });
+    });
+}
+
+pub(crate) fn select_external_tool(id: &str) {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor
+            && let Some(picker) = &mut editor.external_tool_picker
+        {
+            picker.selected = id.to_owned();
+        }
+    });
+}
+
+pub(crate) fn cancel_external_tool_picker() {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor {
+            editor.external_tool_picker = None;
+        }
+    });
+}
+
+pub(crate) fn external_tool_picker_selection_valid() -> bool {
+    let Some(picker) = external_tool_picker() else {
+        return false;
+    };
+    !picker.selected.is_empty()
+        && super::external_tools()
+            .iter()
+            .any(|tool| tool.action().id == picker.selected)
+}
+
+pub(crate) fn confirm_external_tool_picker() {
+    let Some(picker) = external_tool_picker() else {
+        return;
+    };
+    let tools = super::external_tools();
+    let Some(tool) = tools
+        .iter()
+        .find(|tool| tool.action().id == picker.selected)
+    else {
+        return;
+    };
+    let id = tool.action().id;
+    state().update(|s| {
+        let Some(editor) = &mut s.profile_editor else {
+            return;
+        };
+        let row = editor.selected;
+        let applied = if let Some(index) = picker.editing {
+            match editor
+                .rows
+                .get_mut(row)
+                .and_then(|draft| draft.config.before_launch.get_mut(index))
+            {
+                Some(open_deveco_core::BeforeLaunchStep::ExternalTool { command }) => {
+                    *command = id.clone();
+                    true
+                }
+                _ => false,
+            }
+        } else if let Some(draft) = editor.rows.get_mut(row) {
+            draft
+                .config
+                .before_launch
+                .push(open_deveco_core::BeforeLaunchStep::ExternalTool {
+                    command: id.clone(),
+                });
+            true
+        } else {
+            false
+        };
+        if applied {
+            editor.external_tool_picker = None;
         }
     });
 }

@@ -159,6 +159,14 @@ impl ToolService for Tools {
     fn actions(&self, workspace: &Path) -> Vec<ToolAction> {
         let catalog = self.host.catalog();
         let profiles = self.profiles();
+        let external = self
+            .project
+            .load_preferences()
+            .map(|prefs| prefs.developer_tools.external_tools)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|tool| tool.workspace == workspace)
+            .map(|tool| tool.action());
         profiles
             .available(&catalog, workspace)
             .map(|tool| ToolAction {
@@ -195,6 +203,7 @@ impl ToolService for Tools {
                     discovery_events: discovery_events(&catalog, entry),
                 }
             }))
+            .chain(external)
             .collect()
     }
 

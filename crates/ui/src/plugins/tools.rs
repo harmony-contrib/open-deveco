@@ -114,9 +114,13 @@ pub(crate) fn main_menu(location: &'static str) -> Vec<(String, bool, impl Fn() 
 
 pub(crate) fn native_tools(run_menu: bool) -> Vec<Item> {
     let actions = if catalog().workspace_active {
+        let prefix = open_deveco_core::model::developer_tools::ExternalTool::PREFIX;
         app_services()
             .plugin_tools
             .actions(&store::current_project_root())
+            .into_iter()
+            .filter(|action| !action.id.starts_with(prefix))
+            .collect()
     } else {
         Vec::new()
     };

@@ -306,13 +306,7 @@ fn step_label(step: &open_deveco_core::BeforeLaunchStep) -> String {
             Some(m) => format!("Hvigor: {m}:{name}"),
             None => format!("Hvigor: {name}"),
         },
-        BeforeLaunchStep::ExternalTool { command } => {
-            if command.is_empty() {
-                nsh_core::t!("run_config.step_external")
-            } else {
-                format!("{}: {command}", nsh_core::t!("run_config.step_external"))
-            }
-        }
+        BeforeLaunchStep::ExternalTool { command } => super::tool_picker::step_label(command),
         BeforeLaunchStep::RunConfiguration { name } => {
             format!("{}: {name}", nsh_core::t!("run_config.step_config"))
         }
@@ -375,6 +369,7 @@ fn before_launch_pipeline() -> View {
                 .into_iter()
                 .enumerate()
                 .map(|(i, step)| {
+                    let external_tool = matches!(step, BeforeLaunchStep::ExternalTool { .. });
                     row_view()
                         .w_full()
                         .gap_1()
@@ -384,10 +379,23 @@ fn before_launch_pipeline() -> View {
                                 i + 1,
                                 step_label(&step)
                             )))
+                            .test_id(&format!("run_config.step.{i}"))
                             .flex_1()
                             .truncate()
                             .text_size(px(12.)),
                         )
+                        .child(when(
+                            move || external_tool,
+                            move || {
+                                icon_button(
+                                    Lucide::Pencil,
+                                    tr("run_config.edit_step"),
+                                    || false,
+                                    move || profiles::open_external_tool_picker(Some(i)),
+                                )
+                                .test_id(&format!("run_config.edit_step.{i}"))
+                            },
+                        ))
                         .child(
                             icon_button(
                                 Lucide::ArrowUp,
@@ -478,13 +486,12 @@ fn before_launch_pipeline() -> View {
                         })
                     })
                 }))
-                .child(menu_action(tr("run_config.step_external"), || {
-                    profiles::update(|d| {
-                        d.config.before_launch.push(BeforeLaunchStep::ExternalTool {
-                            command: String::new(),
-                        })
+                .child(
+                    menu_action(tr("run_config.step_external"), || {
+                        profiles::open_external_tool_picker(None)
                     })
-                }))
+                    .test_id("before-launch-add-external"),
+                )
                 .child(
                     menu_action(tr("run_config.step_config"), || {
                         let other = profiles::rows()
