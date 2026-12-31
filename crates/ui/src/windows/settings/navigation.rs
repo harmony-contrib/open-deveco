@@ -191,7 +191,7 @@ fn tags(page: SettingsPage) -> &'static str {
             "editor font size line height ligatures typography main weight bold weight fallback font 字体 字号 行高 连字 排版 字重 回退字体 字體 字號 行高 連字 排版 字重 備援字型 шрифт типографика начертание жирный резервный"
         }
         CodeStyle => {
-            "code style indent tab spaces empty lines wrap preview format editorconfig braces import sort 代码样式 缩进 空格 空行 预览 格式化 程式碼樣式 стиль кода"
+            "code style indent indent size tab width spaces empty lines wrap preview format editorconfig braces import sort 代码样式 缩进量 制表符宽度 空格 空行 预览 格式化 程式碼樣式 縮排量 стиль кода отступ"
         }
         FileTypes => {
             "file types extension associations language syntax 文件类型 扩展名 关联 檔案類型 副檔名 расширения файлов"

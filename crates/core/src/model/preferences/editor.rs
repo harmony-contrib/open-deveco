@@ -259,10 +259,12 @@ pub enum TrailingComma {
     Remove,
     Multiline,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LanguageStyle {
+    /// Columns a tab character occupies when rendered.
     pub tab_width: u8,
+    /// Columns of one indentation level inserted and formatted with spaces.
+    pub indent_width: u8,
     pub spaces: bool,
     pub single_quotes: bool,
     pub semicolons: bool,
@@ -277,6 +279,7 @@ impl Default for LanguageStyle {
     fn default() -> Self {
         Self {
             tab_width: 2,
+            indent_width: 2,
             spaces: true,
             single_quotes: true,
             semicolons: true,
@@ -289,9 +292,70 @@ impl Default for LanguageStyle {
         }
     }
 }
+impl<'de> Deserialize<'de> for LanguageStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Raw {
+            tab_width: Option<u8>,
+            indent_width: Option<u8>,
+            spaces: bool,
+            single_quotes: bool,
+            semicolons: bool,
+            trailing_comma: TrailingComma,
+            bracket_spacing: bool,
+            brace_next_line: bool,
+            import_sort: bool,
+            line_width: u16,
+            keep_indents_on_empty_lines: bool,
+        }
+        impl Default for Raw {
+            fn default() -> Self {
+                let default = LanguageStyle::default();
+                Self {
+                    tab_width: None,
+                    indent_width: None,
+                    spaces: default.spaces,
+                    single_quotes: default.single_quotes,
+                    semicolons: default.semicolons,
+                    trailing_comma: default.trailing_comma,
+                    bracket_spacing: default.bracket_spacing,
+                    brace_next_line: default.brace_next_line,
+                    import_sort: default.import_sort,
+                    line_width: default.line_width,
+                    keep_indents_on_empty_lines: default.keep_indents_on_empty_lines,
+                }
+            }
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let default = LanguageStyle::default();
+        // Older profiles stored one width for both tabs and indentation.
+        let (tab_width, indent_width) = match (raw.tab_width, raw.indent_width) {
+            (Some(tab), Some(indent)) => (tab, indent),
+            (Some(tab), None) => (tab, tab),
+            (None, Some(indent)) => (indent, indent),
+            (None, None) => (default.tab_width, default.indent_width),
+        };
+        Ok(Self {
+            tab_width,
+            indent_width,
+            spaces: raw.spaces,
+            single_quotes: raw.single_quotes,
+            semicolons: raw.semicolons,
+            trailing_comma: raw.trailing_comma,
+            bracket_spacing: raw.bracket_spacing,
+            brace_next_line: raw.brace_next_line,
+            import_sort: raw.import_sort,
+            line_width: raw.line_width,
+            keep_indents_on_empty_lines: raw.keep_indents_on_empty_lines,
+        })
+    }
+}
 impl LanguageStyle {
     pub fn valid(self) -> bool {
-        (1..=16).contains(&self.tab_width) && (40..=320).contains(&self.line_width)
+        (1..=16).contains(&self.tab_width)
+            && (1..=16).contains(&self.indent_width)
+            && (40..=320).contains(&self.line_width)
     }
 }
 
@@ -361,6 +425,52 @@ mod tests {
         let json = serde_json::to_string(&EditorOptions::default()).unwrap();
         let decoded: EditorOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, EditorOptions::default());
+    }
+
+    #[test]
+    fn language_style_serializes_indent_width_and_migrates_legacy_tab_width() {
+        let legacy: LanguageStyle =
+            serde_json::from_str(r#"{"tab_width":4,"spaces":false}"#).unwrap();
+        assert_eq!(legacy.tab_width, 4);
+        assert_eq!(legacy.indent_width, 4);
+        assert!(!legacy.spaces);
+
+        let style = LanguageStyle {
+            tab_width: 4,
+            indent_width: 2,
+            spaces: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(style).unwrap();
+        assert_eq!(saved["tab_width"], 4);
+        assert_eq!(saved["indent_width"], 2);
+        let restored: LanguageStyle = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, style);
+
+        let missing: LanguageStyle = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing, LanguageStyle::default());
+        let only_indent: LanguageStyle = serde_json::from_str(r#"{"indent_width":3}"#).unwrap();
+        assert_eq!((only_indent.tab_width, only_indent.indent_width), (3, 3));
+
+        let mut options = EditorOptions::default();
+        options.code_style.arkts = Some(style);
+        let reopened: EditorOptions =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(reopened.code_style.arkts, Some(style));
+        options.code_style.arkts.as_mut().unwrap().indent_width = 0;
+        assert!(!options.valid());
+
+        let mut prefs = crate::IdePreferences::default();
+        prefs.editor_options.code_style.arkts = Some(style);
+        let reopened: crate::IdePreferences =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(reopened.editor_options.code_style.arkts, Some(style));
+
+        let legacy_prefs: crate::IdePreferences =
+            serde_json::from_str(r#"{"editor_options":{"code_style":{"arkts":{"tab_width":6}}}}"#)
+                .unwrap();
+        let migrated = legacy_prefs.editor_options.code_style.arkts.unwrap();
+        assert_eq!((migrated.tab_width, migrated.indent_width), (6, 6));
     }
 }
 

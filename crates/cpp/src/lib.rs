@@ -262,7 +262,8 @@ impl CppNdkManager {
         let mut cmd = Command::new(bin);
         cmd.arg(format!("--assume-filename={}", path.display()));
         if let Some(style) = style {
-            let width = style.tab_width.clamp(1, 16);
+            let indent = style.indent_width.clamp(1, 16);
+            let tab = style.tab_width.clamp(1, 16);
             let tabs = if style.spaces {
                 "Never"
             } else {
@@ -273,7 +274,7 @@ impl CppNdkManager {
             } else {
                 "Attach"
             };
-            cmd.arg(format!("--style={{BasedOnStyle: LLVM, IndentWidth: {width}, TabWidth: {width}, UseTab: {tabs}, BreakBeforeBraces: {braces}, ColumnLimit: {}}}",style.line_width));
+            cmd.arg(format!("--style={{BasedOnStyle: LLVM, IndentWidth: {indent}, TabWidth: {tab}, UseTab: {tabs}, BreakBeforeBraces: {braces}, ColumnLimit: {}}}",style.line_width));
         }
         tools::format(&mut cmd, content)
     }

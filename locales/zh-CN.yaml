@@ -6101,6 +6101,7 @@ editor_options:
   indents: "制表符与缩进"
   detect_indent: "根据文件内容检测缩进"
   keep_indents_on_empty_lines: "空行时保持缩进"
+  indent_size: "缩进"
   width: "强制换行列"
   punctuation: "标点符号"
   semicolons: "使用分号结束语句"

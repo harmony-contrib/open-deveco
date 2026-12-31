@@ -6101,6 +6101,7 @@ editor_options:
   indents: "定位字元與縮排"
   detect_indent: "依檔案內容偵測縮排"
   keep_indents_on_empty_lines: "空行時保持縮排"
+  indent_size: "縮排"
   width: "強制換行欄"
   punctuation: "標點符號"
   semicolons: "使用分號結束陳述式"

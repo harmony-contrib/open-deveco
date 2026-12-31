@@ -6101,6 +6101,7 @@ editor_options:
   indents: "Табуляция и отступы"
   detect_indent: "Определять отступы по содержимому файла"
   keep_indents_on_empty_lines: "Сохранять отступы на пустых строках"
+  indent_size: "Отступ"
   width: "Ширина строки"
   punctuation: "Пунктуация"
   semicolons: "Завершать инструкции точкой с запятой"

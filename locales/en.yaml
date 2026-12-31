@@ -6101,6 +6101,7 @@ editor_options:
   indents: "Tabs and Indents"
   detect_indent: "Detect indentation from file content"
   keep_indents_on_empty_lines: "Keep indents on empty lines"
+  indent_size: "Indent"
   width: "Hard wrap at column"
   punctuation: "Punctuation"
   semicolons: "Use semicolon to terminate statements"
