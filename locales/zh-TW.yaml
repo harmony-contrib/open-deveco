@@ -6142,6 +6142,7 @@ editor_options:
   close_left: "左側"
   close_right: "右側"
   close_none: "無"
+  pinned_separate_row: "在單獨一行中顯示釘選分頁"
   icons: "顯示檔案圖示"
   extensions: "顯示副檔名"
   parent: "同名檔案顯示所在目錄"

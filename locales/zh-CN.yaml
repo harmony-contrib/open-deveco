@@ -6142,6 +6142,7 @@ editor_options:
   close_left: "左侧"
   close_right: "右侧"
   close_none: "无"
+  pinned_separate_row: "在单独一行中显示固定标签页"
   icons: "显示文件图标"
   extensions: "显示文件扩展名"
   parent: "同名文件显示所在目录"
