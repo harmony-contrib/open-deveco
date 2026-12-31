@@ -382,6 +382,7 @@ struct PageSelection {
     live_group: Signal<usize>,
     file: Signal<usize>,
     child: Signal<Option<usize>>,
+    include: Signal<usize>,
 }
 
 impl Default for PageSelection {
@@ -394,6 +395,7 @@ impl Default for PageSelection {
             live_group: signal(0),
             file: signal(0),
             child: signal(None),
+            include: signal(0),
         }
     }
 }

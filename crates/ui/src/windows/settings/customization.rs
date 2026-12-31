@@ -4,8 +4,9 @@ use super::*;
 use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
     CustomizationPreferences, EVERYWHERE_CONTEXT, EditorTint, ExpansionKey, FileTemplate,
-    FileTemplates, LiveTemplate, LiveTemplateGroup, TemplateFile, TodoFilter, TodoIcon, TodoRule,
-    TodoRules, valid_template_variables,
+    FileTemplateInclude, FileTemplates, LiveTemplate, LiveTemplateGroup, TemplateFile, TodoFilter,
+    TodoIcon, TodoRule, TodoRules, file_template_include_diagnostics,
+    valid_file_template_scheme_name, valid_include_name, valid_template_variables,
 };
 use std::collections::HashSet;
 mod colors;
@@ -32,6 +33,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "customization.template_text",
         ],
         SettingsPage::FileTemplates => &[
+            "customization.scheme",
+            "customization.includes",
             "customization.header",
             "customization.create_child",
             "customization.extension",
@@ -110,8 +113,34 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
         }
         abbreviations.push((&item.abbreviation, &item.contexts));
     }
+    let templates = &value.file_templates;
+    validate_file_template_set(&templates.items, &templates.includes)?;
+    let mut scheme_names = HashSet::new();
+    for scheme in &templates.schemes {
+        if !valid_file_template_scheme_name(&scheme.name)
+            || !scheme_names.insert(scheme.name.to_lowercase())
+        {
+            return Err(nsh_core::t!("customization.bad_scheme"));
+        }
+        validate_file_template_set(&scheme.items, &scheme.includes)?;
+    }
+    if !templates.active_scheme.is_empty()
+        && !templates
+            .schemes
+            .iter()
+            .any(|scheme| scheme.name == templates.active_scheme)
+    {
+        return Err(nsh_core::t!("customization.bad_scheme"));
+    }
+    if let Some(todo) = &value.todo {
+        todo::validate(todo)?;
+    }
+    Ok(())
+}
+
+fn validate_file_template_items(items: &[FileTemplate]) -> Result<(), String> {
     let mut names = HashSet::new();
-    for item in &value.file_templates.items {
+    for item in items {
         let mut extensions = HashSet::new();
         if item.name.trim().is_empty()
             || !names.insert(item.name.trim().to_lowercase())
@@ -126,8 +155,35 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
             return Err(nsh_core::t!("customization.bad_file"));
         }
     }
-    if let Some(todo) = &value.todo {
-        todo::validate(todo)?;
+    Ok(())
+}
+
+fn validate_includes(includes: &[FileTemplateInclude]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for include in includes {
+        if !valid_include_name(&include.name) || !names.insert(include.name.to_lowercase()) {
+            return Err(nsh_core::t!("customization.bad_include"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_file_template_set(
+    items: &[FileTemplate],
+    includes: &[FileTemplateInclude],
+) -> Result<(), String> {
+    validate_file_template_items(items)?;
+    validate_includes(includes)?;
+    if let Some(diagnostic) = file_template_include_diagnostics(items, includes)
+        .into_iter()
+        .next()
+    {
+        let message = crate::i18n::include_error_message(&diagnostic.error);
+        return Err(nsh_core::t!(
+            "customization.include_diagnostic",
+            source = diagnostic.source,
+            message = message
+        ));
     }
     Ok(())
 }

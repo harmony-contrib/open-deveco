@@ -132,6 +132,80 @@ fn SettingsFixture() -> impl IntoElement {
                             &variables
                         }
                     )
+                }))
+                .child(text(|| {
+                    let scheme = draft(|c| {
+                        if c.file_templates.active_scheme.is_empty() {
+                            "Default".to_owned()
+                        } else {
+                            c.file_templates.active_scheme.clone()
+                        }
+                    });
+                    format!("Draft scheme {scheme}")
+                }))
+                .child(text(|| {
+                    let scheme = store::editor_pref(|p| {
+                        if p.customization.file_templates.active_scheme.is_empty() {
+                            "Default".to_owned()
+                        } else {
+                            p.customization.file_templates.active_scheme.clone()
+                        }
+                    });
+                    format!("Applied scheme {scheme}")
+                }))
+                .child(text(|| {
+                    let includes = draft(|c| {
+                        c.file_templates
+                            .includes()
+                            .iter()
+                            .map(|i| format!("{}={}", i.name, i.text.replace('\n', "\\n")))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!(
+                        "Draft includes {}",
+                        if includes.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            includes
+                        }
+                    )
+                }))
+                .child(text(|| {
+                    let includes = store::editor_pref(|p| {
+                        p.customization
+                            .file_templates
+                            .includes()
+                            .iter()
+                            .map(|i| format!("{}={}", i.name, i.text.replace('\n', "\\n")))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!(
+                        "Applied includes {}",
+                        if includes.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            includes
+                        }
+                    )
+                }))
+                .child(text(|| {
+                    let texts = draft(|c| {
+                        c.file_templates
+                            .items()
+                            .iter()
+                            .map(|t| t.file.text.clone())
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    });
+                    format!("Draft file texts {texts}")
+                }))
+                .child(text(|| {
+                    let error = store::preference_error()
+                        .map(|error| error.to_string())
+                        .unwrap_or_default();
+                    format!("Error {error}")
                 })),
         )
         .child(when(store::show_settings_modal, move || {
@@ -458,6 +532,39 @@ fn ValidationFixture() -> impl IntoElement {
     template.children.push(template.file.clone());
     assert!(validate(&preferences).is_err());
     preferences.file_templates.items[0].children.clear();
+    preferences.file_templates.items[0].file.text = "#parse(\"Missing\")".into();
+    assert!(validate(&preferences).is_err());
+    preferences.file_templates.items[0].file.text.clear();
+    preferences.file_templates.includes = vec![FileTemplateInclude {
+        name: "Loop".into(),
+        text: "#parse(\"Loop\")".into(),
+    }];
+    assert!(validate(&preferences).is_err());
+    preferences.file_templates.includes[0].text = "snippet".into();
+    assert!(validate(&preferences).is_ok());
+    preferences
+        .file_templates
+        .includes
+        .push(FileTemplateInclude {
+            name: "Loop".into(),
+            text: String::new(),
+        });
+    assert!(validate(&preferences).is_err());
+    preferences.file_templates.includes.pop();
+    assert!(preferences.file_templates.create_scheme("Project"));
+    assert!(validate(&preferences).is_ok());
+    preferences.file_templates.schemes[0].name = "Default".into();
+    assert!(validate(&preferences).is_err());
+    preferences.file_templates.schemes[0].name = "Project".into();
+    preferences.file_templates.select_scheme("");
+    preferences.file_templates.items[0].file.text = "#parse(\"Loop\")".into();
+    preferences.file_templates.includes[0].text = "snippet".into();
+    assert!(validate(&preferences).is_ok());
+    preferences.file_templates.active_scheme = "Missing".into();
+    assert!(validate(&preferences).is_err());
+    preferences.file_templates.active_scheme.clear();
+    preferences.file_templates.items[0].file.text.clear();
+    preferences.file_templates.includes.clear();
     let mut rules = TodoRules::default();
     rules.filters.push(TodoFilter {
         name: "Outstanding".into(),
@@ -742,5 +849,154 @@ fn live_template_add_menu_offers_template_and_named_group() -> Result<(), String
     ui.wait_for(
         "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logx@other",
     )?;
+    Ok(())
+}
+
+#[test]
+fn file_template_schemes_switch_edit_apply_and_cancel() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("View files")?;
+    ui.press("View files")?;
+    ui.wait_for("Draft scheme Default")?;
+    ui.wait_for("Applied scheme Default")?;
+
+    ui.press("id:template-scheme-add")?;
+    ui.wait_for("id:customization.scheme_name")?;
+    ui.type_text("id:customization.scheme_name", "Default")?;
+    ui.wait_for("Enter a unique scheme name that is not Default.")?;
+    assert!(!ui.screen().enabled("id:scheme-dialog-ok")?);
+    ui.clear("id:customization.scheme_name")?;
+    ui.type_text("id:customization.scheme_name", "Project")?;
+    assert!(ui.screen().enabled("id:scheme-dialog-ok")?);
+    ui.press("id:scheme-dialog-ok")?;
+    ui.wait_for_gone("id:scheme-dialog-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft scheme Project")?;
+    ui.wait_for("Draft includes -")?;
+    ui.wait_for("Unsaved")?;
+
+    ui.type_text("id:customization.header", "// project header")?;
+    ui.type_text("id:customization.template_text", "project body")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("project body")
+    );
+
+    ui.press("id:customization.scheme")?;
+    ui.wait_for("id:scheme-default")?;
+    ui.press("id:scheme-default")?;
+    ui.wait_for("Draft scheme Default")?;
+    assert_eq!(ui.screen().input_text("id:customization.header")?, Some(""));
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("")
+    );
+    ui.type_text("id:customization.header", "// default header")?;
+
+    ui.press("id:customization.scheme")?;
+    ui.wait_for("id:scheme-Project")?;
+    ui.press("id:scheme-Project")?;
+    ui.wait_for("Draft scheme Project")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.header")?,
+        Some("// project header")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("project body")
+    );
+
+    ui.press("Discard edits")?;
+    ui.wait_for("Saved")?;
+    ui.press("View files")?;
+    ui.wait_for("Draft scheme Default")?;
+    ui.wait_for("Applied scheme Default")?;
+    assert_eq!(ui.screen().input_text("id:customization.header")?, Some(""));
+
+    ui.press("id:template-scheme-add")?;
+    ui.wait_for("id:customization.scheme_name")?;
+    ui.type_text("id:customization.scheme_name", "Project")?;
+    ui.press("id:scheme-dialog-ok")?;
+    ui.wait_for_gone("id:scheme-dialog-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft scheme Project")?;
+    ui.type_text("id:customization.header", "// applied project")?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied scheme Project")?;
+    ui.wait_for("Saved")?;
+
+    ui.press("Close settings")?;
+    ui.press("View files")?;
+    ui.wait_for("Draft scheme Project")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.header")?,
+        Some("// applied project")
+    );
+
+    ui.press("id:template-scheme-remove")?;
+    ui.wait_for("Draft scheme Default")?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied scheme Default")?;
+    ui.wait_for("Saved")?;
+    Ok(())
+}
+
+#[test]
+fn file_template_includes_edit_diagnose_and_apply() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("View files")?;
+    ui.press("View files")?;
+    ui.wait_for("Draft includes -")?;
+
+    ui.press("id:include-add")?;
+    ui.wait_for("Draft includes Include=")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.include_name")?,
+        Some("Include")
+    );
+    ui.clear("id:customization.include_name")?;
+    ui.type_text("id:customization.include_name", "Header")?;
+    ui.type_text("id:customization.include_text", "// generated")?;
+    ui.wait_for("Draft includes Header=// generated")?;
+
+    ui.type_text("id:customization.template_text", "#parse(\"Header\")")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("#parse(\"Header\")")
+    );
+    ui.clear("id:customization.template_text")?;
+    ui.type_text("id:customization.template_text", "#parse(\"Missing\")")?;
+    ui.wait_for("Missing include \"Missing\".")?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Error invalid input: ArkTS File: Missing include \"Missing\".")?;
+    ui.wait_for("Applied includes -")?;
+    ui.wait_for("Unsaved")?;
+
+    ui.clear("id:customization.template_text")?;
+    ui.type_text("id:customization.template_text", "#parse(\"Header\")")?;
+    ui.wait_for_gone(
+        "id:template-include-error",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.clear("id:customization.include_text")?;
+    ui.type_text("id:customization.include_text", "#parse(\"Header\")")?;
+    ui.wait_for("Cyclic include reference: Header -> Header.")?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Error invalid input: ArkTS File: Cyclic include reference: Header -> Header.")?;
+
+    ui.clear("id:customization.include_text")?;
+    ui.type_text("id:customization.include_text", "// generated")?;
+    ui.wait_for_gone(
+        "id:template-include-error",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied includes Header=// generated")?;
+    ui.wait_for("Saved")?;
+
+    ui.clear("id:customization.template_text")?;
+    ui.press("id:include-remove")?;
+    ui.wait_for("Draft includes -")?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied includes -")?;
+    ui.wait_for("Saved")?;
     Ok(())
 }

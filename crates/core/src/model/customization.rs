@@ -598,16 +598,191 @@ pub struct FileTemplate {
     pub live: bool,
 }
 
+/// Name reserved for the built-in file template scheme. Named project schemes
+/// cannot use this name case-insensitively; the active default scheme is
+/// represented by an empty `active_scheme`.
+pub const DEFAULT_FILE_TEMPLATE_SCHEME: &str = "Default";
+
+/// A reusable named snippet expanded wherever a file template or child file
+/// contains `#parse("Name")`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTemplateInclude {
+    pub name: String,
+    pub text: String,
+}
+
+/// A named project file template scheme. The built-in default scheme keeps
+/// using `FileTemplates`' top-level legacy fields so older preferences load
+/// and serialize without migration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTemplateScheme {
+    pub name: String,
+    pub header: String,
+    pub items: Vec<FileTemplate>,
+    pub includes: Vec<FileTemplateInclude>,
+}
+
+/// Structured include expansion failure. File templates and children reference
+/// snippets with the literal form `#parse("Name")`; nested references expand
+/// depth-first in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncludeError {
+    Missing { include: String },
+    Cyclic { path: Vec<String> },
+}
+
+impl std::fmt::Display for IncludeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { include } => write!(f, "missing include {include:?}"),
+            Self::Cyclic { path } => write!(f, "cyclic include reference {}", path.join(" -> ")),
+        }
+    }
+}
+
+impl std::error::Error for IncludeError {}
+
+/// A diagnostic tied to the template file or include that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTemplateIncludeDiagnostic {
+    pub source: String,
+    pub error: IncludeError,
+}
+
+/// Whether `name` can be used as a file template include name. Include names
+/// are stored trimmed, cannot contain control characters or double quotes (the
+/// reference delimiter), and are referenced verbatim inside `#parse("...")`.
+pub fn valid_include_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.contains('"')
+        && !name.chars().any(char::is_control)
+}
+
+/// Whether `name` can be used as a named project file template scheme.
+pub fn valid_file_template_scheme_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
+        && !name.eq_ignore_ascii_case(DEFAULT_FILE_TEMPLATE_SCHEME)
+}
+
+fn expand_includes_into(
+    text: &str,
+    includes: &[FileTemplateInclude],
+    stack: &mut Vec<String>,
+    out: &mut String,
+) -> Result<(), IncludeError> {
+    const PREFIX: &str = "#parse(\"";
+    let mut cursor = 0usize;
+    while let Some(offset) = text[cursor..].find(PREFIX) {
+        let start = cursor + offset;
+        let name_start = start + PREFIX.len();
+        let Some(relative_end) = text[name_start..].find("\")") else {
+            out.push_str(&text[cursor..]);
+            return Ok(());
+        };
+        let name_end = name_start + relative_end;
+        let name = text[name_start..name_end].trim();
+        let after = name_end + 2;
+        out.push_str(&text[cursor..start]);
+        let Some(include) = includes.iter().find(|include| include.name.trim() == name) else {
+            return Err(IncludeError::Missing {
+                include: name.to_owned(),
+            });
+        };
+        if let Some(position) = stack.iter().position(|active| active == name) {
+            let mut path = stack[position..].to_vec();
+            path.push(name.to_owned());
+            return Err(IncludeError::Cyclic { path });
+        }
+        stack.push(name.to_owned());
+        expand_includes_into(&include.text, includes, stack, out)?;
+        stack.pop();
+        cursor = after;
+    }
+    out.push_str(&text[cursor..]);
+    Ok(())
+}
+
+/// Expand `#parse("Name")` references in a file template body or include.
+/// Nested references are resolved depth-first at the reference position, so
+/// output preserves reference order. Missing names and cycles return explicit
+/// diagnostics instead of leaving literal references in generated files.
+pub fn expand_file_template_includes(
+    text: &str,
+    includes: &[FileTemplateInclude],
+) -> Result<String, IncludeError> {
+    let mut out = String::with_capacity(text.len());
+    let mut stack = Vec::new();
+    expand_includes_into(text, includes, &mut stack, &mut out)?;
+    Ok(out)
+}
+
+fn template_source(template: &FileTemplate, child: Option<&TemplateFile>) -> String {
+    let name = template.name.trim();
+    let name = if name.is_empty() { "Untitled" } else { name };
+    match child {
+        Some(child) if !child.extension.trim().is_empty() => {
+            format!("{name}.{}", child.extension.trim())
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// All include diagnostics for one scheme, in template/child declaration order
+/// followed by include declaration order. Duplicate errors are reported once.
+pub fn file_template_include_diagnostics(
+    items: &[FileTemplate],
+    includes: &[FileTemplateInclude],
+) -> Vec<FileTemplateIncludeDiagnostic> {
+    let mut diagnostics: Vec<FileTemplateIncludeDiagnostic> = Vec::new();
+    let mut report = |source: String, error: IncludeError| {
+        if !diagnostics.iter().any(|existing| existing.error == error) {
+            diagnostics.push(FileTemplateIncludeDiagnostic { source, error });
+        }
+    };
+    for template in items {
+        if let Err(error) = expand_file_template_includes(&template.file.text, includes) {
+            report(template_source(template, None), error);
+        }
+        for child in &template.children {
+            if let Err(error) = expand_file_template_includes(&child.text, includes) {
+                report(template_source(template, Some(child)), error);
+            }
+        }
+    }
+    for include in includes {
+        if let Err(error) = expand_file_template_includes(&include.text, includes) {
+            report(include.name.clone(), error);
+        }
+    }
+    diagnostics
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileTemplates {
+    /// Built-in/default scheme content. Legacy preferences store it here.
     pub header: String,
     pub items: Vec<FileTemplate>,
+    /// Named reusable snippets of the active scheme (or default scheme when
+    /// `active_scheme` is empty).
+    pub includes: Vec<FileTemplateInclude>,
+    /// Empty selects the built-in default scheme; otherwise a scheme name.
+    pub active_scheme: String,
+    /// Named project schemes, stored independently from the default scheme.
+    pub schemes: Vec<FileTemplateScheme>,
 }
 impl Default for FileTemplates {
     fn default() -> Self {
         Self {
             header: String::new(),
+            includes: Vec::new(),
+            active_scheme: String::new(),
+            schemes: Vec::new(),
             items: [
                 ("ArkTS File", "ets", ""),
                 ("TypeScript File", "ts", ""),
@@ -636,6 +811,126 @@ impl Default for FileTemplates {
             })
             .collect(),
         }
+    }
+}
+
+impl FileTemplates {
+    /// The active named project scheme, or `None` for the built-in default.
+    pub fn active_scheme(&self) -> Option<&FileTemplateScheme> {
+        if self.active_scheme.is_empty() {
+            return None;
+        }
+        self.schemes
+            .iter()
+            .find(|scheme| scheme.name == self.active_scheme)
+    }
+
+    /// Effective file header for the active scheme, preserving the legacy
+    /// top-level header for the default scheme.
+    pub fn header(&self) -> &str {
+        self.active_scheme()
+            .map(|scheme| scheme.header.as_str())
+            .unwrap_or(&self.header)
+    }
+
+    pub fn items(&self) -> &[FileTemplate] {
+        self.active_scheme()
+            .map(|scheme| scheme.items.as_slice())
+            .unwrap_or(&self.items)
+    }
+
+    pub fn includes(&self) -> &[FileTemplateInclude] {
+        self.active_scheme()
+            .map(|scheme| scheme.includes.as_slice())
+            .unwrap_or(&self.includes)
+    }
+
+    pub fn header_mut(&mut self) -> &mut String {
+        if self.active_scheme.is_empty() {
+            &mut self.header
+        } else {
+            let name = self.active_scheme.clone();
+            if let Some(scheme) = self.schemes.iter_mut().find(|scheme| scheme.name == name) {
+                &mut scheme.header
+            } else {
+                &mut self.header
+            }
+        }
+    }
+
+    pub fn items_mut(&mut self) -> &mut Vec<FileTemplate> {
+        if self.active_scheme.is_empty() {
+            &mut self.items
+        } else {
+            let name = self.active_scheme.clone();
+            if let Some(scheme) = self.schemes.iter_mut().find(|scheme| scheme.name == name) {
+                &mut scheme.items
+            } else {
+                &mut self.items
+            }
+        }
+    }
+
+    pub fn includes_mut(&mut self) -> &mut Vec<FileTemplateInclude> {
+        if self.active_scheme.is_empty() {
+            &mut self.includes
+        } else {
+            let name = self.active_scheme.clone();
+            if let Some(scheme) = self.schemes.iter_mut().find(|scheme| scheme.name == name) {
+                &mut scheme.includes
+            } else {
+                &mut self.includes
+            }
+        }
+    }
+
+    /// Whether a named project scheme already uses `name`, ignoring ASCII case.
+    pub fn scheme_exists(&self, name: &str) -> bool {
+        self.schemes
+            .iter()
+            .any(|scheme| scheme.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Select the built-in default scheme (`name` empty) or a named scheme.
+    /// Unknown names leave the current selection unchanged.
+    pub fn select_scheme(&mut self, name: &str) {
+        if name.is_empty() || self.schemes.iter().any(|scheme| scheme.name == name) {
+            self.active_scheme = name.to_owned();
+        }
+    }
+
+    /// Create a named project scheme as a copy of the current scheme and make
+    /// it active. Rejects invalid, reserved, or duplicate names.
+    pub fn create_scheme(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if !valid_file_template_scheme_name(name) || self.scheme_exists(name) {
+            return false;
+        }
+        let scheme = FileTemplateScheme {
+            name: name.to_owned(),
+            header: self.header().to_owned(),
+            items: self.items().to_vec(),
+            includes: self.includes().to_vec(),
+        };
+        self.schemes.push(scheme);
+        self.active_scheme = name.to_owned();
+        true
+    }
+
+    /// Delete the active named project scheme and return to the default scheme.
+    pub fn delete_active_scheme(&mut self) -> bool {
+        if self.active_scheme.is_empty() {
+            return false;
+        }
+        let name = std::mem::take(&mut self.active_scheme);
+        let before = self.schemes.len();
+        self.schemes.retain(|scheme| scheme.name != name);
+        self.schemes.len() != before
+    }
+
+    /// Include diagnostics for the active scheme's templates and includes.
+    pub fn include_diagnostics(&self) -> Vec<FileTemplateIncludeDiagnostic> {
+        file_template_include_diagnostics(self.items(), self.includes())
     }
 }
 
@@ -989,5 +1284,185 @@ mod tests {
         .unwrap();
         assert_eq!(normalized.contexts, [EVERYWHERE_CONTEXT]);
         assert_eq!(normalized.group, "General");
+    }
+
+    #[test]
+    fn legacy_file_templates_load_into_default_scheme_with_new_defaults() {
+        let legacy = r#"{
+            "header": "// legacy",
+            "items": [
+                {"name": "Custom", "file": {"extension": "ets", "text": "body"}}
+            ]
+        }"#;
+        let templates: FileTemplates = serde_json::from_str(legacy).unwrap();
+        assert_eq!(templates.header(), "// legacy");
+        assert_eq!(templates.items().len(), 1);
+        assert_eq!(templates.items()[0].name, "Custom");
+        assert!(templates.includes().is_empty());
+        assert!(templates.schemes.is_empty());
+        assert!(templates.active_scheme.is_empty());
+        let encoded = serde_json::to_string(&templates).unwrap();
+        assert_eq!(
+            serde_json::from_str::<FileTemplates>(&encoded).unwrap(),
+            templates
+        );
+
+        let mut custom = CustomizationPreferences::default();
+        custom.file_templates.header = "// header".into();
+        let encoded = serde_json::to_string(&custom).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CustomizationPreferences>(&encoded).unwrap(),
+            custom
+        );
+    }
+
+    #[test]
+    fn project_schemes_isolate_content_and_switch_without_touching_default() {
+        let mut templates = FileTemplates {
+            header: "// default".into(),
+            includes: vec![FileTemplateInclude {
+                name: "Header".into(),
+                text: "// include".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(!templates.create_scheme("Default"));
+        assert!(templates.create_scheme("Project"));
+        assert_eq!(templates.active_scheme, "Project");
+        assert!(!templates.create_scheme("project"));
+        assert_eq!(templates.header(), "// default");
+        assert_eq!(templates.includes().len(), 1);
+        *templates.header_mut() = "// project".into();
+        templates.items_mut().first_mut().unwrap().file.text = "project body".into();
+        templates.includes_mut().push(FileTemplateInclude {
+            name: "Extra".into(),
+            text: "extra".into(),
+        });
+        templates.select_scheme("");
+        assert_eq!(templates.header(), "// default");
+        assert_eq!(templates.items()[0].file.text, "");
+        assert_eq!(templates.includes().len(), 1);
+        templates.select_scheme("Project");
+        assert_eq!(templates.header(), "// project");
+        assert_eq!(templates.items()[0].file.text, "project body");
+        assert_eq!(templates.includes().len(), 2);
+        let encoded = serde_json::to_string(&templates).unwrap();
+        assert_eq!(
+            serde_json::from_str::<FileTemplates>(&encoded).unwrap(),
+            templates
+        );
+        assert!(templates.delete_active_scheme());
+        assert!(templates.active_scheme.is_empty());
+        assert_eq!(templates.header(), "// default");
+        assert!(!templates.delete_active_scheme());
+    }
+
+    #[test]
+    fn include_expansion_preserves_reference_order_nesting_and_repetition() {
+        let includes = vec![
+            FileTemplateInclude {
+                name: "Banner".into(),
+                text: "// ${NAME}\n".into(),
+            },
+            FileTemplateInclude {
+                name: "Body".into(),
+                text: "class ${NAME} {}\n".into(),
+            },
+            FileTemplateInclude {
+                name: "Both".into(),
+                text: "#parse(\"Banner\")#parse(\"Body\")".into(),
+            },
+        ];
+        let expanded = expand_file_template_includes(
+            "start\n#parse(\"Body\")#parse(\"Both\")#parse(\"Body\")end",
+            &includes,
+        )
+        .unwrap();
+        assert_eq!(
+            expanded,
+            "start\nclass ${NAME} {}\n// ${NAME}\nclass ${NAME} {}\nclass ${NAME} {}\nend"
+        );
+        assert_eq!(
+            expand_file_template_includes("plain #parse(text)", &includes).unwrap(),
+            "plain #parse(text)"
+        );
+    }
+
+    #[test]
+    fn include_diagnostics_explicitly_report_missing_and_cyclic_references() {
+        let includes = vec![
+            FileTemplateInclude {
+                name: "Loop".into(),
+                text: "#parse(\"Next\")".into(),
+            },
+            FileTemplateInclude {
+                name: "Next".into(),
+                text: "#parse(\"Loop\")".into(),
+            },
+        ];
+        assert_eq!(
+            expand_file_template_includes("#parse(\"Absent\")", &includes),
+            Err(IncludeError::Missing {
+                include: "Absent".into()
+            })
+        );
+        assert_eq!(
+            expand_file_template_includes("#parse(\"Loop\")", &includes),
+            Err(IncludeError::Cyclic {
+                path: vec!["Loop".into(), "Next".into(), "Loop".into()]
+            })
+        );
+
+        let includes = vec![
+            FileTemplateInclude {
+                name: "A".into(),
+                text: "#parse(\"B\")".into(),
+            },
+            FileTemplateInclude {
+                name: "B".into(),
+                text: "#parse(\"A\")".into(),
+            },
+        ];
+        let template = FileTemplate {
+            name: "ArkTS File".into(),
+            file: TemplateFile {
+                extension: "ets".into(),
+                text: "#parse(\"A\")".into(),
+            },
+            children: vec![TemplateFile {
+                extension: "test.ets".into(),
+                text: "#parse(\"Missing\")".into(),
+            }],
+            ..Default::default()
+        };
+        let diagnostics = file_template_include_diagnostics(&[template], &includes);
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.source == "ArkTS File"
+                && diagnostic.error
+                    == IncludeError::Cyclic {
+                        path: vec!["A".into(), "B".into(), "A".into()],
+                    }
+        }));
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.source == "ArkTS File.test.ets"
+                && diagnostic.error
+                    == IncludeError::Missing {
+                        include: "Missing".into(),
+                    }
+        }));
+    }
+
+    #[test]
+    fn include_and_scheme_names_reject_reserved_or_delimited_values() {
+        assert!(valid_include_name("Banner"));
+        assert!(valid_include_name("File Header"));
+        assert!(!valid_include_name(""));
+        assert!(!valid_include_name(" Banner"));
+        assert!(!valid_include_name("Bad\"Name"));
+        assert!(!valid_include_name("Bad\nName"));
+        assert!(valid_file_template_scheme_name("Project"));
+        assert!(!valid_file_template_scheme_name("Default"));
+        assert!(!valid_file_template_scheme_name(" default "));
+        assert!(!valid_file_template_scheme_name(""));
     }
 }
