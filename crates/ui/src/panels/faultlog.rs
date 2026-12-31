@@ -3,7 +3,7 @@ use super::console::selection::Selection;
 use crate::{
     controls::{
         badge_pill, button, config_menu, icon_button, menu_action, primary_button, scope_chip,
-        secondary_button, text_field,
+        secondary_button, text_field, text_field_with_ref,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -755,14 +755,38 @@ fn paste_mode() -> bool {
     state().with(|s| s.paste)
 }
 
+#[derive(Default, Clone)]
+struct FocusStackInput(bool);
+
+fn focus_stack_input() -> Signal<FocusStackInput> {
+    crate::projects::local::<FocusStackInput>()
+}
+
+fn targets_analyze_stack_input() -> bool {
+    match use_context::<store::dock::Tool>() {
+        Some(store::dock::Tool::Bottom(tab)) => tab == store::BottomTab::HiLog,
+        Some(_) => false,
+        None => true,
+    }
+}
+
 fn inputs() -> impl IntoElement {
     column()
         .p_2()
         .child(
             when(paste_mode, || {
+                let field = element_ref();
+                let pending = focus_stack_input();
+                let targets_input = targets_analyze_stack_input();
+                effect(move || {
+                    if targets_input && pending.with(|f| f.0) {
+                        pending.update(|f| f.0 = false);
+                        nsh_core::element::after_render(move || field.focus());
+                    }
+                });
                 column()
                     .child(
-                        text_field()
+                        text_field_with_ref(field)
                             .multiline(true)
                             .max_length(1024 * 1024)
                             .test_id("fault.input")
@@ -966,6 +990,16 @@ pub(crate) fn use_release(directory: PathBuf) {
 
 #[derive(Default, Clone)]
 struct OpenArchive(bool);
+
+/// Open the shared AnalyzeStackTrace page with its input focused, keeping any
+/// existing draft. Used by Code > Analyze Stack Trace or Thread Dump.
+pub(crate) fn open_stack_trace() {
+    sync_target();
+    switch_tab(true);
+    focus_stack_input().set(FocusStackInput(true));
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+    store::focus_hilog_panel();
+}
 
 pub(super) fn tabs(primary: Signal<bool>) -> impl IntoElement {
     effect(sync_target);
@@ -1344,6 +1378,139 @@ mod tests {
         ui.wait_for(
             r#"map=Some("/tmp/archive/entry/sourceMaps.map") cache=Some("/tmp/archive/entry/nameCache.json") symbols=Some("/tmp/archive/symbols") paste=true"#,
         )?;
+        Ok(())
+    }
+
+    #[component]
+    fn AnalyzeStackMenuHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::app_menu::expanded_menu())
+            .child(
+                row()
+                    .child(
+                        crate::controls::secondary_button("Open HiLog", store::focus_hilog_panel)
+                            .test_id("test.open_hilog"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Seed Draft", || {
+                            sync_target();
+                            state().update(|s| s.pasted = "existing stack draft".into());
+                        })
+                        .test_id("test.seed_draft"),
+                    ),
+            )
+            .child(text(|| format!("devices={}", store::devices().len())).test_id("test.devices"))
+            .child(view().flex_1().min_w(px(0.)).min_h(px(0.)).child(when(
+                || store::BottomTab::HiLog.visible(),
+                || view().size_full().child(log_panel()),
+            )))
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn analyze_stack_trace_menu_opens_focused_input_from_initial_hilog_and_faultlog()
+    -> Result<(), String> {
+        for panel in ["initial", "hilog", "faultlog"] {
+            let mut services = app_services();
+            let _restore = Restore(services.clone());
+            services.profiler = Arc::new(Stub);
+            set_app_services(services);
+            let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                AnalyzeStackMenuHarness,
+            >());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.viewport = nsh_engine::Size::new(px(1024.), px(520.));
+            let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+            ui.wait_for("id:test.devices")?;
+            ui.wait_for("devices=0")?;
+            match panel {
+                "initial" => assert!(!ui.screen().matches("id:hilog.query")?),
+                "hilog" => {
+                    ui.press("id:test.open_hilog")?;
+                    ui.wait_for("id:hilog.query")?;
+                }
+                "faultlog" => {
+                    ui.press("id:test.open_hilog")?;
+                    ui.wait_for("id:hilog.query")?;
+                    ui.press("id:fault.records")?;
+                    ui.wait_for("id:fault.filter")?;
+                }
+                _ => unreachable!(),
+            }
+            ui.press("Code")?;
+            ui.wait_for("Analyze Stack Trace or Thread Dump…")?;
+            ui.press("Analyze Stack Trace or Thread Dump…")?;
+            ui.wait_for("id:fault.input")?;
+            ui.settle();
+            assert!(
+                !ui.screen().matches("id:hilog.query")?,
+                "{panel}: AnalyzeStackTrace replaced the HiLog page"
+            );
+            assert_eq!(
+                ui.screen()
+                    .input_text("id:fault.input")?
+                    .unwrap_or_default(),
+                "",
+                "{panel}: existing input was not empty"
+            );
+            // The stack input receives typing without a click.
+            ui.press_keys(&["a", "t"])?;
+            assert_eq!(
+                ui.screen().input_text("id:fault.input")?,
+                Some("at"),
+                "{panel}: the stack input did not take keyboard focus"
+            );
+            // Pasting and analyzing work with no connected device.
+            ui.clear("id:fault.input")?;
+            ui.paste(
+                "id:fault.input",
+                &nsh_core::PasteEvent::new("at render (a.js:3:2)"),
+            )?;
+            assert_eq!(
+                ui.screen().input_text("id:fault.input")?,
+                Some("at render (a.js:3:2)"),
+                "{panel}: pasted stack was not kept"
+            );
+            ui.press("id:fault.go")?;
+            ui.wait_for("inactive.rs:3:2")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn analyze_stack_trace_menu_keeps_draft_when_opened_from_faultlog() -> Result<(), String> {
+        let mut services = app_services();
+        let _restore = Restore(services.clone());
+        services.profiler = Arc::new(Stub);
+        set_app_services(services);
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AnalyzeStackMenuHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1024.), px(520.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("id:test.seed_draft")?;
+        ui.press("id:test.seed_draft")?;
+        ui.press("id:test.open_hilog")?;
+        ui.wait_for("id:hilog.query")?;
+        ui.press("id:fault.records")?;
+        ui.wait_for("id:fault.filter")?;
+        assert!(!ui.screen().matches("id:fault.input")?);
+        ui.press("Code")?;
+        ui.wait_for("Analyze Stack Trace or Thread Dump…")?;
+        ui.press("Analyze Stack Trace or Thread Dump…")?;
+        ui.wait_for("id:fault.input")?;
+        ui.settle();
+        assert_eq!(
+            ui.screen().input_text("id:fault.input")?,
+            Some("existing stack draft")
+        );
         Ok(())
     }
 }
