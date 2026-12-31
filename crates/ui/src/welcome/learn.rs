@@ -242,6 +242,7 @@ fn keys() -> impl IntoElement {
                         }
                         rows = rows.child(
                             view()
+                                .test_id(&format!("learn.action-{id}"))
                                 .w_full()
                                 .flex_row()
                                 .gap_2()
@@ -255,10 +256,23 @@ fn keys() -> impl IntoElement {
                     }
                     if group.is_none() {
                         rows = rows.child(
-                            text(tr("settings.no_results"))
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .items_start()
+                                .gap_2()
                                 .p_3()
-                                .text_size(px(13.))
-                                .text_color(|| theme().muted_foreground),
+                                .child(
+                                    text(tr("learn.keys_no_matches"))
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(
+                                    secondary_button(tr("learn.keys_clear_filter"), move || {
+                                        filter.set(String::new());
+                                    })
+                                    .test_id("learn.clear-filter"),
+                                ),
                         );
                     }
                     rows
@@ -283,6 +297,36 @@ mod tests {
             .child(when(store::show_settings_modal, || {
                 text(|| format!("{:?} open", store::settings_page()))
             }))
+    }
+
+    #[component]
+    fn LearnLocaleFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(secondary_button("Lang En", || {
+                        store::set_ui_language(crate::LanguageOption::En)
+                    }))
+                    .child(secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(crate::LanguageOption::ZhCn)
+                    }))
+                    .child(secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(crate::LanguageOption::ZhTw)
+                    }))
+                    .child(secondary_button("Lang Ru", || {
+                        store::set_ui_language(crate::LanguageOption::Ru)
+                    })),
+            )
+            .child(panel())
     }
 
     fn harness(height: f32) -> Headless {
@@ -328,5 +372,108 @@ mod tests {
         app.wait_for("Sdk open")?;
         app.press("id:learn.samples")?;
         app.wait_for("id:learn.samples.list")
+    }
+
+    #[test]
+    fn keymap_reference_filter_matches_actions_and_shortcuts_across_locales() -> Result<(), String>
+    {
+        let expected = [
+            (
+                crate::LanguageOption::En,
+                "Lang En",
+                "No matching actions or shortcuts.",
+                "Clear filter",
+            ),
+            (
+                crate::LanguageOption::ZhCn,
+                "Lang ZhCn",
+                "没有匹配的操作或快捷键。",
+                "清除筛选",
+            ),
+            (
+                crate::LanguageOption::ZhTw,
+                "Lang ZhTw",
+                "沒有相符的動作或快速鍵。",
+                "清除篩選",
+            ),
+            (
+                crate::LanguageOption::Ru,
+                "Lang Ru",
+                "Нет подходящих действий или сочетаний клавиш.",
+                "Сбросить фильтр",
+            ),
+        ];
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LearnLocaleFixture>());
+        config.viewport = nsh_engine::Size::new(px(610.), px(800.));
+        let mut app = Headless::start(config).expect("Learn locale");
+        app.wait_for("id:learn.keys")?;
+        app.press("id:learn.keys")?;
+        app.wait_for("id:learn.filter")?;
+        for (lang, button, no_match, clear_filter) in expected {
+            app.press(button)?;
+            app.wait_for("id:learn.filter")?;
+
+            let action = crate::i18n::startup_message(lang, "workbench.commands");
+            app.clear("id:learn.filter")?;
+            app.type_text("id:learn.filter", &action)?;
+            app.wait_for("id:learn.action-workbench.commands")?;
+            assert_eq!(
+                app.screen().count("id:learn.action-editing.duplicate")?,
+                0,
+                "{} action-name filter should hide unrelated actions",
+                lang.tag()
+            );
+            assert!(
+                !app.screen().texts().contains(&no_match),
+                "{} action-name match must not show the empty state",
+                lang.tag()
+            );
+
+            app.clear("id:learn.filter")?;
+            app.type_text("id:learn.filter", "mod+shift+p")?;
+            app.wait_for("id:learn.action-workbench.commands")?;
+            assert_eq!(
+                app.screen().count("id:learn.action-editing.duplicate")?,
+                0,
+                "{} shortcut filter should hide unrelated actions",
+                lang.tag()
+            );
+            assert!(
+                !app.screen().texts().contains(&no_match),
+                "{} shortcut match must not show the empty state",
+                lang.tag()
+            );
+
+            app.clear("id:learn.filter")?;
+            app.type_text("id:learn.filter", "ZQQZ")?;
+            app.wait_for(no_match)?;
+            app.wait_for(clear_filter)?;
+            app.wait_for("id:learn.clear-filter")?;
+            let settings_empty = crate::i18n::startup_message(lang, "settings.no_results");
+            let keymap_empty = crate::i18n::startup_message(lang, "workbench.no_matches");
+            assert_ne!(no_match, settings_empty);
+            assert_ne!(no_match, keymap_empty);
+            assert!(
+                !app.screen().texts().contains(&settings_empty.as_str()),
+                "{} keymap reference must not reuse the settings empty state",
+                lang.tag()
+            );
+            assert!(
+                !app.screen().texts().contains(&keymap_empty.as_str()),
+                "{} keymap reference must not reuse the keymap page empty state",
+                lang.tag()
+            );
+
+            app.press("id:learn.clear-filter")?;
+            app.wait_for("id:learn.action-workbench.commands")?;
+            app.wait_for_gone("id:learn.clear-filter", std::time::Duration::from_secs(1))?;
+            assert!(
+                !app.screen().texts().contains(&no_match),
+                "{} clearing the filter should restore the keymap reference",
+                lang.tag()
+            );
+        }
+        Ok(())
     }
 }

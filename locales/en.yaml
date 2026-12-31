@@ -5654,6 +5654,8 @@ learn:
   signing: "Application signature"
   api: "Offline API Reference"
   keys: "Keymap Reference"
+  keys_no_matches: "No matching actions or shortcuts."
+  keys_clear_filter: "Clear filter"
   sdk: "Choose an installed SDK or install the target API version and its components in SDK Manager."
   project: "Create an Empty Ability project. Open Index.ets and edit the Text component in build()."
   run: "Connect a device or start a local emulator. Select the target device in the toolbar and click Run."

@@ -5654,6 +5654,8 @@ learn:
   signing: "应用签名"
   api: "离线 API 参考"
   keys: "快捷键速查表"
+  keys_no_matches: "没有匹配的操作或快捷键。"
+  keys_clear_filter: "清除筛选"
   sdk: "选择已安装的 SDK，或在 SDK 管理器中安装目标 API 版本和组件。"
   project: "从 Empty Ability 模板创建工程。打开 Index.ets，在 build() 中修改 Text 组件的内容。"
   run: "连接设备或启动本地模拟器，在工具栏选中目标设备，然后点击运行。"
