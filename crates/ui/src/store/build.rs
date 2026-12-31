@@ -839,7 +839,13 @@ fn before_launch_base_request<S: configurations::WorkspaceView + ?Sized>(
     root: &std::path::Path,
     cfg: &open_deveco_core::RunConfiguration,
 ) -> open_deveco_core::BuildRequest {
-    let toolchain = workspace.toolchain().clone();
+    let relevance = configurations::kind_relevance(cfg.kind);
+    let mut toolchain = workspace.toolchain().clone();
+    if relevance.build_backend
+        && let Some(backend) = cfg.build_backend
+    {
+        toolchain.build_backend = backend;
+    }
     let memory = workspace.memory().clone();
     open_deveco_core::BuildRequest {
         workspace_root: root.to_owned(),
@@ -848,9 +854,17 @@ fn before_launch_base_request<S: configurations::WorkspaceView + ?Sized>(
         target_name: cfg.target_name.clone(),
         build_mode: cfg.build_mode.clone(),
         target: Some(cfg.target),
-        sign: cfg.sign,
-        extra_args: cfg.extra_args.clone(),
-        environment: cfg.environment.clone(),
+        sign: configurations::config_sign(cfg),
+        extra_args: if relevance.build_flags {
+            cfg.extra_args.clone()
+        } else {
+            Vec::new()
+        },
+        environment: if relevance.environment {
+            cfg.environment.clone()
+        } else {
+            Vec::new()
+        },
         toolchain,
         memory,
         ..Default::default()
@@ -2355,6 +2369,76 @@ pub(crate) fn release_products(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn BaseRequestRelevanceHarness() -> impl IntoElement {
+        let state = state();
+        let current = state.with_untracked(|s| s.toolchain.build_backend);
+        let mut config = RunConfiguration {
+            name: "entry".into(),
+            kind: RunConfigurationKind::App,
+            module_name: "entry".into(),
+            product_name: "default".into(),
+            target_name: "default".into(),
+            build_mode: BuildMode::Release,
+            sign: true,
+            extra_args: vec!["--flag".into()],
+            environment: vec![("APP_ENV".into(), "1".into())],
+            build_backend: Some(BuildBackend::Arkdown),
+            ..Default::default()
+        };
+        let root = std::path::Path::new("demo");
+        let app = state.with_untracked(|s| before_launch_base_request(s, root, &config));
+        assert!(app.sign);
+        assert_eq!(app.extra_args, vec!["--flag"]);
+        assert_eq!(app.environment, vec![("APP_ENV".into(), "1".into())]);
+        assert_eq!(app.toolchain.build_backend, BuildBackend::Arkdown);
+        assert_eq!(app.build_mode, BuildMode::Release);
+
+        for kind in [
+            RunConfigurationKind::HvigorTask,
+            RunConfigurationKind::Plugin,
+        ] {
+            config.kind = kind;
+            let req = state.with_untracked(|s| before_launch_base_request(s, root, &config));
+            assert!(!req.sign, "{kind:?}");
+            assert_eq!(req.extra_args, vec!["--flag"], "{kind:?}");
+            assert_eq!(
+                req.environment,
+                vec![("APP_ENV".into(), "1".into())],
+                "{kind:?}"
+            );
+            assert_eq!(req.toolchain.build_backend, current, "{kind:?}");
+            assert_eq!(req.module_name, "entry", "{kind:?}");
+            assert_eq!(req.product_name, "default", "{kind:?}");
+            assert_eq!(req.target_name, "default", "{kind:?}");
+            assert_eq!(req.build_mode, BuildMode::Release, "{kind:?}");
+        }
+
+        for kind in [
+            RunConfigurationKind::Attach,
+            RunConfigurationKind::Compound,
+            RunConfigurationKind::LocalTest,
+            RunConfigurationKind::OhosTest,
+        ] {
+            config.kind = kind;
+            let req = state.with_untracked(|s| before_launch_base_request(s, root, &config));
+            assert!(!req.sign, "{kind:?}");
+            assert!(req.extra_args.is_empty(), "{kind:?}");
+            assert!(req.environment.is_empty(), "{kind:?}");
+            assert_eq!(req.toolchain.build_backend, current, "{kind:?}");
+        }
+        text("verified")
+    }
+
+    #[test]
+    fn before_launch_base_request_ignores_hidden_kind_fields() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<BaseRequestRelevanceHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("verified")
+    }
 
     #[component]
     fn DiagnosticCounts() -> impl IntoElement {

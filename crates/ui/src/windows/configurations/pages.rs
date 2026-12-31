@@ -91,6 +91,7 @@ pub(super) fn general() -> impl IntoElement {
                         move || profiles::draft().config.kind == kind,
                         move || profiles::update(|d| d.config.kind = kind),
                     )
+                    .test_id(&format!("run-config-kind-{kind:?}"))
                     .into_element()
                 }),
             ),
@@ -157,62 +158,110 @@ pub(super) fn general() -> impl IntoElement {
             || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::Plugin,
             plugin_configuration_form,
         ))
-        .child(picker("run_config.module", Field::Module))
-        .child(picker("run_config.product", Field::Product))
-        .child(picker("run_config.target", Field::Target))
         .child(when(
-            || profiles::draft().config.target == BuildTarget::Hap,
-            deploy_options,
+            || profiles::kind_relevance(profiles::draft().config.kind).module,
+            || picker("run_config.module", Field::Module),
         ))
-        .child(when(native_build, move || {
-            fold_with("run_config.environment", env_open, environment)
-        }))
-        .child(fold("run_config.before", true, before_launch_pipeline))
-        .child(
-            when(native_build, || {
-                when(arkdown_build, || section("run_config.build_settings"))
-                    .otherwise(|| section("run_config.hvigor_build"))
-            })
-            .otherwise(|| section("cross.build_settings")),
-        )
-        .child(when(native_build, || {
-            form().child(row(
-                "hvigor.backend",
-                view().flex_row().flex_wrap().gap_1().children(
-                    [
-                        (None, nsh_core::t!("hvigor.default")),
-                        (Some(BuildBackend::Arkdown), "Arkdown".into()),
-                        (Some(BuildBackend::Hvigor), "Hvigor".into()),
-                    ]
-                    .map(|(backend, label)| {
-                        crate::controls::scope_chip(
-                            label,
-                            move || profiles::draft().config.build_backend == backend,
-                            move || profiles::update(|d| d.config.build_backend = backend),
-                        )
-                        .into_element()
-                    }),
-                ),
-            ))
-        }))
-        .child(row("run_config.output", artifact_picker()))
-        .child(picker("run_config.mode", Field::Mode))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).product,
+            || picker("run_config.product", Field::Product),
+        ))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).target,
+            || picker("run_config.target", Field::Target),
+        ))
         .child(when(
             || {
-                matches!(
-                    profiles::draft().config.target,
-                    BuildTarget::ArkUiX(
-                        open_deveco_core::arkui_x::ArkUiXTarget::AndroidApk
-                            | open_deveco_core::arkui_x::ArkUiXTarget::AndroidAab
-                            | open_deveco_core::arkui_x::ArkUiXTarget::IosDevice
-                            | open_deveco_core::arkui_x::ArkUiXTarget::IosFramework
-                    )
-                )
+                profiles::kind_relevance(profiles::draft().config.kind).deployment
+                    && profiles::draft().config.target == BuildTarget::Hap
             },
-            || indented(check!("sign", sign)),
+            deploy_options,
         ))
         .child(when(
-            || !native_build(),
+            || {
+                profiles::kind_relevance(profiles::draft().config.kind).environment
+                    && native_build()
+            },
+            move || fold_with("run_config.environment", env_open, environment),
+        ))
+        .child(fold("run_config.before", true, before_launch_pipeline))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).build_section(),
+            || {
+                when(native_build, || {
+                    when(
+                        || {
+                            matches!(
+                                profiles::draft().config.kind,
+                                open_deveco_core::RunConfigurationKind::App
+                                    | open_deveco_core::RunConfigurationKind::Native
+                            )
+                        },
+                        || {
+                            when(arkdown_build, || section("run_config.build_settings"))
+                                .otherwise(|| section("run_config.hvigor_build"))
+                        },
+                    )
+                    .otherwise(|| section("run_config.hvigor_build"))
+                })
+                .otherwise(|| section("cross.build_settings"))
+            },
+        ))
+        .child(when(
+            || {
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.build_backend && native_build()
+            },
+            || {
+                form().child(row(
+                    "hvigor.backend",
+                    view().flex_row().flex_wrap().gap_1().children(
+                        [
+                            (None, nsh_core::t!("hvigor.default")),
+                            (Some(BuildBackend::Arkdown), "Arkdown".into()),
+                            (Some(BuildBackend::Hvigor), "Hvigor".into()),
+                        ]
+                        .map(|(backend, label)| {
+                            crate::controls::scope_chip(
+                                label,
+                                move || profiles::draft().config.build_backend == backend,
+                                move || profiles::update(|d| d.config.build_backend = backend),
+                            )
+                            .into_element()
+                        }),
+                    ),
+                ))
+            },
+        ))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).build_target,
+            || row("run_config.output", artifact_picker()),
+        ))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).mode,
+            || picker("run_config.mode", Field::Mode),
+        ))
+        .child(when(
+            || {
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.sign
+                    && matches!(
+                        profiles::draft().config.target,
+                        BuildTarget::ArkUiX(
+                            open_deveco_core::arkui_x::ArkUiXTarget::AndroidApk
+                                | open_deveco_core::arkui_x::ArkUiXTarget::AndroidAab
+                                | open_deveco_core::arkui_x::ArkUiXTarget::IosDevice
+                                | open_deveco_core::arkui_x::ArkUiXTarget::IosFramework
+                        )
+                    )
+            },
+            || indented(check!("sign", sign).test_id("run-config-sign")),
+        ))
+        .child(when(
+            || {
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.build_flags && !native_build()
+            },
             || {
                 row(
                     "run_config.build_flags",
@@ -225,27 +274,45 @@ pub(super) fn general() -> impl IntoElement {
                 )
             },
         ))
-        .child(when(native_build, || {
-            form()
-                .child(row(
-                    "run_config.build_flags",
-                    validated_text_field(ValidationField::BuildFlags)
-                        .test_id("run-config-build-flags")
-                        .w_full()
-                        .placeholder(tr_string("hvigor.flags_hint"))
-                        .value(|| profiles::draft().build_flags)
-                        .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
-                ))
-                .child(
-                    form()
-                        .child(indented(check!("sign", sign)))
-                        .child(hint("run_config.sign_hint")),
-                )
-        }))
         .child(when(
             || {
-                profiles::draft().config.target == BuildTarget::Hap
-                    && profiles::draft().config.build_mode == open_deveco_core::BuildMode::Debug
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.build_section() && native_build()
+            },
+            || {
+                form()
+                    .child(when(
+                        || profiles::kind_relevance(profiles::draft().config.kind).build_flags,
+                        || {
+                            row(
+                                "run_config.build_flags",
+                                validated_text_field(ValidationField::BuildFlags)
+                                    .test_id("run-config-build-flags")
+                                    .w_full()
+                                    .placeholder(tr_string("hvigor.flags_hint"))
+                                    .value(|| profiles::draft().build_flags)
+                                    .on_change(|v: &str| {
+                                        profiles::update(|d| d.build_flags = v.into())
+                                    }),
+                            )
+                        },
+                    ))
+                    .child(when(
+                        || profiles::kind_relevance(profiles::draft().config.kind).sign,
+                        || {
+                            form()
+                                .child(indented(check!("sign", sign).test_id("run-config-sign")))
+                                .child(hint("run_config.sign_hint"))
+                        },
+                    ))
+            },
+        ))
+        .child(when(
+            || {
+                let config = profiles::draft().config;
+                profiles::kind_relevance(config.kind).auto_apply
+                    && config.target == BuildTarget::Hap
+                    && config.build_mode == open_deveco_core::BuildMode::Debug
             },
             || indented(check!("auto_apply", auto_apply)),
         ))
@@ -350,185 +417,216 @@ fn output_activation() -> View {
 fn before_launch_pipeline() -> View {
     use open_deveco_core::BeforeLaunchStep;
     form()
-        .child(when(native_build, || {
-            form()
-                .child(indented(
-                    option_checkbox(
-                        "run_config.sync_first",
-                        || profiles::draft().config.sync_before_build,
-                        |value| profiles::update(|d| d.set_sync_before_build(value)),
-                    )
-                    .test_id("run_config.sync_first"),
-                ))
-                .child(indented(
-                    option_checkbox(
-                        "run_config.clean_first",
-                        || profiles::draft().config.clean_before_build,
-                        |value| profiles::update(|d| d.set_clean_before_build(value)),
-                    )
-                    .test_id("run_config.clean_first"),
-                ))
-        }))
-        .child(indented(output_activation()))
+        .child(when(
+            || {
+                profiles::kind_relevance(profiles::draft().config.kind).before_launch
+                    && native_build()
+            },
+            || {
+                form()
+                    .child(indented(
+                        option_checkbox(
+                            "run_config.sync_first",
+                            || profiles::draft().config.sync_before_build,
+                            |value| profiles::update(|d| d.set_sync_before_build(value)),
+                        )
+                        .test_id("run_config.sync_first"),
+                    ))
+                    .child(indented(
+                        option_checkbox(
+                            "run_config.clean_first",
+                            || profiles::draft().config.clean_before_build,
+                            |value| profiles::update(|d| d.set_clean_before_build(value)),
+                        )
+                        .test_id("run_config.clean_first"),
+                    ))
+            },
+        ))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).output_activation,
+            || indented(output_activation()),
+        ))
         .child(indented(
             check!("show_before_launch", show_before_launch)
                 .test_id("run_config.show_before_launch"),
         ))
-        .child(dynamic(|| {
-            let steps = profiles::draft().config.before_launch;
-            let len = steps.len();
-            steps
-                .into_iter()
-                .enumerate()
-                .map(|(i, step)| {
-                    let edit_kind = match &step {
-                        BeforeLaunchStep::ExternalTool { .. } => Some(0),
-                        BeforeLaunchStep::RunConfiguration { .. } => Some(1),
-                        BeforeLaunchStep::HvigorTask { .. } => Some(2),
-                        _ => None,
-                    };
-                    let row_label = step_label(&step);
-                    let remove_step = step.clone();
-                    row_view()
-                        .w_full()
-                        .gap_1()
-                        .child(
-                            text(SharedString::from(format!("{}. {}", i + 1, row_label)))
-                                .test_id(&format!("run_config.step.{i}"))
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(12.)),
-                        )
-                        .child(when(
-                            move || edit_kind.is_some(),
-                            move || {
-                                icon_button(
-                                    Lucide::Pencil,
-                                    tr("run_config.edit_step"),
-                                    || false,
-                                    move || match edit_kind {
-                                        Some(1) => profiles::open_configuration_picker(Some(i)),
-                                        Some(2) => profiles::open_hvigor_task_picker(Some(i)),
-                                        _ => profiles::open_external_tool_picker(Some(i)),
-                                    },
-                                )
-                                .test_id(&format!("run_config.edit_step.{i}"))
-                            },
-                        ))
-                        .child(
-                            icon_button(
-                                Lucide::ArrowUp,
-                                tr("run_config.move_up"),
-                                || false,
-                                move || {
-                                    profiles::update(|d| {
-                                        if i > 0 && i < d.config.before_launch.len() {
-                                            d.config.before_launch.swap(i - 1, i);
-                                        }
-                                    });
-                                },
-                            )
-                            .disabled(move || i == 0),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::ArrowDown,
-                                tr("run_config.move_down"),
-                                || false,
-                                move || {
-                                    profiles::update(|d| {
-                                        if i + 1 < d.config.before_launch.len() {
-                                            d.config.before_launch.swap(i, i + 1);
-                                        }
-                                    });
-                                },
-                            )
-                            .disabled(move || i + 1 >= len),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::Trash,
-                                move || {
-                                    SharedString::from(nsh_core::t!(
-                                        "run_config.remove_step",
-                                        step = step_label(&remove_step)
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).before_launch,
+            || {
+                form()
+                    .child(dynamic(|| {
+                        let steps = profiles::draft().config.before_launch;
+                        let len = steps.len();
+                        steps
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, step)| {
+                                let edit_kind = match &step {
+                                    BeforeLaunchStep::ExternalTool { .. } => Some(0),
+                                    BeforeLaunchStep::RunConfiguration { .. } => Some(1),
+                                    BeforeLaunchStep::HvigorTask { .. } => Some(2),
+                                    _ => None,
+                                };
+                                let row_label = step_label(&step);
+                                let remove_step = step.clone();
+                                row_view()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        text(SharedString::from(format!(
+                                            "{}. {}",
+                                            i + 1,
+                                            row_label
+                                        )))
+                                        .test_id(&format!("run_config.step.{i}"))
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(12.)),
+                                    )
+                                    .child(when(
+                                        move || edit_kind.is_some(),
+                                        move || {
+                                            icon_button(
+                                                Lucide::Pencil,
+                                                tr("run_config.edit_step"),
+                                                || false,
+                                                move || match edit_kind {
+                                                    Some(1) => {
+                                                        profiles::open_configuration_picker(Some(i))
+                                                    }
+                                                    Some(2) => {
+                                                        profiles::open_hvigor_task_picker(Some(i))
+                                                    }
+                                                    _ => {
+                                                        profiles::open_external_tool_picker(Some(i))
+                                                    }
+                                                },
+                                            )
+                                            .test_id(&format!("run_config.edit_step.{i}"))
+                                        },
                                     ))
-                                },
-                                || false,
-                                move || {
-                                    profiles::update(|d| {
-                                        d.remove_before_launch_step(i);
-                                    });
-                                },
+                                    .child(
+                                        icon_button(
+                                            Lucide::ArrowUp,
+                                            tr("run_config.move_up"),
+                                            || false,
+                                            move || {
+                                                profiles::update(|d| {
+                                                    if i > 0 && i < d.config.before_launch.len() {
+                                                        d.config.before_launch.swap(i - 1, i);
+                                                    }
+                                                });
+                                            },
+                                        )
+                                        .disabled(move || i == 0),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            Lucide::ArrowDown,
+                                            tr("run_config.move_down"),
+                                            || false,
+                                            move || {
+                                                profiles::update(|d| {
+                                                    if i + 1 < d.config.before_launch.len() {
+                                                        d.config.before_launch.swap(i, i + 1);
+                                                    }
+                                                });
+                                            },
+                                        )
+                                        .disabled(move || i + 1 >= len),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            Lucide::Trash,
+                                            move || {
+                                                SharedString::from(nsh_core::t!(
+                                                    "run_config.remove_step",
+                                                    step = step_label(&remove_step)
+                                                ))
+                                            },
+                                            || false,
+                                            move || {
+                                                profiles::update(|d| {
+                                                    d.remove_before_launch_step(i);
+                                                });
+                                            },
+                                        )
+                                        .test_id(&format!("run_config.remove_step.{i}")),
+                                    )
+                                    .into_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }))
+                    .child(indented(
+                        popup_menu()
+                            .trigger(
+                                view()
+                                    .test_id("before-launch-add")
+                                    .accessible(true)
+                                    .focusable(true)
+                                    .cursor_pointer()
+                                    .h(px(26.))
+                                    .px_2()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .child(lucide_icon(Lucide::Plus, 12., || {
+                                        color(theme().foreground)
+                                    }))
+                                    .child(text(tr("run_config.add_step")).text_size(px(12.))),
                             )
-                            .test_id(&format!("run_config.remove_step.{i}")),
-                        )
-                        .into_element()
-                })
-                .collect::<Vec<_>>()
-        }))
-        .child(indented(
-            popup_menu()
-                .trigger(
-                    view()
-                        .test_id("before-launch-add")
-                        .accessible(true)
-                        .focusable(true)
-                        .cursor_pointer()
-                        .h(px(26.))
-                        .px_2()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .hover(|s| s.bg(|| theme().accent))
-                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .child(lucide_icon(Lucide::Plus, 12., || color(theme().foreground)))
-                        .child(text(tr("run_config.add_step")).text_size(px(12.))),
-                )
-                .child(
-                    menu_action(tr("run_config.step_build"), || {
-                        profiles::update(|d| d.push_before_launch_step(BeforeLaunchStep::Build))
-                    })
-                    .test_id("before-launch-add-build"),
-                )
-                .child(
-                    menu_action(tr("run_config.sync_first"), || {
-                        profiles::update(|d| {
-                            d.push_before_launch_step(BeforeLaunchStep::SyncProject)
-                        })
-                    })
-                    .test_id("before-launch-add-sync"),
-                )
-                .child(
-                    menu_action(tr("run_config.clean_first"), || {
-                        profiles::update(|d| {
-                            d.push_before_launch_step(BeforeLaunchStep::CleanBuild)
-                        })
-                    })
-                    .test_id("before-launch-add-clean"),
-                )
-                .child(
-                    menu_action(tr("run_config.step_hvigor"), || {
-                        profiles::open_hvigor_task_picker(None)
-                    })
-                    .test_id("before-launch-add-hvigor"),
-                )
-                .child(
-                    menu_action(tr("run_config.step_external"), || {
-                        profiles::open_external_tool_picker(None)
-                    })
-                    .test_id("before-launch-add-external"),
-                )
-                .child(
-                    menu_action(tr("run_config.step_config"), || {
-                        profiles::open_configuration_picker(None)
-                    })
-                    .test_id("before-launch-add-config")
-                    .disabled(move || profiles::configuration_targets().is_empty()),
-                ),
+                            .child(
+                                menu_action(tr("run_config.step_build"), || {
+                                    profiles::update(|d| {
+                                        d.push_before_launch_step(BeforeLaunchStep::Build)
+                                    })
+                                })
+                                .test_id("before-launch-add-build"),
+                            )
+                            .child(
+                                menu_action(tr("run_config.sync_first"), || {
+                                    profiles::update(|d| {
+                                        d.push_before_launch_step(BeforeLaunchStep::SyncProject)
+                                    })
+                                })
+                                .test_id("before-launch-add-sync"),
+                            )
+                            .child(
+                                menu_action(tr("run_config.clean_first"), || {
+                                    profiles::update(|d| {
+                                        d.push_before_launch_step(BeforeLaunchStep::CleanBuild)
+                                    })
+                                })
+                                .test_id("before-launch-add-clean"),
+                            )
+                            .child(
+                                menu_action(tr("run_config.step_hvigor"), || {
+                                    profiles::open_hvigor_task_picker(None)
+                                })
+                                .test_id("before-launch-add-hvigor"),
+                            )
+                            .child(
+                                menu_action(tr("run_config.step_external"), || {
+                                    profiles::open_external_tool_picker(None)
+                                })
+                                .test_id("before-launch-add-external"),
+                            )
+                            .child(
+                                menu_action(tr("run_config.step_config"), || {
+                                    profiles::open_configuration_picker(None)
+                                })
+                                .test_id("before-launch-add-config")
+                                .disabled(move || profiles::configuration_targets().is_empty()),
+                            ),
+                    ))
+            },
         ))
 }
 
@@ -1021,47 +1119,63 @@ pub(super) fn debugger() -> impl IntoElement {
         (Dual, "attach.dual"),
     ];
     form()
-        .child(row(
-            "run_config.debug_type",
-            popup_menu()
-                .trigger(trigger("run_config.debug_type", move || {
-                    let key = modes
-                        .iter()
-                        .find(|(ty, _)| *ty == profiles::draft().config.debugger)
-                        .unwrap()
-                        .1;
-                    nsh_core::t!(key)
-                }))
-                .children(modes.map(|(ty, key)| {
-                    icon_menu_radio_action(
-                        move || profiles::draft().config.debugger == ty,
-                        tr(key),
-                        move || profiles::update(|d| d.config.debugger = ty),
-                    )
-                    .into_element()
-                })),
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).debugger_type,
+            move || {
+                row(
+                    "run_config.debug_type",
+                    popup_menu()
+                        .trigger(trigger("run_config.debug_type", move || {
+                            let key = modes
+                                .iter()
+                                .find(|(ty, _)| *ty == profiles::draft().config.debugger)
+                                .unwrap()
+                                .1;
+                            nsh_core::t!(key)
+                        }))
+                        .children(modes.map(|(ty, key)| {
+                            icon_menu_radio_action(
+                                move || profiles::draft().config.debugger == ty,
+                                tr(key),
+                                move || profiles::update(|d| d.config.debugger = ty),
+                            )
+                            .into_element()
+                        })),
+                )
+            },
         ))
         .child(when(
-            || profiles::draft().config.debugger != ArkTs,
+            || profiles::kind_relevance(profiles::draft().config.kind).debug_options,
             || {
-                form()
-                    .child(indented(check!("globals", show_globals)))
-                    .child(section("run_config.symbols"))
-                    .child(symbols())
-                    .child(row(
-                        "run_config.channels",
-                        check!("packets", lldb_log_packets),
-                    ))
-                    .child(row(
-                        "run_config.port",
-                        validated_text_field(ValidationField::Port)
-                            .test_id("run_config.port")
-                            .w(px(100.))
-                            .value(|| profiles::draft().port)
-                            .on_change(|v: &str| profiles::update(|d| d.port = v.to_owned())),
-                    ))
-                    .child(hint("run_config.lldb_hint"))
+                when(
+                    || profiles::draft().config.debugger != ArkTs,
+                    || {
+                        form()
+                            .child(indented(check!("globals", show_globals)))
+                            .child(section("run_config.symbols"))
+                            .child(symbols())
+                            .child(row(
+                                "run_config.channels",
+                                check!("packets", lldb_log_packets),
+                            ))
+                            .child(row(
+                                "run_config.port",
+                                validated_text_field(ValidationField::Port)
+                                    .test_id("run_config.port")
+                                    .w(px(100.))
+                                    .value(|| profiles::draft().port)
+                                    .on_change(|v: &str| {
+                                        profiles::update(|d| d.port = v.to_owned())
+                                    }),
+                            ))
+                            .child(hint("run_config.lldb_hint"))
+                    },
+                )
             },
+        ))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).show_globals_only,
+            || form().child(indented(check!("globals", show_globals))),
         ))
 }
 
@@ -1403,19 +1517,37 @@ fn sanitizers() -> View {
 
 pub(super) fn diagnostics() -> impl IntoElement {
     form()
-        .child(when(native_build, sanitizers))
-        .child(section("run_config.ark_runtime"))
-        .child(indented(check!("thread_check", multi_thread_check)))
-        .child(diagnostic(
-            check!("enhanced", enhanced_error),
-            Some("run_config.enhanced_help"),
+        .child(when(
+            || {
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.sanitizers && native_build()
+            },
+            sanitizers,
         ))
-        .child(when(native_build, || {
-            form().child(section("run_config.test")).child(diagnostic(
-                check!("black", black_coverage),
-                Some("run_config.black_help"),
-            ))
-        }))
+        .child(when(
+            || profiles::kind_relevance(profiles::draft().config.kind).launch_diagnostics,
+            || {
+                form()
+                    .child(section("run_config.ark_runtime"))
+                    .child(indented(check!("thread_check", multi_thread_check)))
+                    .child(diagnostic(
+                        check!("enhanced", enhanced_error),
+                        Some("run_config.enhanced_help"),
+                    ))
+            },
+        ))
+        .child(when(
+            || {
+                let relevance = profiles::kind_relevance(profiles::draft().config.kind);
+                relevance.sanitizers && native_build()
+            },
+            || {
+                form().child(section("run_config.test")).child(diagnostic(
+                    check!("black", black_coverage),
+                    Some("run_config.black_help"),
+                ))
+            },
+        ))
 }
 
 #[test]
