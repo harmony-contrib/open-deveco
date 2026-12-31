@@ -1246,3 +1246,125 @@ fn file_template_copies_pick_unique_names_and_preserve_content() -> Result<(), S
     );
     Ok(())
 }
+
+#[test]
+fn child_file_template_copies_duplicate_within_parent_and_persist() -> Result<(), String> {
+    const DEFAULT_NAMES: &str =
+        "ArkTS File|TypeScript File|C++ Source File|JSON5 File|JavaScript File|HML File|CSS File";
+    let mut ui = fixture();
+    ui.wait_for("View files")?;
+    ui.press("View files")?;
+    ui.wait_for(&format!("Draft file names {DEFAULT_NAMES}"))?;
+
+    ui.type_text("id:customization.template_text", "ark body")?;
+    ui.press("id:template-child")?;
+    ui.type_text("id:customization.extension", "ts")?;
+    ui.type_text("id:customization.template_text", "child body")?;
+    ui.press("id:file-template-0-child-0")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts")
+    );
+
+    let screen_text = |ui: &Headless, prefix: &str| -> String {
+        ui.screen()
+            .texts()
+            .into_iter()
+            .find_map(|text| text.strip_prefix(prefix).map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let details = |ui: &Headless| screen_text(ui, "Draft file details ");
+
+    // Copying a selected child duplicates it inside the parent with a unique
+    // extension instead of adding another top-level template.
+    ui.press("id:template-copy")?;
+    ui.wait_for(
+        "text:/Draft file details ArkTS File:ark body:ets:ts=>child body,ts-2=>child body/",
+    )?;
+    assert_eq!(
+        screen_text(&ui, "Draft file names "),
+        DEFAULT_NAMES,
+        "{}",
+        details(&ui)
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts-2")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("child body")
+    );
+
+    // Copying the copied child advances the suffix without nesting it.
+    ui.press("id:template-copy")?;
+    ui.wait_for("text:/Draft file details ArkTS File:ark body:ets:ts=>child body,ts-2=>child body,ts-3=>child body/")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts-3")
+    );
+
+    // Copying the original child again reuses the next free suffix.
+    ui.press("id:file-template-0-child-0")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts")
+    );
+    ui.press("id:template-copy")?;
+    ui.wait_for("text:/Draft file details ArkTS File:ark body:ets:ts=>child body,ts-2=>child body,ts-3=>child body,ts-4=>child body/")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts-4")
+    );
+
+    // Parent copy still duplicates the whole template with unique name.
+    ui.press("id:file-template-0")?;
+    ui.press("id:template-copy")?;
+    let final_names = format!("{DEFAULT_NAMES}|ArkTS File (2)");
+    ui.wait_for(&format!("Draft file names {final_names}"))?;
+    assert!(
+        details(&ui).contains(
+            "ArkTS File (2):ark body:ets:ts=>child body,ts-2=>child body,ts-3=>child body,ts-4=>child body"
+        ),
+        "{}",
+        details(&ui)
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ets")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("ark body")
+    );
+
+    // Validation accepts child copies, and Apply/reopen persists them.
+    ui.press("Apply edits")?;
+    ui.wait_for(&format!("Applied file names {final_names}"))?;
+    ui.wait_for("Saved")?;
+    ui.press("Close settings")?;
+    ui.press("View files")?;
+    ui.wait_for(&format!("Draft file names {final_names}"))?;
+    assert!(
+        details(&ui).contains(
+            "ArkTS File:ark body:ets:ts=>child body,ts-2=>child body,ts-3=>child body,ts-4=>child body"
+        ),
+        "{}",
+        details(&ui)
+    );
+    ui.press("id:file-template-0-child-1")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts-2")
+    );
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("child body")
+    );
+    ui.press("id:file-template-7-child-3")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.extension")?,
+        Some("ts-4")
+    );
+    Ok(())
+}

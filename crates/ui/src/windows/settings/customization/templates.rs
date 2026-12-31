@@ -85,6 +85,7 @@ struct RestoreSpec<D> {
 fn toolbar<D: Fn() -> bool + Copy + 'static>(
     add: impl IntoElement,
     duplicate: impl Fn() + 'static,
+    duplicate_disabled: impl Fn() -> bool + Copy + 'static,
     remove: impl Fn() + 'static,
     restore: impl Fn() + 'static,
     restore_spec: RestoreSpec<D>,
@@ -119,7 +120,7 @@ fn toolbar<D: Fn() -> bool + Copy + 'static>(
                 duplicate,
             )
             .test_id("template-copy")
-            .disabled(empty),
+            .disabled(duplicate_disabled),
         )
         .child(restore_button)
 }
@@ -626,6 +627,7 @@ pub(super) fn live() -> impl IntoElement {
         .child(toolbar(
             add_menu(add_template, add_group),
             duplicate_template,
+            empty,
             move || current.remove(),
             move || current.restore(),
             RestoreSpec {
@@ -1087,6 +1089,87 @@ pub(super) fn live() -> impl IntoElement {
         ))
 }
 
+const MAX_TEMPLATE_CHILDREN: usize = 31;
+const MAX_EXTENSION_LEN: usize = 64;
+
+/// Strip a trailing `-N` (N at least 2) produced by earlier child copies so
+/// copying a copy advances the sequence instead of nesting suffixes.
+fn file_extension_copy_base(extension: &str) -> &str {
+    let trimmed = extension.trim();
+    let Some(open) = trimmed.rfind('-') else {
+        return trimmed;
+    };
+    if open == 0 {
+        return trimmed;
+    }
+    let digits = &trimmed[open + 1..];
+    if !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.parse::<u64>().is_ok_and(|number| number >= 2)
+    {
+        &trimmed[..open]
+    } else {
+        trimmed
+    }
+}
+
+/// Keep only characters allowed in a file template extension and collapse or
+/// trim dot separators so path fragments and invalid extensions cannot leak
+/// into a duplicated child.
+fn sanitize_extension_base(base: &str) -> String {
+    let mut sanitized = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            sanitized.push(ch);
+        } else if ch == '.' {
+            if !sanitized.is_empty() && !sanitized.ends_with('.') {
+                sanitized.push(ch);
+            }
+        } else {
+            sanitized.push('-');
+        }
+    }
+    while sanitized.ends_with('.') {
+        sanitized.pop();
+    }
+    if sanitized.is_empty() {
+        "ext".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+/// Pick a valid extension for a copied child template that is unique among
+/// the parent file and its children. Suffixes use `-2`, `-3`, ... and reuse the
+/// lowest free number, matching parent template duplication.
+fn available_child_extension<'a>(
+    extension: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let taken: std::collections::HashSet<String> = existing
+        .into_iter()
+        .map(|existing| existing.trim().to_lowercase())
+        .collect();
+    let base = sanitize_extension_base(file_extension_copy_base(extension));
+    let mut suffix = 2u64;
+    loop {
+        let tail = format!("-{suffix}");
+        let max_base = MAX_EXTENSION_LEN.saturating_sub(tail.len()).max(1);
+        let mut candidate_base = base.clone();
+        if candidate_base.len() > max_base {
+            candidate_base.truncate(max_base);
+            while candidate_base.ends_with('.') {
+                candidate_base.pop();
+            }
+        }
+        let candidate = format!("{candidate_base}{tail}");
+        if store::valid_extension(&candidate) && !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct File(Signal<usize>, Signal<Option<usize>>);
 impl File {
@@ -1127,17 +1210,52 @@ impl File {
         self.0.set(index);
         self.1.set(child);
     }
-    fn insert(self, duplicate: bool) {
-        let mut next = if duplicate {
-            self.get()
-        } else {
-            FileTemplate::default()
-        };
+    fn insert(self) {
         edit(|p| {
-            if duplicate {
-                let name = p.file_templates.available_duplicate_name(&next.name);
-                next.name = name;
+            p.file_templates.items_mut().push(FileTemplate::default());
+        });
+        let len = draft(|p| p.file_templates.items().len());
+        self.select(len.saturating_sub(1), None);
+    }
+    fn duplicate_child(self, child_index: usize) -> Option<usize> {
+        let parent_index = self.0.get_untracked();
+        let mut new_index = None;
+        edit(|p| {
+            let Some(template) = p.file_templates.items_mut().get_mut(parent_index) else {
+                return;
+            };
+            if template.children.len() >= MAX_TEMPLATE_CHILDREN {
+                return;
             }
+            let Some(child) = template.children.get(child_index).cloned() else {
+                return;
+            };
+            let mut copy = child;
+            copy.extension = available_child_extension(
+                &copy.extension,
+                std::iter::once(template.file.extension.as_str()).chain(
+                    template
+                        .children
+                        .iter()
+                        .map(|child| child.extension.as_str()),
+                ),
+            );
+            template.children.push(copy);
+            new_index = template.children.len().checked_sub(1);
+        });
+        new_index
+    }
+    fn duplicate(self) {
+        if let Some(child_index) = self.1.get_untracked() {
+            if let Some(child_index) = self.duplicate_child(child_index) {
+                self.select(self.0.get_untracked(), Some(child_index));
+            }
+            return;
+        }
+        let mut next = self.get();
+        edit(|p| {
+            let name = p.file_templates.available_duplicate_name(&next.name);
+            next.name = name;
             p.file_templates.items_mut().push(next);
         });
         let len = draft(|p| p.file_templates.items().len());
@@ -1311,6 +1429,10 @@ pub(super) fn files() -> impl IntoElement {
     });
     let scheme_issues = computed(|| draft(|p| p.file_templates.include_diagnostics()));
     let empty = || draft(|p| p.file_templates.items().is_empty());
+    let duplicate_disabled = move || {
+        empty()
+            || (current.1.get().is_some() && current.get().children.len() >= MAX_TEMPLATE_CHILDREN)
+    };
     let include_empty = || draft(|p| p.file_templates.includes().is_empty());
 
     let scheme_open = signal(false);
@@ -1459,10 +1581,11 @@ pub(super) fn files() -> impl IntoElement {
                             Lucide::Plus,
                             tr("customization.create"),
                             || false,
-                            move || current.insert(false),
+                            move || current.insert(),
                         )
                         .test_id("template-add"),
-                        move || current.insert(true),
+                        move || current.duplicate(),
+                        duplicate_disabled,
                         move || current.remove(),
                         move || current.restore(),
                         RestoreSpec {
@@ -1479,7 +1602,9 @@ pub(super) fn files() -> impl IntoElement {
                         tr("customization.create_child"),
                         move || current.child(),
                     )
-                    .disabled(move || empty() || current.get().children.len() >= 31)
+                    .disabled(move || {
+                        empty() || current.get().children.len() >= MAX_TEMPLATE_CHILDREN
+                    })
                     .test_id("template-child"),
                 ),
         )
@@ -1794,4 +1919,31 @@ pub(super) fn files() -> impl IntoElement {
                     )
             },
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_extension_copies_stay_unique_valid_and_bounded() {
+        assert_eq!(available_child_extension("ts", ["ets", "ts"]), "ts-2");
+        assert_eq!(
+            available_child_extension("test.ets", ["ets", "test.ets", "test.ets-2"]),
+            "test.ets-3"
+        );
+        assert_eq!(available_child_extension("TS", ["ets", "ts"]), "TS-2");
+        assert_eq!(
+            available_child_extension("test.ets-4", ["test.ets-4"]),
+            "test.ets-2"
+        );
+        assert_eq!(available_child_extension("foo-1", ["foo-1"]), "foo-1-2");
+        assert_eq!(available_child_extension("bad/name", ["ets"]), "bad-name-2");
+        assert_eq!(available_child_extension("...", ["ets"]), "ext-2");
+        let long = "a".repeat(64);
+        let copy = available_child_extension(&long, [long.as_str()]);
+        assert!(store::valid_extension(&copy), "{copy}");
+        assert_eq!(copy.len(), 64);
+        assert!(copy.ends_with("-2"));
+    }
 }
