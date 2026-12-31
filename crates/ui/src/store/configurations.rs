@@ -44,6 +44,7 @@ pub(crate) enum ValidationField {
     HvigorBinxo,
     PluginType,
     PluginField,
+    BeforeLaunch,
 }
 
 impl ValidationField {
@@ -56,7 +57,8 @@ impl ValidationField {
             | Self::LaunchFlags
             | Self::EnvironmentKey(_)
             | Self::PluginType
-            | Self::PluginField => Some(0),
+            | Self::PluginField
+            | Self::BeforeLaunch => Some(0),
             Self::Port => Some(1),
             Self::HvigorBinxo => Some(3),
         }
@@ -99,6 +101,36 @@ pub(crate) struct ExternalToolPicker {
     pub editing: Option<usize>,
     /// Stable registry ID selected in the picker.
     pub selected: String,
+}
+
+/// A selectable Before-Launch target, with whether its kind can run nested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigurationTargetChoice {
+    pub name: String,
+    pub kind: open_deveco_core::RunConfigurationKind,
+    pub supported: bool,
+}
+
+fn before_launch_target_unsupported_reason(
+    kind: open_deveco_core::RunConfigurationKind,
+) -> Option<&'static str> {
+    match kind {
+        open_deveco_core::RunConfigurationKind::App
+        | open_deveco_core::RunConfigurationKind::Native
+        | open_deveco_core::RunConfigurationKind::HvigorTask
+        | open_deveco_core::RunConfigurationKind::Plugin => None,
+        open_deveco_core::RunConfigurationKind::OhosTest
+        | open_deveco_core::RunConfigurationKind::LocalTest
+        | open_deveco_core::RunConfigurationKind::Compound
+        | open_deveco_core::RunConfigurationKind::Attach => Some("run_config.target_unsupported"),
+    }
+}
+
+/// Kinds that can run synchronously and report failure/cancellation as a
+/// Before-Launch step. Interactive or asynchronous kinds stay selectable only
+/// through their own launch entries.
+pub(crate) fn before_launch_target_supported(kind: open_deveco_core::RunConfigurationKind) -> bool {
+    before_launch_target_unsupported_reason(kind).is_none()
 }
 
 /// A run configuration that can be chosen as the target of a Before-Launch
@@ -1376,12 +1408,27 @@ pub(crate) fn configuration_targets() -> Vec<ConfigurationTarget> {
     })
 }
 
-pub(crate) fn configuration_target_available(name: &str) -> bool {
-    let reference = name.trim();
-    !reference.is_empty()
-        && configuration_targets()
-            .iter()
-            .any(|target| target.name == reference)
+/// Other configurations visible in the picker, including unsupported kinds so
+/// the chooser can explain why they cannot be nested.
+pub(crate) fn configuration_target_choices() -> Vec<ConfigurationTargetChoice> {
+    let current = draft().config.name;
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .map(|e| {
+                e.rows
+                    .iter()
+                    .filter(|row| row.config.name != current)
+                    .filter(|row| !row.config.name.trim().is_empty())
+                    .map(|row| ConfigurationTargetChoice {
+                        name: row.config.name.clone(),
+                        kind: row.config.kind,
+                        supported: before_launch_target_supported(row.config.kind),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 fn configuration_picker_state(
@@ -1445,9 +1492,9 @@ pub(crate) fn configuration_picker_selection_valid() -> bool {
         return false;
     };
     !picker.selected.trim().is_empty()
-        && configuration_targets()
+        && configuration_target_choices()
             .iter()
-            .any(|target| target.name == picker.selected.trim())
+            .any(|choice| choice.name == picker.selected.trim() && choice.supported)
 }
 
 fn apply_configuration_picker_target(
@@ -1651,6 +1698,39 @@ pub(crate) fn confirm_hvigor_task_picker() {
             editor.hvigor_task_picker = None;
         }
     });
+}
+
+/// Label a Run Another Configuration row, surfacing stale or unsupported
+/// references saved in an existing configuration.
+pub(crate) fn configuration_step_label(name: &str) -> String {
+    let base = format!("{}: {name}", nsh_core::t!("run_config.step_config"));
+    let status = state().with(|s| {
+        let Some(editor) = s.profile_editor.as_ref() else {
+            return "missing";
+        };
+        let current = editor
+            .rows
+            .get(editor.selected)
+            .map(|row| row.config.name.as_str());
+        let target = editor
+            .rows
+            .iter()
+            .find(|row| row.config.name == name && Some(row.config.name.as_str()) != current);
+        match target {
+            None => "missing",
+            Some(row) if !before_launch_target_supported(row.config.kind) => "unsupported",
+            Some(_) => "ok",
+        }
+    });
+    match status {
+        "missing" if name.trim().is_empty() => nsh_core::t!("run_config.step_config_missing"),
+        "missing" => nsh_core::t!("run_config.step_config_deleted", name = name),
+        "unsupported" => format!(
+            "{base} ({})",
+            nsh_core::t!("run_config.step_config_unsupported")
+        ),
+        _ => base,
+    }
 }
 
 pub(crate) fn select(i: usize) {
@@ -2203,10 +2283,70 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, Valid
         }
         items.push(c);
     }
+    validate_before_launch_references(&items)?;
     Ok(RunConfigurations {
         items,
         active: e.selected,
     })
+}
+
+fn validate_before_launch_references(items: &[RunConfiguration]) -> Result<(), ValidationError> {
+    for (row, config) in items.iter().enumerate() {
+        for step in &config.before_launch {
+            let open_deveco_core::BeforeLaunchStep::RunConfiguration { name } = step else {
+                continue;
+            };
+            if *name == config.name {
+                return Err(ValidationError {
+                    row,
+                    field: ValidationField::BeforeLaunch,
+                    key: "run_config.invalid_before_launch_cycle",
+                });
+            }
+            let Some(target) = items.iter().find(|item| item.name == *name) else {
+                return Err(ValidationError {
+                    row,
+                    field: ValidationField::BeforeLaunch,
+                    key: "run_config.invalid_before_launch_missing",
+                });
+            };
+            if !before_launch_target_supported(target.kind) {
+                return Err(ValidationError {
+                    row,
+                    field: ValidationField::BeforeLaunch,
+                    key: "run_config.invalid_before_launch_unsupported",
+                });
+            }
+        }
+    }
+    fn has_cycle(items: &[RunConfiguration], name: &str, stack: &mut Vec<String>) -> bool {
+        if stack.iter().any(|entry| entry == name) {
+            return true;
+        }
+        let Some(config) = items.iter().find(|item| item.name == name) else {
+            return false;
+        };
+        stack.push(name.to_owned());
+        for step in &config.before_launch {
+            if let open_deveco_core::BeforeLaunchStep::RunConfiguration { name: next } = step
+                && has_cycle(items, next, stack)
+            {
+                return true;
+            }
+        }
+        stack.pop();
+        false
+    }
+    for (row, config) in items.iter().enumerate() {
+        if has_cycle(items, &config.name, &mut Vec::new()) {
+            return Err(ValidationError {
+                row,
+                field: ValidationField::BeforeLaunch,
+                key: "run_config.invalid_before_launch_cycle",
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn changed() -> bool {
@@ -3568,5 +3708,147 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Runnable Match").unwrap();
         app.press("Verify Runnable Match").unwrap();
+    }
+    fn before_launch_reference(name: &str) -> open_deveco_core::BeforeLaunchStep {
+        open_deveco_core::BeforeLaunchStep::RunConfiguration { name: name.into() }
+    }
+
+    fn before_launch_item(
+        name: &str,
+        kind: open_deveco_core::RunConfigurationKind,
+        before_launch: Vec<open_deveco_core::BeforeLaunchStep>,
+    ) -> RunConfiguration {
+        RunConfiguration {
+            name: name.into(),
+            kind,
+            before_launch,
+            plugin_type: if kind == open_deveco_core::RunConfigurationKind::Plugin {
+                "demo.type".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn collected_before_launch_error(
+        items: Vec<RunConfiguration>,
+    ) -> (ValidationField, &'static str) {
+        let error = validate_before_launch_references(&items).unwrap_err();
+        (error.field, error.key)
+    }
+
+    #[test]
+    fn before_launch_references_validate_targets_and_supported_kinds() {
+        use open_deveco_core::RunConfigurationKind::{App, Attach, HvigorTask, Plugin};
+        assert_eq!(
+            collected_before_launch_error(vec![before_launch_item(
+                "A",
+                App,
+                vec![before_launch_reference("Missing")]
+            )]),
+            (
+                ValidationField::BeforeLaunch,
+                "run_config.invalid_before_launch_missing"
+            )
+        );
+        assert_eq!(
+            collected_before_launch_error(vec![before_launch_item(
+                "A",
+                App,
+                vec![before_launch_reference("A")]
+            )]),
+            (
+                ValidationField::BeforeLaunch,
+                "run_config.invalid_before_launch_cycle"
+            )
+        );
+        assert_eq!(
+            collected_before_launch_error(vec![
+                before_launch_item("A", App, vec![before_launch_reference("B")]),
+                before_launch_item("B", Attach, Vec::new()),
+            ]),
+            (
+                ValidationField::BeforeLaunch,
+                "run_config.invalid_before_launch_unsupported"
+            )
+        );
+        assert_eq!(
+            collected_before_launch_error(vec![
+                before_launch_item("A", App, vec![before_launch_reference("B")]),
+                before_launch_item("B", App, vec![before_launch_reference("A")]),
+            ]),
+            (
+                ValidationField::BeforeLaunch,
+                "run_config.invalid_before_launch_cycle"
+            )
+        );
+
+        let valid = vec![
+            before_launch_item("A", App, vec![before_launch_reference("B")]),
+            before_launch_item("B", HvigorTask, vec![before_launch_reference("C")]),
+            before_launch_item("C", Plugin, Vec::new()),
+        ];
+        validate_before_launch_references(&valid).expect("supported references");
+        assert!(before_launch_target_supported(App));
+        assert!(before_launch_target_supported(HvigorTask));
+        assert!(before_launch_target_supported(Plugin));
+        assert!(!before_launch_target_supported(Attach));
+    }
+
+    #[test]
+    fn apply_rejects_existing_invalid_before_launch_reference() -> Result<(), String> {
+        #[component]
+        fn InvalidReferenceHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            view().child(
+                crate::controls::primary_button("Check", || {
+                    let project = ProjectInfo {
+                        arkui_x: None,
+                        name: "Demo".into(),
+                        root: "demo".into(),
+                        bundle_name: None,
+                        modules: Vec::new(),
+                        products: Vec::new(),
+                        build_modes: Vec::new(),
+                    };
+                    seed_profiles_for_test(
+                        project,
+                        RunConfigurations {
+                            items: vec![
+                                before_launch_item(
+                                    "A",
+                                    open_deveco_core::RunConfigurationKind::App,
+                                    vec![before_launch_reference("Attach")],
+                                ),
+                                before_launch_item(
+                                    "Attach",
+                                    open_deveco_core::RunConfigurationKind::Attach,
+                                    Vec::new(),
+                                ),
+                            ],
+                            active: 0,
+                        },
+                    );
+                    open();
+                    assert!(!apply(false));
+                    assert_eq!(
+                        error().as_deref(),
+                        Some(nsh_core::t!("run_config.invalid_before_launch_unsupported").as_ref())
+                    );
+                    assert_eq!(state().with_untracked(|s| s.profiles.items.len()), 2);
+                })
+                .test_id("check-invalid-before-launch"),
+            )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<InvalidReferenceHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:check-invalid-before-launch")?;
+        app.press("id:check-invalid-before-launch")
     }
 }

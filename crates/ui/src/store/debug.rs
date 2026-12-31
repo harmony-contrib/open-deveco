@@ -360,6 +360,194 @@ pub(super) fn deploy_config(config: RunConfiguration, debug: bool) -> Result<(),
     deploy_app_config(config, false)
 }
 
+/// Execute a saved App/Native configuration to completion for a Before-Launch
+/// `Run Another Configuration` step. Unlike the interactive deploy path this
+/// owns the work synchronously so callers can stop on failure or cancellation.
+pub(super) fn run_configuration_blocking(
+    services: &AppServices,
+    root: &std::path::Path,
+    config: &RunConfiguration,
+    cancel: &execution::Cancellation,
+) -> Result<Vec<String>, String> {
+    if cancel.requested() {
+        return Err("Before-Launch cancelled".into());
+    }
+    if matches!(config.target, BuildTarget::ArkUiX(_)) {
+        return Err(format!(
+            "Before-Launch configuration '{}' uses an ArkUI-X target that cannot be nested",
+            config.name
+        ));
+    }
+    let install = config.deployment != Deployment::LaunchOnly;
+    let launch = config.deployment != Deployment::InstallOnly;
+    let (device_id, bundle_name, ability_name, base_req, requests) =
+        state().with_untracked(|s| -> Result<_, String> {
+            let device_id = s.selected_device_id.clone().unwrap_or_default();
+            let bundle_name = configurations::active_bundle_for(s, config);
+            let ability_name = if config.specified_ability {
+                config.ability_name.clone()
+            } else {
+                s.project
+                    .modules
+                    .iter()
+                    .find(|module| module.name == config.module_name)
+                    .and_then(|module| module.abilities.first())
+                    .cloned()
+                    .unwrap_or_else(|| config.ability_name.clone())
+            };
+            if install && config.target != BuildTarget::Hap {
+                return Err(nsh_core::t!("run_config.hap_required").to_string());
+            }
+            if launch && (ability_name.trim().is_empty() || bundle_name.is_empty()) {
+                return Err(nsh_core::t!("run_config.no_ability").to_string());
+            }
+            if device_id.is_empty() {
+                return Err(nsh_core::t!("status.no_hdc_device").to_string());
+            }
+            let mut requests = if install {
+                configurations::deployment_requests_for(s, config)?
+            } else {
+                Vec::new()
+            };
+            let mut base_req = configurations::request_for(s, config, BuildTask::Build);
+            base_req.workspace_root = root.to_owned();
+            if install && config.sync_before_build {
+                base_req.task = BuildTask::Rebuild;
+            }
+            for request in &mut requests {
+                request.workspace_root = root.to_owned();
+            }
+            Ok((device_id, bundle_name, ability_name, base_req, requests))
+        })?;
+    let mut logs = Vec::new();
+    services.device.configure_toolchain(&base_req.toolchain);
+    if install && config.sync_before_build {
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        let report = services.build.run_sync_for(&base_req).map_err(|e| {
+            format!(
+                "Before-Launch configuration '{}' sync failed: {e}",
+                config.name
+            )
+        })?;
+        logs.extend(report.logs);
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        if !report.success {
+            return Err(format!(
+                "Before-Launch configuration '{}' sync failed",
+                config.name
+            ));
+        }
+    }
+    let reloadable =
+        requests.len() == 1 && launch && install && config.build_mode == BuildMode::Debug;
+    let mut packages = Vec::new();
+    for request in &requests {
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        services
+            .project
+            .validate_syscap(request, cancel.flag())
+            .map_err(|e| e.to_string())?;
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        let mut report = if reloadable {
+            services.build.run_reloadable(request)
+        } else {
+            services.build.run_build(request)
+        }
+        .map_err(|e| format!("Before-Launch configuration '{}' failed: {e}", config.name))?;
+        let detail = report
+            .logs
+            .iter()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .cloned();
+        logs.append(&mut report.logs);
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        if !report.success {
+            return Err(match detail {
+                Some(detail) => format!(
+                    "Before-Launch configuration '{}' failed: {detail}",
+                    config.name
+                ),
+                None => format!("Before-Launch configuration '{}' failed", config.name),
+            });
+        }
+        let artifact = report.artifact.ok_or_else(|| {
+            format!(
+                "Before-Launch configuration '{}' produced no artifact",
+                config.name
+            )
+        })?;
+        packages.push(artifact.output_path);
+    }
+    if install {
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        services
+            .device
+            .install_packages(&device_id, &packages, config.replace, &config.install_args)
+            .map_err(|e| {
+                format!(
+                    "Before-Launch configuration '{}' install failed: {e}",
+                    config.name
+                )
+            })?;
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+    }
+    if launch {
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        let mut launch_args = config.launch_args.clone();
+        for (enabled, flag) in [
+            (config.multi_thread_check, "-R"),
+            (config.enhanced_error, "-E"),
+            (base_req.sanitizer == Some(Sanitizer::Address), "-C"),
+        ] {
+            if enabled && !launch_args.iter().any(|arg| arg == flag) {
+                launch_args.push(flag.into());
+            }
+        }
+        let output = services
+            .device
+            .launch_ability(&LaunchConfig {
+                device_id,
+                bundle_name: bundle_name.clone(),
+                ability_name: ability_name.clone(),
+                module_name: Some(config.module_name.clone()),
+                debug_mode: false,
+                auto_webview: config.effective_auto_webview(),
+                allow_multiple: config.allow_multiple,
+                launch_args,
+            })
+            .map_err(|e| {
+                format!(
+                    "Before-Launch configuration '{}' launch failed: {e}",
+                    config.name
+                )
+            })?;
+        if !output.trim().is_empty() {
+            logs.push(output);
+        }
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+    }
+    Ok(logs)
+}
+
 fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String> {
     if super::trust::safe_mode_active() {
         super::trust::report_blocked();

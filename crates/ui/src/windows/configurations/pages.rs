@@ -307,16 +307,7 @@ fn step_label(step: &open_deveco_core::BeforeLaunchStep) -> String {
             None => format!("Hvigor: {name}"),
         },
         BeforeLaunchStep::ExternalTool { command } => super::tool_picker::step_label(command),
-        BeforeLaunchStep::RunConfiguration { name } => {
-            let reference = name.trim();
-            if reference.is_empty() {
-                nsh_core::t!("run_config.step_config_missing")
-            } else if profiles::configuration_target_available(reference) {
-                format!("{}: {reference}", nsh_core::t!("run_config.step_config"))
-            } else {
-                nsh_core::t!("run_config.step_config_deleted", name = reference)
-            }
-        }
+        BeforeLaunchStep::RunConfiguration { name } => profiles::configuration_step_label(name),
     }
 }
 

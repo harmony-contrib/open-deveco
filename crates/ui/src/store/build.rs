@@ -881,9 +881,16 @@ fn execute_before_launch_steps_with_request(
     if depth > 4 {
         return Err("Before-Launch configuration nesting depth exceeded".into());
     }
+    if cancel.requested() {
+        return Err("Before-Launch cancelled".into());
+    }
+    let steps = before_launch_steps(cfg);
+    if steps.is_empty() {
+        return Ok(Vec::new());
+    }
     let root = base_req.workspace_root.as_path();
     let mut logs = Vec::new();
-    for step in before_launch_steps(cfg) {
+    for step in steps {
         if cancel.requested() {
             return Err("Before-Launch cancelled".into());
         }
@@ -974,9 +981,23 @@ fn execute_before_launch_steps_with_request(
             open_deveco_core::BeforeLaunchStep::RunConfiguration { name } => {
                 let target = all_configs
                     .iter()
-                    .find(|c| c.name == *name && c.name != cfg.name)
+                    .find(|c| c.name == *name)
                     .cloned()
                     .ok_or_else(|| format!("Before-Launch configuration '{name}' not found"))?;
+                if target.name == cfg.name {
+                    return Err(format!(
+                        "Before-Launch configuration '{name}' cannot run itself"
+                    ));
+                }
+                if !super::configurations::before_launch_target_supported(target.kind) {
+                    return Err(format!(
+                        "Configuration '{}' ({:?}) cannot run as a Before-Launch step",
+                        target.name, target.kind
+                    ));
+                }
+                // Nested Before-Launch steps always run first; then the target
+                // configuration itself runs exactly once so failures and
+                // cancellation propagate to the caller.
                 logs.extend(execute_before_launch_steps(
                     services,
                     root,
@@ -986,15 +1007,40 @@ fn execute_before_launch_steps_with_request(
                     cancel,
                     depth + 1,
                 )?);
-                if target.kind == open_deveco_core::RunConfigurationKind::Plugin {
-                    let out = open_deveco_core::plugin::execute_plugin_run_configuration(
-                        &services.plugins,
-                        &target,
-                        root,
-                        false,
-                        Some(cancel.flag()),
-                    )?;
-                    logs.extend(out.logs);
+                if cancel.requested() {
+                    return Err("Before-Launch cancelled".into());
+                }
+                match target.kind {
+                    open_deveco_core::RunConfigurationKind::Plugin => {
+                        let out = open_deveco_core::plugin::execute_plugin_run_configuration(
+                            &services.plugins,
+                            &target,
+                            root,
+                            false,
+                            Some(cancel.flag()),
+                        )?;
+                        logs.extend(out.logs);
+                    }
+                    open_deveco_core::RunConfigurationKind::HvigorTask => {
+                        logs.extend(super::hvigor::run_configuration_blocking(
+                            services, root, &target, cancel,
+                        )?);
+                    }
+                    open_deveco_core::RunConfigurationKind::App
+                    | open_deveco_core::RunConfigurationKind::Native => {
+                        logs.extend(super::debug::run_configuration_blocking(
+                            services, root, &target, cancel,
+                        )?);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Configuration '{}' ({:?}) cannot run as a Before-Launch step",
+                            target.name, target.kind
+                        ));
+                    }
+                }
+                if cancel.requested() {
+                    return Err("Before-Launch cancelled".into());
                 }
             }
             open_deveco_core::BeforeLaunchStep::ExternalTool { command } => {
@@ -1006,6 +1052,9 @@ fn execute_before_launch_steps_with_request(
                 )?);
             }
         }
+    }
+    if cancel.requested() {
+        return Err("Before-Launch cancelled".into());
     }
     Ok(logs)
 }
@@ -2419,6 +2468,8 @@ mod reload_tests {
     }
 }
 
+#[cfg(test)]
+mod before_launch_tests;
 #[cfg(test)]
 mod workflow_tests;
 

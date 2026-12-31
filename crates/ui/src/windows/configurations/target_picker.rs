@@ -39,8 +39,8 @@ pub(super) fn modal() -> View {
                         scroll()
                             .w_full()
                             .child(view().w_full().flex_col().p_1().child(dynamic(move || {
-                                let targets = profiles::configuration_targets();
-                                if targets.is_empty() {
+                                let choices = profiles::configuration_target_choices();
+                                if choices.is_empty() {
                                     return vec![
                                         view()
                                             .p_3()
@@ -54,24 +54,38 @@ pub(super) fn modal() -> View {
                                             .into_element(),
                                     ];
                                 }
-                                targets
+                                choices
                                     .into_iter()
                                     .enumerate()
-                                    .map(|(index, target)| {
-                                        let name = target.name.clone();
+                                    .map(|(index, choice)| {
+                                        let name = choice.name.clone();
+                                        let select_name = name.clone();
                                         let selected_name = name.clone();
+                                        let kind_label =
+                                            nsh_core::t!(choice.kind.label_key()).to_string();
+                                        let supported = choice.supported;
+                                        let reason_kind = kind_label.clone();
+                                        let reason = (!supported).then(|| {
+                                            nsh_core::t!(
+                                                "run_config.target_unsupported",
+                                                kind = reason_kind
+                                            )
+                                            .to_string()
+                                        });
                                         let active = move || {
                                             profiles::configuration_picker().is_some_and(|picker| {
                                                 picker.selected == selected_name
                                             })
                                         };
                                         let background_name = name.clone();
-                                        button()
+                                        let mut row = button()
                                             .test_id(&format!("configuration-choice.{index}"))
                                             .selected(active)
+                                            .disabled(move || !supported)
                                             .w_full()
-                                            .h(px(32.))
+                                            .min_h(px(32.))
                                             .px_2()
+                                            .py_1()
                                             .flex_row()
                                             .items_center()
                                             .gap_2()
@@ -85,24 +99,36 @@ pub(super) fn modal() -> View {
                                             })
                                             .hover(|s| s.bg(|| theme().accent))
                                             .on_press(move || {
-                                                profiles::select_configuration_target(&name)
+                                                profiles::select_configuration_target(&select_name)
                                             })
                                             .child(
-                                                text(target.name)
-                                                    .flex_1()
-                                                    .min_w(px(0.))
-                                                    .truncate()
+                                                text(name)
+                                                    .flex_shrink_0()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_size(px(13.))
                                                     .text_color(|| theme().foreground),
                                             )
                                             .child(
-                                                text(tr(target.kind.label_key()))
-                                                    .flex_shrink_0()
+                                                text(kind_label)
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .truncate()
                                                     .text_size(px(11.))
                                                     .text_color(|| theme().muted_foreground),
-                                            )
-                                            .into_element()
+                                            );
+                                        if let Some(reason) = reason {
+                                            row = row.child(
+                                                text(reason)
+                                                    .test_id(&format!(
+                                                        "configuration-reason.{index}"
+                                                    ))
+                                                    .min_w(px(0.))
+                                                    .whitespace_normal()
+                                                    .text_size(px(11.))
+                                                    .text_color(|| theme().destructive),
+                                            );
+                                        }
+                                        row.into_element()
                                     })
                                     .collect()
                             }))),

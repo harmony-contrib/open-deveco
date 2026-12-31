@@ -528,6 +528,95 @@ fn try_run_for(config: &RunConfiguration, task: HvigorTask) -> Result<(), String
     Ok(())
 }
 
+/// Run a saved Hvigor task configuration to completion for a Before-Launch
+/// `Run Another Configuration` step. Returns its logs and propagates failures
+/// and cancellation without taking over the active run configuration or UI job.
+pub(super) fn run_configuration_blocking(
+    services: &open_deveco_core::AppServices,
+    root: &std::path::Path,
+    config: &RunConfiguration,
+    cancel: &execution::Cancellation,
+) -> Result<Vec<String>, String> {
+    if cancel.requested() {
+        return Err("Before-Launch cancelled".into());
+    }
+    let cmd = if config.hvigor_task.trim().is_empty() {
+        "assembleApp"
+    } else {
+        config.hvigor_task.trim()
+    };
+    let parsed = state()
+        .with_untracked(|s| parse_command_for(s, config, cmd))
+        .ok_or_else(|| nsh_core::t!("hvigor.invalid").to_string())?;
+    match parsed {
+        ParsedCommand::Daemon(command) => {
+            let mut request = state()
+                .with_untracked(|s| configurations::request_for(s, config, BuildTask::Build));
+            request.workspace_root = root.to_owned();
+            if cancel.requested() {
+                return Err("Before-Launch cancelled".into());
+            }
+            let report = services
+                .build
+                .hvigor_daemon(&request, command)
+                .map_err(|e| {
+                    format!("Before-Launch configuration '{}' failed: {e}", config.name)
+                })?;
+            if cancel.requested() {
+                return Err("Before-Launch cancelled".into());
+            }
+            if !report.success {
+                return Err(format!(
+                    "Before-Launch configuration '{}' failed",
+                    config.name
+                ));
+            }
+            Ok(report.logs)
+        }
+        ParsedCommand::Task(task) => {
+            let mut request = state()
+                .with_untracked(|s| task_request_for(s, config, &task))
+                .ok_or_else(|| nsh_core::t!("hvigor.tasks_stale").to_string())?;
+            request.workspace_root = root.to_owned();
+            if let Some(target) = task.assembly_target() {
+                request.target = Some(target);
+                services
+                    .project
+                    .validate_syscap(&request, cancel.flag())
+                    .map_err(|e| e.to_string())?;
+            }
+            if cancel.requested() {
+                return Err("Before-Launch cancelled".into());
+            }
+            let report = services
+                .build
+                .run_hvigor_task(&request, &task)
+                .map_err(|e| {
+                    format!("Before-Launch configuration '{}' failed: {e}", config.name)
+                })?;
+            if cancel.requested() {
+                return Err("Before-Launch cancelled".into());
+            }
+            if !report.success {
+                let detail = report
+                    .logs
+                    .iter()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .cloned();
+                return Err(match detail {
+                    Some(detail) => format!(
+                        "Before-Launch configuration '{}' failed: {detail}",
+                        config.name
+                    ),
+                    None => format!("Before-Launch configuration '{}' failed", config.name),
+                });
+            }
+            Ok(report.logs)
+        }
+    }
+}
+
 /// Start a saved Hvigor task configuration using its own product and target
 /// without changing the active run configuration.
 pub(super) fn run_configuration(config: &RunConfiguration) -> Result<(), String> {
