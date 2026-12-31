@@ -2994,6 +2994,61 @@ pub(crate) fn state_checkbox(
         )
 }
 
+/// A full-width checkbox row for labels that may wrap onto several lines.
+///
+/// The indicator stays centered on the label's first line, the row grows with
+/// the wrapped text, and the whole label toggles the checkbox.
+pub(crate) fn wrapping_checkbox(
+    label: impl Fn() -> SharedString + Clone + 'static,
+    checked: impl Fn() -> bool + Clone + 'static,
+    set: impl Fn(bool) + 'static,
+) -> nsh_base::CheckboxElement {
+    const LABEL_SIZE: f32 = 13.0;
+    const LABEL_LINE_HEIGHT: f32 = 1.25;
+    const INDICATOR_SIZE: f32 = 16.0;
+    let status = computed(checked);
+    nsh_base::checkbox()
+        .checked(move || status.get())
+        .disabled(|| false)
+        .accessibility_label(label.clone())
+        .on_change(move |value: &bool| set(*value))
+        .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent.opacity(0.65)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .indicator_style(|s| {
+            s.size(px(INDICATOR_SIZE))
+                .flex_shrink_0()
+                .rounded(px(3.))
+                .border_1()
+                .items_center()
+                .justify_center()
+                .mt(move || {
+                    let line = LABEL_SIZE * LABEL_LINE_HEIGHT * text_scale();
+                    px(((line - INDICATOR_SIZE) / 2.0).max(0.0))
+                })
+        })
+        .indicator_class("border-input checked:bg-primary checked:border-primary")
+        .indicator(when(
+            move || status.get(),
+            move || lucide_icon(Lucide::Check, 13., || color(theme().primary_foreground)),
+        ))
+        .child(
+            text(label)
+                .flex_1()
+                .min_w(px(0.0))
+                .whitespace_normal()
+                .line_height(LineHeight::Multiple(LABEL_LINE_HEIGHT))
+                .text_size(px(LABEL_SIZE))
+                .text_color(|| theme().foreground),
+        )
+}
+
 /// Keep input offsets in the same UTF-16 units as NSH.
 pub(crate) fn selected_input(initial: String, end: u32) -> (ElementRef, Input) {
     let field = element_ref();
