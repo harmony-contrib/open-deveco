@@ -39,11 +39,17 @@ pub(crate) fn dialog() -> AnyElement {
     crate::modals::dismiss_on_escape(cancel);
     crate::projects::after_render(move || save.focus());
 
-    let message = nsh_core::t!(
-        "editor.reload_encoding_message",
-        file = prompt.file,
-        encoding = prompt.target.label()
-    );
+    let file = prompt.file.as_str();
+    let message = match prompt.target {
+        format::EncodingReloadTarget::Auto => {
+            nsh_core::t!("editor.reload_encoding_message_auto", file = file)
+        }
+        format::EncodingReloadTarget::Encoding(_) => nsh_core::t!(
+            "editor.reload_encoding_message",
+            file = file,
+            encoding = prompt.target.label()
+        ),
+    };
     modal_layer(
         tr("editor.reload_encoding_title"),
         150,
@@ -161,6 +167,8 @@ mod tests {
             (a.as_str(), open_deveco_core::LanguageId::ArkTs, "disk\n"),
             (b.as_str(), open_deveco_core::LanguageId::ArkTs, "staleB\n"),
         ]);
+        let reset_a = a.clone();
+        let reset_b = b.clone();
         view()
             .size_full()
             .flex_col()
@@ -224,10 +232,41 @@ mod tests {
                         store::format::reload_with_encoding(open_deveco_core::FileEncoding::Utf8);
                     }))
                     .child(crate::controls::secondary_button("Open A", || {
+                        store::focus_group(store::GroupId::PRIMARY);
                         store::select_file(0);
                     }))
                     .child(crate::controls::secondary_button("Open B", || {
+                        store::focus_group(store::GroupId::PRIMARY);
                         store::select_file(1);
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Reset Files",
+                        move || {
+                            store::test_seed_language_files(&[
+                                (
+                                    reset_a.as_str(),
+                                    open_deveco_core::LanguageId::ArkTs,
+                                    "disk\n",
+                                ),
+                                (
+                                    reset_b.as_str(),
+                                    open_deveco_core::LanguageId::ArkTs,
+                                    "staleB\n",
+                                ),
+                            ]);
+                        },
+                    ))
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(crate::i18n::LanguageOption::Ru);
                     })),
             )
             .child(view().test_id("reload-p").child(text(move || {
@@ -266,7 +305,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = open_deveco_core::path::normalize_workspace_path(dir.path());
         let a = root.join("A.ets");
-        let b = root.join("B.ets");
+        let b = root.join("B.utf16");
         std::fs::write(&a, "disk\n").unwrap();
         std::fs::write(
             &b,
@@ -292,9 +331,9 @@ mod tests {
     fn dirty_auto_reload_prompts_and_cancel_preserves_undo_and_dirty() -> Result<(), String> {
         let ReloadUiTest {
             mut app,
+            ctx,
             _dir,
             _clear,
-            ..
         } = start();
         let gone = Duration::from_secs(1);
         app.wait_for("id:workspace-editor")?;
@@ -305,8 +344,19 @@ mod tests {
 
         app.press("id:status-encoding")?;
         app.wait_for("File Encoding")?;
-        app.press("Detect from file name")?;
+        app.press("Detect Encoding from File Content and Reload")?;
         app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-encoding-message")?;
+        let expected_prompt = format!(
+            "Save changes to {} before reloading with the encoding detected from file content?",
+            ctx.a.to_string_lossy()
+        );
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.trim() == expected_prompt)
+        );
         app.wait_for("id:reload-encoding-save")?;
         app.wait_for("id:reload-encoding-discard")?;
         app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
@@ -463,6 +513,17 @@ mod tests {
 
         app.press("Reload UTF8")?;
         app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-encoding-message")?;
+        let expected_prompt = format!(
+            "Save changes to {} before reloading with UTF-8?",
+            ctx.a.to_string_lossy()
+        );
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.trim() == expected_prompt)
+        );
         app.wait_for("id:reload-encoding-save")?;
         app.press("id:reload-encoding-save")?;
         app.wait_for_gone("id:reload-encoding-dialog", gone)?;
@@ -478,10 +539,132 @@ mod tests {
         app.wait_for("id:reload-p >> P=[staleB|]")?;
         app.press("id:status-encoding")?;
         app.wait_for("File Encoding")?;
-        app.press("Detect from file name")?;
+        app.press("Detect Encoding from File Content and Reload")?;
         app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GB18030 Open=false")?;
+        app.wait_for("id:reload-p >> P=[磁盘B|]")?;
 
         app.press("Open A")?;
         app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")
+    }
+
+    fn menu_top(app: &nsh_testing::Headless, selector: &str) -> Result<f32, String> {
+        let layout = app
+            .screen()
+            .layout(selector)?
+            .ok_or_else(|| format!("missing layout for {selector}"))?;
+        if layout.hidden {
+            return Err(format!("{selector} is hidden"));
+        }
+        Ok(layout.bounds.origin.y.0)
+    }
+
+    #[test]
+    fn encoding_menu_labels_order_and_detection_prompts_match_across_locales() -> Result<(), String>
+    {
+        let cases = [
+            (
+                "Lang En",
+                "File Encoding",
+                "Detect Encoding from File Content and Reload",
+                "Reload with Encoding",
+                "Convert to Encoding",
+                "Detect from file name",
+                "Save changes to {file} before reloading with the encoding detected from file content?",
+            ),
+            (
+                "Lang ZhCn",
+                "文件编码",
+                "按文件内容识别编码并重新加载",
+                "按编码重新加载",
+                "转换为编码",
+                "按文件名识别",
+                "是否先保存 {file} 的更改，再按根据文件内容识别的编码重新加载？",
+            ),
+            (
+                "Lang ZhTw",
+                "檔案編碼",
+                "依檔案內容識別編碼並重新載入",
+                "依編碼重新載入",
+                "轉換為編碼",
+                "依檔名識別",
+                "是否先儲存 {file} 的變更，再依檔案內容識別的編碼重新載入？",
+            ),
+            (
+                "Lang Ru",
+                "Кодировка файла",
+                "Определить кодировку по содержимому файла и перезагрузить",
+                "Перезагрузить в кодировке",
+                "Преобразовать в кодировку",
+                "Определить по имени файла",
+                "Сохранить изменения в {file} перед перезагрузкой с кодировкой, определённой по содержимому файла?",
+            ),
+        ];
+
+        for (lang, heading, detect, reload, convert, legacy_auto, prompt) in cases {
+            let ReloadUiTest {
+                mut app,
+                ctx,
+                _dir,
+                _clear,
+            } = start();
+            let file = ctx.a.to_string_lossy().into_owned();
+            let gone = Duration::from_secs(1);
+            app.wait_for("id:workspace-editor")?;
+            app.press(lang)?;
+            app.wait_for("id:reload-p >> P=[disk|]")?;
+            app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+            app.press("Edit A")?;
+            app.wait_for("id:reload-p >> P=[EDIT|]")?;
+            app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+
+            app.press("id:status-encoding")?;
+            app.wait_for(heading)?;
+            app.wait_for(detect)?;
+            app.wait_for(reload)?;
+            app.wait_for(convert)?;
+            assert!(
+                !app.screen().matches(&format!("text:{legacy_auto}"))?,
+                "{lang}: encoding menu must not reuse language auto wording"
+            );
+            let detect_y = menu_top(&app, "id:status-encoding-detect")?;
+            let reload_y = menu_top(&app, "id:status-encoding-reload")?;
+            let convert_y = menu_top(&app, "id:status-encoding-convert")?;
+            let bom_y = menu_top(&app, "id:status-bom-add")?;
+            assert!(
+                detect_y < reload_y && reload_y < convert_y && convert_y < bom_y,
+                "{lang}: unexpected encoding menu order: {detect_y}, {reload_y}, {convert_y}, {bom_y}"
+            );
+
+            // Dirty auto detection prompts with the auto-specific localized
+            // message, then Discard reloads using the detected UTF-8 encoding.
+            app.press(detect)?;
+            app.wait_for("id:reload-encoding-dialog")?;
+            app.wait_for("id:reload-encoding-message")?;
+            let expected_prompt = prompt.replace("{file}", &file);
+            assert!(
+                app.screen()
+                    .texts()
+                    .iter()
+                    .any(|text| text.trim() == expected_prompt),
+                "{lang}: expected prompt {expected_prompt:?}, got {:?}",
+                app.screen().texts()
+            );
+            app.press("id:reload-encoding-discard")?;
+            app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+            app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+            app.wait_for("id:reload-p >> P=[disk|]")?;
+
+            // A clean buffer reloads immediately. B is named `.utf16` but holds
+            // GB18030 bytes, proving detection uses file content, not the name.
+            app.press("Open B")?;
+            app.wait_for("id:reload-p >> P=[staleB|]")?;
+            app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+            app.press("id:status-encoding")?;
+            app.wait_for(detect)?;
+            app.press(detect)?;
+            app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GB18030 Open=false")?;
+            app.wait_for("id:reload-p >> P=[磁盘B|]")?;
+        }
+        Ok(())
     }
 }
