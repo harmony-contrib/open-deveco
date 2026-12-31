@@ -958,6 +958,9 @@ pub(super) struct SettingsLocation {
     plugin: Option<String>,
     section: Option<String>,
     query: String,
+    /// False for automatic search/filter selections that can be rolled back
+    /// to the manually selected page when all filters are cleared.
+    manual: bool,
 }
 
 impl SettingsLocation {
@@ -967,12 +970,49 @@ impl SettingsLocation {
             plugin: None,
             section: None,
             query: String::new(),
+            manual: true,
         }
     }
 }
 
+fn target_matches(a: &SettingsLocation, b: &SettingsLocation) -> bool {
+    a.page == b.page && a.plugin == b.plugin && a.section == b.section
+}
+
 pub fn settings_page() -> SettingsPage {
     state().with(|s| s.settings_page)
+}
+
+/// Whether the settings sidebar is restricted to pages with draft changes.
+pub fn settings_modified_only() -> bool {
+    state().with(|s| s.settings_modified_only)
+}
+
+/// Toggle the modified-only filter. Turning it off restores the manually
+/// selected page when no other filter remains active.
+pub fn set_settings_modified_only(modified_only: bool) {
+    state().update(|s| {
+        s.settings_modified_only = modified_only;
+        if !modified_only && s.settings_query.trim().is_empty() {
+            restore_manual_page(s);
+        }
+    });
+}
+
+/// Turn off the modified-only filter without changing the selected page.
+/// Used when history navigation restores a page this filter would hide.
+pub fn clear_settings_modified_filter() {
+    state().update(|s| s.settings_modified_only = false);
+}
+
+/// Clear both the search query and the modified-only filter, restoring the
+/// page the user selected before filtering and its untouched drafts.
+pub fn clear_settings_filters() {
+    state().update(|s| {
+        s.settings_query.clear();
+        s.settings_modified_only = false;
+        restore_manual_page(s);
+    });
 }
 
 /// Current global search query of the Settings window. It lives in the store
@@ -981,16 +1021,35 @@ pub fn settings_query() -> String {
     state().with(|s| s.settings_query.clone())
 }
 
+/// Whether the current history location was selected manually instead of by
+/// filtering or automatic search.
+pub fn settings_current_location_is_manual() -> bool {
+    state().with(|s| {
+        s.settings_history
+            .get(s.settings_history_pos)
+            .is_none_or(|entry| entry.manual)
+    })
+}
+
 /// Update the global search query. Clearing the field ends the active search
-/// session on the currently selected page.
+/// session and restores the previously selected manual page when no other
+/// filter remains active.
 pub fn set_settings_query(query: String) {
     state().update(|s| {
         s.settings_query = query;
         if s.settings_query.trim().is_empty() {
-            s.settings_search_active = false;
             if let Some(entry) = s.settings_history.get_mut(s.settings_history_pos) {
                 entry.query.clear();
             }
+            if !s.settings_modified_only {
+                restore_manual_page(s);
+            } else {
+                s.settings_search_active = current_entry_auto(s);
+            }
+        } else if s.settings_search_active
+            && let Some(entry) = s.settings_history.get_mut(s.settings_history_pos)
+        {
+            entry.query = s.settings_query.clone();
         }
     });
 }
@@ -1021,6 +1080,12 @@ fn current_target_matches(s: &IdeState, location: &SettingsLocation) -> bool {
         && s.plugin_settings_section == location.section
 }
 
+fn current_entry_auto(s: &IdeState) -> bool {
+    s.settings_history
+        .get(s.settings_history_pos)
+        .is_some_and(|entry| !entry.manual)
+}
+
 fn apply_target(s: &mut IdeState, location: &SettingsLocation) {
     s.settings_page = location.page;
     s.plugin_settings_plugin = location.plugin.clone();
@@ -1028,8 +1093,49 @@ fn apply_target(s: &mut IdeState, location: &SettingsLocation) {
 }
 
 fn apply_location(s: &mut IdeState, location: SettingsLocation) {
+    let manual = location.manual;
     apply_target(s, &location);
-    s.settings_query = location.query;
+    s.settings_query = location.query.clone();
+    s.settings_search_active = !manual;
+    if manual {
+        let manual = SettingsLocation {
+            query: String::new(),
+            ..location
+        };
+        s.settings_manual_location = Some(manual);
+    }
+}
+
+/// Restore the manually selected page once search and the modified-only
+/// filter are both inactive. Automatic history entries are replaced or rolled
+/// back so clearing a filter does not leave a stale search page behind.
+fn restore_manual_page(s: &mut IdeState) {
+    if !s.settings_query.trim().is_empty() || s.settings_modified_only {
+        return;
+    }
+    if let Some(entry) = s.settings_history.get_mut(s.settings_history_pos) {
+        entry.query.clear();
+    }
+    let Some(manual) = s.settings_manual_location.clone() else {
+        s.settings_search_active = false;
+        return;
+    };
+    if current_entry_auto(s) {
+        let previous_matches = s.settings_history_pos > 0
+            && s.settings_history
+                .get(s.settings_history_pos - 1)
+                .is_some_and(|prev| prev.manual && target_matches(prev, &manual));
+        if previous_matches {
+            let pos = s.settings_history_pos - 1;
+            s.settings_history.truncate(pos + 1);
+            s.settings_history_pos = pos;
+        } else {
+            let pos = s.settings_history_pos;
+            s.settings_history.truncate(pos + 1);
+            s.settings_history[pos] = manual.clone();
+        }
+    }
+    apply_target(s, &manual);
     s.settings_search_active = false;
 }
 
@@ -1045,6 +1151,7 @@ pub fn select_plugin_settings(plugin: impl Into<String>, section: Option<String>
         plugin: Some(plugin.into()),
         section,
         query: String::new(),
+        manual: true,
     });
 }
 
@@ -1064,20 +1171,31 @@ fn select_location(mut location: SettingsLocation) {
             s.memory_draft = MemoryDraft::from_settings(&s.preferences.developer_tools.memory);
             s.preference_error = None;
             location.query.clear();
+            location.manual = true;
             s.settings_query.clear();
             s.settings_search_active = false;
+            s.settings_modified_only = false;
+            s.settings_manual_location = Some(location.clone());
             s.settings_history = vec![location.clone()];
             s.settings_history_pos = 0;
             s.font_typography_expanded = false;
         } else {
             location.query = s.settings_query.clone();
+            location.manual = true;
             if !current_target_matches(s, &location) {
                 if s.settings_history_pos + 1 < s.settings_history.len() {
                     s.settings_history.truncate(s.settings_history_pos + 1);
                 }
                 s.settings_history.push(location.clone());
                 s.settings_history_pos = s.settings_history.len() - 1;
+            } else if let Some(entry) = s.settings_history.get_mut(s.settings_history_pos) {
+                entry.query = location.query.clone();
+                entry.manual = true;
             }
+            s.settings_manual_location = Some(SettingsLocation {
+                query: String::new(),
+                ..location.clone()
+            });
             s.settings_search_active = false;
         }
         apply_target(s, &location);
@@ -1089,9 +1207,10 @@ fn select_location(mut location: SettingsLocation) {
     }
 }
 
-/// Auto-select the page matched by the global search query. All automatic
-/// selections made while typing one query collapse into a single history entry
-/// instead of recording every intermediate match.
+/// Auto-select the page matched by the global search query or the
+/// modified-only filter. All automatic selections collapse into a single
+/// history entry so Back/Forward and clearing filters can restore the page
+/// that was manually selected before filtering.
 pub fn select_settings_search_page(page: SettingsPage) {
     if !show_settings_modal() {
         select_location(SettingsLocation::page(page));
@@ -1106,6 +1225,7 @@ pub fn select_settings_search_page(page: SettingsPage) {
                 && let Some(entry) = s.settings_history.get_mut(s.settings_history_pos)
             {
                 entry.query = s.settings_query.clone();
+                entry.manual = false;
             }
             return;
         }
@@ -1115,6 +1235,7 @@ pub fn select_settings_search_page(page: SettingsPage) {
                 entry.plugin = None;
                 entry.section = None;
                 entry.query = s.settings_query.clone();
+                entry.manual = false;
             }
         } else {
             if s.settings_history_pos + 1 < s.settings_history.len() {
@@ -1125,6 +1246,7 @@ pub fn select_settings_search_page(page: SettingsPage) {
                 plugin: None,
                 section: None,
                 query: s.settings_query.clone(),
+                manual: false,
             });
             s.settings_history_pos = s.settings_history.len() - 1;
             s.settings_search_active = true;
@@ -2191,6 +2313,7 @@ pub fn close_settings_modal() {
         s.toolchain_base = s.toolchain.clone();
         s.settings_query.clear();
         s.settings_search_active = false;
+        s.settings_modified_only = false;
     });
     super::arkui_x::discard_draft();
     if sdk_changed {

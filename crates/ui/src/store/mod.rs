@@ -748,6 +748,8 @@ pub(super) struct IdeState {
     settings_history_pos: usize,
     settings_query: String,
     settings_search_active: bool,
+    settings_modified_only: bool,
+    settings_manual_location: Option<settings::SettingsLocation>,
     preview_watched: bool,
 }
 
@@ -1149,6 +1151,10 @@ impl Default for IdeState {
             settings_history_pos: 0,
             settings_query: String::new(),
             settings_search_active: false,
+            settings_modified_only: false,
+            settings_manual_location: Some(settings::SettingsLocation::page(
+                SettingsPage::Appearance,
+            )),
             preview_watched: false,
         }
     }
