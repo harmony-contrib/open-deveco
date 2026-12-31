@@ -270,6 +270,7 @@ mod tests {
         source.editor_options.editor_tabs.layout = TabsLayout::MultipleRows;
         source.editor_options.code_style.typescript = Some(LanguageStyle {
             tab_width: 7,
+            indent_width: 3,
             ..Default::default()
         });
         let mut settings = PortableIdeSettings::from(&source);
@@ -291,6 +292,21 @@ mod tests {
             .as_mut()
             .unwrap()
             .line_width = 0;
+        assert!(validate(&PortableIdeSettings::from(&source)).is_err());
+        source
+            .editor_options
+            .code_style
+            .typescript
+            .as_mut()
+            .unwrap()
+            .line_width = 100;
+        source
+            .editor_options
+            .code_style
+            .typescript
+            .as_mut()
+            .unwrap()
+            .indent_width = 0;
         assert!(validate(&PortableIdeSettings::from(&source)).is_err());
     }
 

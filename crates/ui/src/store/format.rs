@@ -438,7 +438,7 @@ pub(crate) fn resolve_indent(
     }
     let language_style = preferences.editor_options.code_style.get(language);
     let (base_width, base_spaces) = language_style
-        .map(|style| (u32::from(style.tab_width), style.spaces))
+        .map(|style| (u32::from(style.indent_width), style.spaces))
         .unwrap_or((u32::from(preferences.tab_width), preferences.spaces));
     if editorconfig_has_indent(&editorconfig) {
         let (width, spaces) = editorconfig.indentation(base_width, base_spaces);
@@ -514,6 +514,46 @@ pub(crate) fn indent_resolution(split: impl Into<GroupId>) -> IndentResolution {
 pub(crate) fn indent(split: impl Into<GroupId>) -> (u32, bool) {
     let resolution = indent_resolution(split);
     (resolution.width, resolution.spaces)
+}
+
+#[cfg(test)]
+fn resolved_indent(
+    style: Option<open_deveco_core::model::LanguageStyle>,
+    default_width: u32,
+    default_spaces: bool,
+    editorconfig: &open_deveco_core::EditorConfigOptions,
+) -> (u32, bool) {
+    let (width, spaces) = style
+        .map(|style| (u32::from(style.indent_width), style.spaces))
+        .unwrap_or((default_width, default_spaces));
+    editorconfig.indentation(width, spaces)
+}
+
+fn resolved_tab_width(
+    style: Option<open_deveco_core::model::LanguageStyle>,
+    default_width: u32,
+    editorconfig: &open_deveco_core::EditorConfigOptions,
+) -> u32 {
+    let width = style
+        .map(|style| u32::from(style.tab_width))
+        .unwrap_or(default_width);
+    editorconfig.tab_width(width)
+}
+
+/// Columns a tab character occupies when rendering the active document.
+pub(crate) fn tab_width(split: impl Into<GroupId>) -> u32 {
+    let group = split.into();
+    state().with(|s| {
+        let default = s.preferences.tab_width.into();
+        let Some(f) = file(s, group) else {
+            return default;
+        };
+        resolved_tab_width(
+            s.preferences.editor_options.code_style.get(f.language),
+            default,
+            &editorconfig_for(s, f),
+        )
+    })
 }
 
 fn style_language_for_syntax(syntax: &str) -> Option<LanguageId> {
@@ -682,6 +722,33 @@ mod tests {
         assert_eq!(display("\u{feff}a\r\nb\r\n".into()).as_str(), "a\nb\n");
         assert_eq!(Ending::detect("a\r\nb"), Ending::Crlf);
         assert_eq!(Ending::detect("a\rb"), Ending::Cr);
+    }
+
+    #[test]
+    fn indent_width_and_tab_width_resolve_independently() {
+        let style = open_deveco_core::model::LanguageStyle {
+            tab_width: 4,
+            indent_width: 2,
+            ..Default::default()
+        };
+        let plain = open_deveco_core::EditorConfigOptions::default();
+        assert_eq!(resolved_indent(Some(style), 2, true, &plain), (2, true));
+        assert_eq!(resolved_tab_width(Some(style), 2, &plain), 4);
+
+        let editorconfig = open_deveco_core::EditorConfigOptions {
+            indent_style: Some(open_deveco_core::IndentStyle::Tab),
+            indent_size: Some(3),
+            tab_width: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolved_indent(Some(style), 2, true, &editorconfig),
+            (3, false)
+        );
+        assert_eq!(resolved_tab_width(Some(style), 2, &editorconfig), 8);
+
+        assert_eq!(resolved_indent(None, 2, true, &plain), (2, true));
+        assert_eq!(resolved_tab_width(None, 2, &plain), 2);
     }
 
     #[test]

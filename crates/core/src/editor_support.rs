@@ -52,11 +52,19 @@ impl EditorConfigOptions {
             None => default_spaces,
         };
         let width = self
-            .tab_width
-            .or(self.indent_size)
+            .indent_size
+            .or(self.tab_width)
             .unwrap_or(default_width)
             .clamp(1, 16);
         (width, spaces)
+    }
+
+    /// Columns occupied by a tab character, falling back to `indent_size`.
+    pub fn tab_width(&self, default_width: u32) -> u32 {
+        self.tab_width
+            .or(self.indent_size)
+            .unwrap_or(default_width)
+            .clamp(1, 16)
     }
 }
 
@@ -204,5 +212,33 @@ mod indent_detection_tests {
         assert_eq!(detect_indent("single line\n", 2), None);
         assert_eq!(detect_indent("first\n  only one indented line\n", 2), None);
         assert_eq!(detect_indent("a\n\tb\n  c\n", 2), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editorconfig_distinguishes_indent_size_from_tab_width() {
+        let options = EditorConfigOptions {
+            indent_style: Some(IndentStyle::Space),
+            indent_size: Some(2),
+            tab_width: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(options.indentation(8, false), (2, true));
+        assert_eq!(options.tab_width(8), 4);
+
+        let only_indent = EditorConfigOptions {
+            indent_size: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(only_indent.indentation(8, true), (3, true));
+        assert_eq!(only_indent.tab_width(8), 3);
+
+        let defaults = EditorConfigOptions::default();
+        assert_eq!(defaults.indentation(2, false), (2, false));
+        assert_eq!(defaults.tab_width(2), 2);
     }
 }

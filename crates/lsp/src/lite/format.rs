@@ -8,7 +8,9 @@ struct Layout<'a> {
     source: &'a str,
     output: String,
     cursor: usize,
-    unit: String,
+    spaces: bool,
+    indent_width: usize,
+    tab_width: usize,
     newline: &'static str,
 }
 
@@ -19,6 +21,19 @@ enum Gap {
 }
 
 impl Layout<'_> {
+    fn indent(&self, depth: usize) -> String {
+        let columns = depth.saturating_mul(self.indent_width);
+        if self.spaces {
+            return " ".repeat(columns);
+        }
+        let tab = self.tab_width.max(1);
+        format!(
+            "{}{}",
+            "\t".repeat(columns / tab),
+            " ".repeat(columns % tab)
+        )
+    }
+
     fn replace(&mut self, range: Range<usize>, gap: Gap) {
         if range.start < self.cursor
             || !self.source[range.clone()]
@@ -33,9 +48,7 @@ impl Layout<'_> {
             Gap::Empty => {}
             Gap::Line(depth) => {
                 self.output.push_str(self.newline);
-                for _ in 0..depth {
-                    self.output.push_str(&self.unit);
-                }
+                self.output.push_str(&self.indent(depth));
             }
         }
         self.cursor = range.end;
@@ -165,11 +178,9 @@ pub(crate) fn format(
         source,
         output: String::with_capacity(source.len()),
         cursor: 0,
-        unit: if style.spaces {
-            " ".repeat(usize::from(style.tab_width))
-        } else {
-            "\t".into()
-        },
+        spaces: style.spaces,
+        indent_width: usize::from(style.indent_width),
+        tab_width: usize::from(style.tab_width),
         newline: if source.contains("\r\n") {
             "\r\n"
         } else {

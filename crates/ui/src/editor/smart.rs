@@ -1,6 +1,6 @@
 //! Contextual source-editor key bindings and first-open folding defaults.
 use crate::{plugins::EditorTarget, store};
-use nsh_base::editor::{EditorCommand, EditorPosition, EditorSelection};
+use nsh_base::editor::{EditorCommand, EditorEdit, EditorPosition, EditorRange, EditorSelection};
 use nsh_core::prelude::*;
 use open_deveco_core::model::{FoldingOptions, SmartKeys};
 
@@ -75,19 +75,349 @@ fn extra(target: EditorTarget, key: &str, options: SmartKeys) -> Option<Action> 
     action(&text, selection.head, key, options)
 }
 
+fn utf16_len(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
+fn visual_column(text: &str, tab_width: usize) -> usize {
+    let tab = tab_width.max(1);
+    text.chars().fold(0, |column, ch| {
+        if ch == '\t' {
+            column + tab - column % tab
+        } else {
+            column + 1
+        }
+    })
+}
+
+fn indent_unit(indent_width: u32, tab_width: u32, spaces: bool) -> String {
+    let indent = indent_width.max(1) as usize;
+    if spaces {
+        return " ".repeat(indent);
+    }
+    let tab = tab_width.max(1) as usize;
+    format!("{}{}", "\t".repeat(indent / tab), " ".repeat(indent % tab))
+}
+
+fn open_tag_at_end(code: &str) -> Option<&str> {
+    let tag_end = code.strip_suffix('>')?;
+    if tag_end.ends_with(['=', '-', '/']) {
+        return None;
+    }
+    let at = tag_end.rfind('<')?;
+    if tag_end[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.')) {
+        return None;
+    }
+    let inner = &tag_end[at + 1..];
+    if inner.starts_with(['/', '?', '!']) {
+        return None;
+    }
+    let name_len = inner
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | ':' | '.' | '_')))
+        .unwrap_or(inner.len());
+    let name = &inner[..name_len];
+    let rest = &inner[name_len..];
+    if rest.is_empty() || (!name.is_empty() && rest.starts_with(char::is_whitespace)) {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn indents_after(language: &str, before: &str) -> bool {
+    let code = before.trim_end_matches([' ', '\t']);
+    if code.ends_with(['(', '[', '{']) {
+        return true;
+    }
+    matches!(language, "tsx" | "jsx" | "html" | "xml") && open_tag_at_end(code).is_some()
+}
+
+/// Insert a newline using the document's indent width instead of the editor's
+/// display tab width. Mirrors NSH bracket indentation and bracket pairing.
+fn newline_with_indent(target: EditorTarget, unit: &str) -> bool {
+    let Some((_, api)) = target.api() else {
+        return false;
+    };
+    let text = api.value();
+    let selections = api.selections();
+    if selections.is_empty() {
+        return false;
+    }
+    let language = store::pane_language(target.split());
+    let smart = store::editor_pref(|p| p.editor_options.smart_keys.smart_indent);
+    struct Planned {
+        start: u32,
+        end: u32,
+        caret: u32,
+        insert: String,
+        index: usize,
+    }
+    let mut planned = Vec::new();
+    for (index, selection) in selections.iter().copied().enumerate() {
+        let anchor = api.position_to_offset(selection.anchor);
+        let head = api.position_to_offset(selection.head);
+        let (start, end) = (anchor.min(head), anchor.max(head));
+        let (Some(start_b), Some(end_b)) = (
+            super::editing::utf16_to_byte(&text, start),
+            super::editing::utf16_to_byte(&text, end),
+        ) else {
+            continue;
+        };
+        let mut insert = String::from("\n");
+        let mut caret = 1u32;
+        if smart {
+            let line_start = text[..start_b].rfind('\n').map_or(0, |at| at + 1);
+            let before = &text[line_start..start_b];
+            let indent_len = before
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+            let indent = &before[..indent_len];
+            insert.push_str(indent);
+            let opener = before.trim_end_matches([' ', '\t']).chars().next_back();
+            let closer = text[end_b..].chars().next();
+            let between = matches!(
+                (opener, closer),
+                (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}'))
+            );
+            if between || indents_after(language.as_ref(), before) {
+                insert.push_str(unit);
+            }
+            caret = utf16_len(&insert);
+            if between {
+                insert.push('\n');
+                insert.push_str(indent);
+            }
+        }
+        planned.push(Planned {
+            start,
+            end,
+            caret,
+            insert,
+            index,
+        });
+    }
+    if planned.is_empty() {
+        return false;
+    }
+    planned.sort_by_key(|item| item.start);
+    let edits = planned
+        .iter()
+        .map(|item| {
+            EditorEdit::new(
+                EditorRange::new(
+                    api.offset_to_position(item.start),
+                    api.offset_to_position(item.end),
+                ),
+                item.insert.clone(),
+            )
+        })
+        .collect();
+    api.edit(edits);
+    let mut delta = 0i64;
+    let mut selections_after = vec![None; selections.len()];
+    for item in planned {
+        let new_start = (i64::from(item.start) + delta).max(0) as u32;
+        let len = utf16_len(&item.insert);
+        delta += i64::from(len) - i64::from(item.end - item.start);
+        selections_after[item.index] = Some(EditorSelection::caret(
+            api.offset_to_position(new_start + item.caret),
+        ));
+    }
+    let mapped: Vec<_> = selections_after.into_iter().flatten().collect();
+    if mapped.is_empty() {
+        return false;
+    }
+    api.set_selections(mapped);
+    true
+}
+
+/// Indent selections with the document's indent width instead of the display
+/// tab width. Mirrors NSH's single-line stop and multi-line block behavior.
+fn indent_with_width(
+    target: EditorTarget,
+    unit: &str,
+    indent_width: u32,
+    tab_width: u32,
+    spaces: bool,
+) -> bool {
+    let Some((_, api)) = target.api() else {
+        return false;
+    };
+    let text = api.value();
+    let selections = api.selections();
+    if selections.is_empty() {
+        return false;
+    }
+    let unit_width = indent_width.max(1) as usize;
+    let single_line = selections
+        .iter()
+        .all(|selection| selection.anchor.line == selection.head.line);
+    if single_line {
+        let tab = tab_width.max(1) as usize;
+        struct Planned {
+            start: u32,
+            end: u32,
+            insert: String,
+            index: usize,
+        }
+        let mut planned = Vec::new();
+        for (index, selection) in selections.iter().copied().enumerate() {
+            let anchor = api.position_to_offset(selection.anchor);
+            let head = api.position_to_offset(selection.head);
+            let (start, end) = (anchor.min(head), anchor.max(head));
+            let Some(start_b) = super::editing::utf16_to_byte(&text, start) else {
+                continue;
+            };
+            let insert = if spaces {
+                let line_start = text[..start_b].rfind('\n').map_or(0, |at| at + 1);
+                let column = visual_column(&text[line_start..start_b], tab);
+                " ".repeat(unit_width - column % unit_width)
+            } else {
+                unit.to_owned()
+            };
+            planned.push(Planned {
+                start,
+                end,
+                insert,
+                index,
+            });
+        }
+        if planned.is_empty() {
+            return false;
+        }
+        planned.sort_by_key(|item| item.start);
+        let edits = planned
+            .iter()
+            .map(|item| {
+                EditorEdit::new(
+                    EditorRange::new(
+                        api.offset_to_position(item.start),
+                        api.offset_to_position(item.end),
+                    ),
+                    item.insert.clone(),
+                )
+            })
+            .collect();
+        api.edit(edits);
+        let mut delta = 0i64;
+        let mut selections_after = vec![None; selections.len()];
+        for item in planned {
+            let new_start = (i64::from(item.start) + delta).max(0) as u32;
+            let len = utf16_len(&item.insert);
+            delta += i64::from(len) - i64::from(item.end - item.start);
+            selections_after[item.index] = Some(EditorSelection::caret(
+                api.offset_to_position(new_start + len),
+            ));
+        }
+        let mapped: Vec<_> = selections_after.into_iter().flatten().collect();
+        if mapped.is_empty() {
+            return false;
+        }
+        api.set_selections(mapped);
+        return true;
+    }
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    let last_line = line_starts.len().saturating_sub(1) as u32;
+    let mut lines = Vec::new();
+    for selection in &selections {
+        let first = selection.anchor.line.min(selection.head.line);
+        let last = selection
+            .anchor
+            .line
+            .max(selection.head.line)
+            .min(last_line);
+        for line in first..=last {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    lines.sort_unstable();
+    let mut inserts = Vec::new();
+    let mut edits = Vec::new();
+    for line in lines {
+        let start_b = line_starts[line as usize];
+        let end_b = line_starts
+            .get(line as usize + 1)
+            .map_or(text.len(), |next| next - 1);
+        if start_b >= end_b {
+            continue;
+        }
+        let start = super::editing::byte_to_utf16(&text, start_b);
+        let point = api.offset_to_position(start);
+        edits.push(EditorEdit::new(
+            EditorRange::new(point, point),
+            unit.to_owned(),
+        ));
+        inserts.push((start, utf16_len(unit)));
+    }
+    if edits.is_empty() {
+        return false;
+    }
+    let map = |position: u32| -> u32 {
+        let mut delta = 0i64;
+        for &(start, len) in &inserts {
+            if start <= position {
+                delta += i64::from(len);
+            } else {
+                break;
+            }
+        }
+        (i64::from(position) + delta).max(0) as u32
+    };
+    let mapped_offsets: Vec<(u32, u32)> = selections
+        .iter()
+        .map(|selection| {
+            (
+                map(api.position_to_offset(selection.anchor)),
+                map(api.position_to_offset(selection.head)),
+            )
+        })
+        .collect();
+    api.edit(edits);
+    let mapped: Vec<_> = mapped_offsets
+        .into_iter()
+        .map(|(anchor, head)| {
+            EditorSelection::new(api.offset_to_position(anchor), api.offset_to_position(head))
+        })
+        .collect();
+    api.set_selections(mapped);
+    true
+}
+
 pub(super) fn bind(target: EditorTarget, focused: Signal<bool>) -> Signal<u64> {
     let revision = signal(0u64);
     let settings = computed(|| store::editor_pref(|p| p.editor_options.smart_keys));
+    let indentation = computed(move || {
+        let split = target.split();
+        let (indent_width, spaces) = store::format::indent(split);
+        let tab_width = store::format::tab_width(split);
+        (indent_width, spaces, tab_width)
+    });
     effect(move || {
         if !focused.get() || target.locked() || crate::modals::is_open() {
             return;
         }
         let _ = revision.get();
         let options = settings.get();
+        let (indent_width, spaces, tab_width) = indentation.get();
+        let custom_indent = indent_width != tab_width;
+        let custom_newline = custom_indent && options.smart_indent;
+        let unit = indent_unit(indent_width, tab_width, spaces);
         for key in ["tab", "enter", "space"] {
+            let unit = unit.clone();
+            let custom = match key {
+                "tab" => custom_indent,
+                "enter" => custom_newline,
+                _ => false,
+            };
             if super::templates::ready(target, key)
                 || (key == "tab" && super::templates::has_session(target))
                 || extra(target, key, options).is_some()
+                || custom
             {
                 register(key, move || {
                     if !focused.get_untracked() || target.locked() || crate::modals::is_open() {
@@ -109,7 +439,13 @@ pub(super) fn bind(target: EditorTarget, focused: Signal<bool>) -> Signal<u64> {
                             api.set_selections(vec![EditorSelection::caret(end)]);
                         }
                         None => match key {
+                            "tab" if custom_indent => {
+                                indent_with_width(target, &unit, indent_width, tab_width, spaces);
+                            }
                             "tab" => api.run(EditorCommand::Indent),
+                            "enter" if custom_newline => {
+                                newline_with_indent(target, &unit);
+                            }
                             "enter" => api.run(EditorCommand::Newline),
                             _ => api.insert(" ".to_owned()),
                         },
@@ -286,6 +622,62 @@ mod tests {
         app.wait_for(r#"Buffer "()\n/**\n * \n */""#)?;
         app.press_key("ctrl+z")?;
         app.wait_for(r#"Buffer "()\n/**""#)
+    }
+
+    #[component]
+    fn IndentWidthFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("\tif (x) {");
+        store::seed_smart_keys(SmartKeys::default());
+        store::seed_language_style(
+            open_deveco_core::LanguageId::ArkTs,
+            Some(open_deveco_core::model::LanguageStyle {
+                tab_width: 4,
+                indent_width: 2,
+                spaces: true,
+                ..Default::default()
+            }),
+        );
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| format!("Caret {:?}", store::editor_cursor_pos())))
+            .child(text(|| {
+                format!("Buffer {:?}", store::active_content().as_str())
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn enter_and_tab_use_indent_width_in_mixed_indentation() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<IndentWidthFixture>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = nsh_testing::Headless::start(config).expect("indent width");
+        app.wait_for("id:workspace-editor")?;
+        app.press("id:editor-tab-0")?;
+        app.press_key("end")?;
+        app.wait_for("Caret (1, 10)")?;
+        app.press_key("enter")?;
+        app.wait_for(r#"Buffer "\tif (x) {\n\t  ""#)?;
+        app.wait_for("Caret (2, 4)")?;
+        app.press_key("tab")?;
+        app.wait_for(r#"Buffer "\tif (x) {\n\t    ""#)?;
+        app.wait_for("Caret (2, 6)")
+    }
+
+    #[test]
+    fn indent_unit_uses_indent_width_with_tab_width() {
+        assert_eq!(indent_unit(2, 4, true), "  ");
+        assert_eq!(indent_unit(2, 4, false), "  ");
+        assert_eq!(indent_unit(4, 4, false), "\t");
+        assert_eq!(indent_unit(6, 4, false), "\t  ");
+        assert_eq!(indent_unit(6, 4, true), "      ");
     }
 
     #[test]

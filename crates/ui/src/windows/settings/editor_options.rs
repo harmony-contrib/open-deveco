@@ -79,6 +79,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.xml",
             "editor_options.css",
             "prefs.tab",
+            "editor_options.indent_size",
             "prefs.spaces",
             "editor_options.keep_indents_on_empty_lines",
             "prefs.wrap",
@@ -336,6 +337,7 @@ fn profile(language: LanguageId) -> LanguageStyle {
             .get(language)
             .unwrap_or(LanguageStyle {
                 tab_width: p.tab_width,
+                indent_width: p.tab_width,
                 spaces: p.spaces,
                 ..Default::default()
             })
@@ -406,6 +408,12 @@ fn style_page() -> View {
             &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
             move || style().tab_width.into(),
             move |n| update(selected(), |s| s.tab_width = n as u8),
+        ))
+        .child(number(
+            "editor_options.indent_size",
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            move || style().indent_width.into(),
+            move |n| update(selected(), |s| s.indent_width = n as u8),
         ))
         .child(toggle!("prefs.spaces", spaces))
         .child(toggle!(
@@ -556,7 +564,7 @@ fn style_page() -> View {
 // formatter or execute an external language tool.
 fn example(language: LanguageId, s: LanguageStyle) -> String {
     let indent = if s.spaces {
-        " ".repeat(s.tab_width as usize)
+        " ".repeat(s.indent_width as usize)
     } else {
         "\t".to_string()
     };
@@ -779,6 +787,7 @@ mod tests {
     fn preview_uses_the_selected_languages_punctuation_and_indentation() {
         let style = LanguageStyle {
             tab_width: 3,
+            indent_width: 3,
             trailing_comma: TrailingComma::Remove,
             single_quotes: false,
             semicolons: false,
@@ -789,6 +798,26 @@ mod tests {
         assert!(ts.contains("\n   return [") && ts.contains("\"HarmonyOS\"") && !ts.contains(';'));
         assert!(example(LanguageId::Cpp, style).contains(")\n{"));
         assert!(!example(LanguageId::Json5, style).contains("],"));
+    }
+
+    #[test]
+    fn preview_separates_tab_width_from_indent_width() {
+        let spaces = LanguageStyle {
+            tab_width: 4,
+            indent_width: 2,
+            ..Default::default()
+        };
+        let ts = example(LanguageId::TypeScript, spaces);
+        assert!(ts.contains("\n  return ["), "{ts}");
+        assert!(!ts.contains("\n    return ["), "{ts}");
+        let tabs = LanguageStyle {
+            spaces: false,
+            ..spaces
+        };
+        let ts = example(LanguageId::TypeScript, tabs);
+        assert!(ts.contains("\n\treturn ["), "{ts}");
+        let css = example(LanguageId::Css, spaces);
+        assert!(css.contains("\n  color:"), "{css}");
     }
 
     #[test]
@@ -873,7 +902,8 @@ mod tests {
     fn keep_indents_on_empty_lines_changes_every_language_preview() {
         let off = LanguageStyle::default();
         let on = LanguageStyle {
-            tab_width: 3,
+            tab_width: 4,
+            indent_width: 3,
             keep_indents_on_empty_lines: true,
             ..off
         };

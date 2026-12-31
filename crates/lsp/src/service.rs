@@ -360,9 +360,10 @@ impl LspService for LspManager {
         if !style.valid() {
             return Err(CoreError::InvalidInput("invalid editor style".into()));
         }
-        let (width, spaces) = options.indentation(style.tab_width.into(), style.spaces);
-        style.tab_width = width.clamp(1, 16) as u8;
+        let (indent_width, spaces) = options.indentation(style.indent_width.into(), style.spaces);
+        style.indent_width = indent_width.clamp(1, 16) as u8;
         style.spaces = spaces;
+        style.tab_width = options.tab_width(style.tab_width.into()).clamp(1, 16) as u8;
         if let Some(width) = options.max_line_length.filter(|w| (1..=320).contains(w)) {
             style.line_width = width as u16;
         }
@@ -372,6 +373,7 @@ impl LspService for LspManager {
         } else {
             open_deveco_core::IndentStyle::Tab
         });
+        config.indent_size = Some(style.indent_width.into());
         config.tab_width = Some(style.tab_width.into());
         let formatted = self.format_styled_buffer(path, content, synchronized, Some(style))?;
         if matches!(

@@ -315,7 +315,7 @@ pub(crate) fn expand(grow: bool) {
     );
 }
 
-fn utf16_to_byte(text: &str, target: u32) -> Option<usize> {
+pub(crate) fn utf16_to_byte(text: &str, target: u32) -> Option<usize> {
     if target == 0 {
         return Some(0);
     }
@@ -343,7 +343,7 @@ fn floor_char_boundary(text: &str, mut byte: usize) -> usize {
     byte
 }
 
-fn byte_to_utf16(text: &str, byte: usize) -> u32 {
+pub(crate) fn byte_to_utf16(text: &str, byte: usize) -> u32 {
     let end = floor_char_boundary(text, byte);
     text[..end].encode_utf16().count() as u32
 }

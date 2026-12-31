@@ -135,3 +135,44 @@ fn script_formatting_honors_the_import_sort_style() {
     let organized = lsp.organize_imports(path, &formatted).unwrap();
     assert_eq!(organized.matches("from './zeta'").count(), 1);
 }
+
+#[test]
+fn script_formatting_separates_indent_and_tab_width() {
+    use open_deveco_core::model::LanguageStyle;
+
+    let lsp = LspManager::in_process();
+    let path = Path::new("Index.ets");
+    let style = LanguageStyle {
+        tab_width: 4,
+        indent_width: 2,
+        ..Default::default()
+    };
+    let output = lsp
+        .format_with_style(
+            path,
+            "function f() {\n    return 1;\n}\n",
+            &EditorConfigOptions::default(),
+            Some(style),
+            true,
+        )
+        .unwrap();
+    assert!(output.contains("\n  return 1;"), "{output}");
+    assert!(!output.contains("\n    return 1;"), "{output}");
+
+    let options = EditorConfigOptions {
+        indent_style: Some(open_deveco_core::IndentStyle::Space),
+        indent_size: Some(4),
+        tab_width: Some(8),
+        ..Default::default()
+    };
+    let output = lsp
+        .format_with_style(
+            path,
+            "function f() {\n  return 1;\n}\n",
+            &options,
+            Some(style),
+            true,
+        )
+        .unwrap();
+    assert!(output.contains("\n    return 1;"), "{output}");
+}

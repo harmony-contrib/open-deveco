@@ -1488,7 +1488,7 @@ fn code_editor_pane(
                             })
                         })
                         .pane_typography(group)
-                        .tab_size(move || Some(store::format::indent(group).0))
+                        .tab_size(move || Some(store::format::tab_width(group)))
                         .hard_tabs(move || Some(!store::format::indent(group).1))
                         .read_only(move || store::format::locked(group))
                         .soft_wrap(move || store::pane_wrap(group))

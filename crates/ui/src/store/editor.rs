@@ -1401,6 +1401,26 @@ pub(crate) fn seed_smart_keys(settings: open_deveco_core::model::SmartKeys) {
     state().update(|s| s.preferences.editor_options.smart_keys = settings);
 }
 
+#[cfg(test)]
+pub(crate) fn seed_language_style(
+    language: open_deveco_core::LanguageId,
+    style: Option<open_deveco_core::model::LanguageStyle>,
+) {
+    use open_deveco_core::LanguageId;
+    state().update(|s| {
+        let styles = &mut s.preferences.editor_options.code_style;
+        match language {
+            LanguageId::ArkTs => styles.arkts = style,
+            LanguageId::TypeScript => styles.typescript = style,
+            LanguageId::Json5 => styles.json5 = style,
+            LanguageId::Cpp => styles.cpp = style,
+            LanguageId::Hml => styles.xml = style,
+            LanguageId::Css => styles.css = style,
+            _ => {}
+        }
+    });
+}
+
 pub(crate) fn apply_editor_tabs() {
     let mut deferred = DeferredTabOps::default();
     state().update(|s| {

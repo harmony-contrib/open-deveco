@@ -17,7 +17,7 @@ fn script(
 ) -> CoreResult<String> {
     let options = JsFormatOptions {
         indent_width: style
-            .tab_width
+            .indent_width
             .try_into()
             .map_err(|e| CoreError::InvalidInput(format!("{e}")))?,
         line_width: style
@@ -105,7 +105,7 @@ pub(crate) fn format_styled(
         use serde::Serialize;
         let data: serde_json::Value =
             serde_json::from_str(text).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
-        let indent = " ".repeat(style.tab_width.into());
+        let indent = " ".repeat(style.indent_width.into());
         let mut bytes = vec![];
         data.serialize(&mut serde_json::Serializer::with_formatter(
             &mut bytes,
@@ -259,7 +259,8 @@ mod tests {
     #[test]
     fn json_profiles_distinguish_strict_and_json5_syntax() {
         let style = LanguageStyle {
-            tab_width: 4,
+            tab_width: 8,
+            indent_width: 4,
             ..Default::default()
         };
         let strict = format_styled(
@@ -270,6 +271,7 @@ mod tests {
         )
         .unwrap();
         assert!(strict.contains("    \"label\": \"abc\""));
+        assert!(!strict.contains("        \"label\""));
         let json5 = format_styled(
             Path::new("x.json5"),
             LanguageId::Json5,
@@ -278,5 +280,23 @@ mod tests {
         )
         .unwrap();
         assert!(json5.contains("'abc'") && json5.contains("/* note */"));
+    }
+
+    #[test]
+    fn indentation_uses_indent_width_not_tab_width() {
+        let style = LanguageStyle {
+            tab_width: 4,
+            indent_width: 2,
+            ..Default::default()
+        };
+        let output = format_styled(
+            Path::new("x.ts"),
+            LanguageId::TypeScript,
+            "function f() { return 1; }",
+            style,
+        )
+        .unwrap();
+        assert!(output.contains("\n  return 1;"), "{output}");
+        assert!(!output.contains("\n    return 1;"), "{output}");
     }
 }
