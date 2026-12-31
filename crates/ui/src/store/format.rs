@@ -264,6 +264,178 @@ pub(crate) fn decode_bytes(bytes: &[u8], encoding: FileEncoding) -> String {
         FileEncoding::Iso88591 => bytes.iter().map(|&b| b as char).collect(),
     }
 }
+
+/// One malformed byte sequence that a lossy decode replaced with U+FFFD.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InvalidBytes {
+    /// Byte offset in the original file where the malformed sequence starts.
+    pub(crate) offset: usize,
+    /// The bytes of the malformed sequence.
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Replacement loss discovered while decoding file bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecodeLoss {
+    /// Number of replacement characters the lossy decode inserted.
+    pub(crate) replacements: usize,
+    /// Malformed sequences in file order.
+    pub(crate) invalid: Vec<InvalidBytes>,
+}
+
+impl DecodeLoss {
+    pub(crate) fn display_detail(&self, limit: usize) -> String {
+        let mut parts: Vec<String> = self
+            .invalid
+            .iter()
+            .take(limit)
+            .map(|entry| {
+                let bytes = entry
+                    .bytes
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("0x{:06X}: {bytes}", entry.offset)
+            })
+            .collect();
+        if self.invalid.len() > limit {
+            parts.push(format!("+{}", self.invalid.len() - limit));
+        }
+        parts.join(", ")
+    }
+}
+
+fn decode_utf8_lossy_tracked(
+    bytes: &[u8],
+    base_offset: usize,
+    prefix: Option<&str>,
+) -> (String, Option<DecodeLoss>) {
+    let mut text = String::with_capacity(bytes.len() + prefix.map_or(0, str::len));
+    if let Some(prefix) = prefix {
+        text.push_str(prefix);
+    }
+    let mut invalid = Vec::new();
+    let mut rest = bytes;
+    let mut offset = base_offset;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let valid_up_to = error.valid_up_to();
+                let valid = std::str::from_utf8(&rest[..valid_up_to])
+                    .expect("valid_up_to bounds a valid UTF-8 prefix");
+                text.push_str(valid);
+                let bad_len = error.error_len().unwrap_or(rest.len() - valid_up_to);
+                let start = offset + valid_up_to;
+                let end = start + bad_len;
+                invalid.push(InvalidBytes {
+                    offset: start,
+                    bytes: rest[valid_up_to..valid_up_to + bad_len].to_vec(),
+                });
+                text.push('\u{fffd}');
+                offset = end;
+                rest = &rest[valid_up_to + bad_len..];
+            }
+        }
+    }
+    let loss = (!invalid.is_empty()).then_some(DecodeLoss {
+        replacements: invalid.len(),
+        invalid,
+    });
+    (text, loss)
+}
+
+fn decode_with_replacement_tracked(
+    body: &[u8],
+    encoding: &'static encoding_rs::Encoding,
+    base_offset: usize,
+    prefix: Option<&str>,
+) -> (String, Option<DecodeLoss>) {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut text =
+        String::with_capacity(prefix.map_or(0, str::len) + body.len().saturating_mul(3) + 16);
+    if let Some(prefix) = prefix {
+        text.push_str(prefix);
+    }
+    let mut invalid = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let (result, read) =
+            decoder.decode_to_string_without_replacement(&body[pos..], &mut text, true);
+        let consumed = pos + read;
+        match result {
+            encoding_rs::DecoderResult::InputEmpty => {
+                debug_assert_eq!(consumed, body.len());
+                break;
+            }
+            encoding_rs::DecoderResult::OutputFull => {
+                text.reserve(body.len().saturating_sub(pos).saturating_mul(3) + 16);
+                pos = consumed;
+            }
+            encoding_rs::DecoderResult::Malformed(malformed_len, after_len) => {
+                let malformed_len = malformed_len as usize;
+                let after_len = after_len as usize;
+                let end = consumed.saturating_sub(after_len).min(body.len());
+                let start = end.saturating_sub(malformed_len);
+                invalid.push(InvalidBytes {
+                    offset: base_offset + start,
+                    bytes: body[start..end].to_vec(),
+                });
+                text.push('\u{fffd}');
+                pos = consumed;
+            }
+        }
+    }
+    let loss = (!invalid.is_empty()).then_some(DecodeLoss {
+        replacements: invalid.len(),
+        invalid,
+    });
+    (text, loss)
+}
+
+/// Decode like [`decode_bytes`] while recording malformed sequences that
+/// would be replaced with U+FFFD.
+pub(crate) fn decode_bytes_checked(
+    bytes: &[u8],
+    encoding: FileEncoding,
+) -> (String, Option<DecodeLoss>) {
+    match encoding {
+        FileEncoding::Utf8 => decode_utf8_lossy_tracked(bytes, 0, None),
+        FileEncoding::Utf8Bom => {
+            let (body, base) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+                Some(body) => (body, 3),
+                None => (bytes, 0),
+            };
+            decode_utf8_lossy_tracked(body, base, Some("\u{feff}"))
+        }
+        FileEncoding::Gbk | FileEncoding::Gb18030 => {
+            let encoding = match encoding {
+                FileEncoding::Gbk => encoding_rs::GBK,
+                _ => encoding_rs::GB18030,
+            };
+            match encoding_rs::Encoding::for_bom(bytes) {
+                Some((actual, bom_len)) => {
+                    decode_with_replacement_tracked(&bytes[bom_len..], actual, bom_len, None)
+                }
+                None => decode_with_replacement_tracked(bytes, encoding, 0, None),
+            }
+        }
+        FileEncoding::Utf16Le => match bytes.strip_prefix(&[0xFF, 0xFE]) {
+            Some(body) => decode_with_replacement_tracked(body, encoding_rs::UTF_16LE, 2, None),
+            None => decode_with_replacement_tracked(bytes, encoding_rs::UTF_16LE, 0, None),
+        },
+        FileEncoding::Utf16Be => match bytes.strip_prefix(&[0xFE, 0xFF]) {
+            Some(body) => decode_with_replacement_tracked(body, encoding_rs::UTF_16BE, 2, None),
+            None => decode_with_replacement_tracked(bytes, encoding_rs::UTF_16BE, 0, None),
+        },
+        FileEncoding::Iso88591 => (bytes.iter().map(|&b| b as char).collect(), None),
+    }
+}
+
 /// Characters in a document that the selected encoding cannot represent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unencodable {
@@ -457,11 +629,20 @@ impl EncodingReloadTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecodeMismatch {
+    pub(crate) encoding: FileEncoding,
+    pub(crate) loss: DecodeLoss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EncodingReloadPrompt {
     pub(crate) path: PathBuf,
     pub(crate) file: String,
     pub(crate) target: EncodingReloadTarget,
     pub(crate) error: Option<String>,
+    /// Present while the selected encoding cannot decode the file without
+    /// replacing invalid bytes.
+    pub(crate) mismatch: Option<DecodeMismatch>,
 }
 
 #[derive(Clone, Default)]
@@ -533,6 +714,11 @@ fn fail_encoding_reload(error: String) {
     });
 }
 
+enum EncodingReloadOutcome {
+    Applied,
+    DecodeMismatch(DecodeMismatch),
+}
+
 fn request_encoding_reload(target: EncodingReloadTarget) {
     if reload_prompt().with_untracked(|state| state.0.is_some()) {
         return;
@@ -554,9 +740,22 @@ fn request_encoding_reload(target: EncodingReloadTarget) {
             file,
             target,
             error: None,
+            mismatch: None,
         })));
-    } else if let Err(error) = apply_encoding_reload(&path, target) {
-        fail_encoding_reload(error.message(&file));
+    } else {
+        match apply_encoding_reload(&path, target, false) {
+            Ok(EncodingReloadOutcome::Applied) => {}
+            Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
+                reload_prompt().set(EncodingReloadState(Some(EncodingReloadPrompt {
+                    path,
+                    file,
+                    target,
+                    error: None,
+                    mismatch: Some(mismatch),
+                })));
+            }
+            Err(error) => fail_encoding_reload(error.message(&file)),
+        }
     }
 }
 
@@ -566,6 +765,61 @@ pub(crate) fn reload_auto_encoding() {
 
 pub(crate) fn reload_with_encoding(target: FileEncoding) {
     request_encoding_reload(EncodingReloadTarget::Encoding(target));
+}
+
+/// Retry a mismatched reload with another explicit encoding.
+pub(crate) fn retry_encoding_reload(target: FileEncoding) {
+    retry_reload_target(EncodingReloadTarget::Encoding(target));
+}
+
+/// Retry a mismatched reload with automatic encoding detection.
+pub(crate) fn retry_auto_encoding_reload() {
+    retry_reload_target(EncodingReloadTarget::Auto);
+}
+
+fn retry_reload_target(target: EncodingReloadTarget) {
+    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
+        return;
+    };
+    if prompt.mismatch.is_none() {
+        return;
+    }
+    match apply_encoding_reload(&prompt.path, target, false) {
+        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
+        Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
+            reload_prompt().update(|state| {
+                if let Some(prompt) = state.0.as_mut() {
+                    prompt.target = target;
+                    prompt.mismatch = Some(mismatch);
+                    prompt.error = None;
+                }
+            });
+        }
+        Err(error) => {
+            reload_prompt().update(|state| {
+                if let Some(prompt) = state.0.as_mut() {
+                    prompt.target = target;
+                    prompt.error = Some(error.message(&prompt.file));
+                }
+            });
+        }
+    }
+}
+
+/// Explicitly reload accepting any replacement characters introduced by the
+/// selected encoding. The disk file is never modified by a reload.
+pub(crate) fn accept_lossy_encoding_reload() {
+    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
+        return;
+    };
+    if prompt.mismatch.is_none() {
+        return;
+    }
+    match apply_encoding_reload(&prompt.path, prompt.target, true) {
+        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
+        Ok(EncodingReloadOutcome::DecodeMismatch(_)) => {}
+        Err(error) => fail_encoding_reload(error.message(&prompt.file)),
+    }
 }
 
 /// Resolve the confirmation for a dirty buffer. `save` persists the current
@@ -606,8 +860,16 @@ pub(crate) fn resolve_encoding_reload(save: bool) {
             return;
         }
     }
-    match apply_encoding_reload(&prompt.path, prompt.target) {
-        Ok(()) => cancel_encoding_reload(),
+    match apply_encoding_reload(&prompt.path, prompt.target, false) {
+        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
+        Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
+            reload_prompt().update(|state| {
+                if let Some(prompt) = state.0.as_mut() {
+                    prompt.mismatch = Some(mismatch);
+                    prompt.error = None;
+                }
+            });
+        }
         Err(error) => fail_encoding_reload(error.message(&prompt.file)),
     }
 }
@@ -615,10 +877,21 @@ pub(crate) fn resolve_encoding_reload(save: bool) {
 fn apply_encoding_reload(
     path: &std::path::Path,
     target: EncodingReloadTarget,
-) -> Result<(), EncodingReloadError> {
+    allow_lossy: bool,
+) -> Result<EncodingReloadOutcome, EncodingReloadError> {
     let bytes = std::fs::read(path).map_err(EncodingReloadError::Io)?;
     let resolved = target.resolve(&bytes);
-    let decoded = decode_bytes(&bytes, resolved);
+    let (decoded, loss) = decode_bytes_checked(&bytes, resolved);
+    let replaced = match loss {
+        Some(loss) if !allow_lossy => {
+            return Ok(EncodingReloadOutcome::DecodeMismatch(DecodeMismatch {
+                encoding: resolved,
+                loss,
+            }));
+        }
+        Some(loss) => loss.replacements,
+        None => 0,
+    };
     let Some(index) =
         state().with_untracked(|s| s.files.iter().position(|entry| entry.full_path == path))
     else {
@@ -641,18 +914,22 @@ fn apply_encoding_reload(
                 entry.dirty = false;
             }
         }
-        s.status_message = super::StatusText::DebugNotice(
-            format!(
-                "{} → {}",
-                nsh_core::t!("navigation.reload"),
-                resolved.label()
-            )
-            .into(),
+        let mut message = format!(
+            "{} → {}",
+            nsh_core::t!("navigation.reload"),
+            resolved.label()
         );
+        if replaced > 0 {
+            message.push_str(" · ");
+            message.push_str(
+                &nsh_core::t!("editor.reload_encoding_lossy_status", count = replaced).to_string(),
+            );
+        }
+        s.status_message = super::StatusText::DebugNotice(message.into());
     });
     super::editor::apply_disk_sync_ops(disk_ops);
     super::debug::apply_breakpoint_edit_sync(bp_sync);
-    Ok(())
+    Ok(EncodingReloadOutcome::Applied)
 }
 pub(crate) fn convert_to_encoding(target: FileEncoding) {
     if locked(focused_group()) {
@@ -1313,6 +1590,59 @@ mod tests {
         assert_eq!(decode_bytes(&bytes, FileEncoding::Utf8), mixed);
         assert_eq!(detect_encoding(&bytes), FileEncoding::Utf8);
     }
+
+    #[test]
+    fn checked_decode_reports_invalid_bytes_and_keeps_valid_text_lossless() {
+        let invalid = [0xFF, 0xCC, 0xFF, 0x41, 0x42, 0x43];
+        let (decoded, loss) = decode_bytes_checked(&invalid, FileEncoding::Utf8);
+        assert_eq!(decoded, "\u{fffd}\u{fffd}\u{fffd}ABC");
+        assert_eq!(decoded, decode_bytes(&invalid, FileEncoding::Utf8));
+        let loss = loss.expect("invalid UTF-8 must report loss");
+        assert_eq!(loss.replacements, 3);
+        assert_eq!(
+            loss.invalid,
+            vec![
+                InvalidBytes {
+                    offset: 0,
+                    bytes: vec![0xFF],
+                },
+                InvalidBytes {
+                    offset: 1,
+                    bytes: vec![0xCC],
+                },
+                InvalidBytes {
+                    offset: 2,
+                    bytes: vec![0xFF],
+                },
+            ]
+        );
+        assert_eq!(loss.display_detail(2), "0x000000: FF, 0x000001: CC, +1");
+
+        let valid = "你好 Open-DevEco".as_bytes();
+        let (decoded, loss) = decode_bytes_checked(valid, FileEncoding::Utf8);
+        assert_eq!(decoded, "你好 Open-DevEco");
+        assert!(loss.is_none());
+        let (decoded, loss) = decode_bytes_checked(b"plain\n", FileEncoding::Utf8Bom);
+        assert_eq!(decoded, "\u{feff}plain\n");
+        assert!(loss.is_none());
+
+        // Legacy and UTF-16 decoders report malformed sequences without
+        // losing the text around them.
+        let (decoded, loss) = decode_bytes_checked(&[0x81], FileEncoding::Gbk);
+        assert_eq!(decoded, "\u{fffd}");
+        let loss = loss.expect("incomplete GBK lead must report loss");
+        assert_eq!(loss.replacements, 1);
+        assert_eq!(loss.invalid[0].bytes, vec![0x81]);
+        let (decoded, loss) = decode_bytes_checked(&[0x41, 0x00, 0x42], FileEncoding::Utf16Le);
+        assert_eq!(decoded, "A\u{fffd}");
+        let loss = loss.expect("odd UTF-16 byte must report loss");
+        assert_eq!(loss.replacements, 1);
+        assert_eq!(loss.invalid[0].offset, 2);
+        assert_eq!(loss.invalid[0].bytes, vec![0x42]);
+        let (decoded, loss) = decode_bytes_checked(&[0xFF, 0x41], FileEncoding::Iso88591);
+        assert_eq!(decoded, "ÿA");
+        assert!(loss.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1686,7 +2016,7 @@ mod reload_tests {
         });
 
         // Restoring the file lets the still-open prompt complete the reload.
-        std::fs::write(&a_path, "restored\n").unwrap();
+        std::fs::write(&a_path, "unsaved\n").unwrap();
         resolve_encoding_reload(true);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
@@ -1829,10 +2159,10 @@ mod reload_tests {
             0,
             vec![(a_path.clone(), FileEncoding::Utf16Le)],
         );
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding(FileEncoding::Utf16Le);
         assert_eq!(
             encoding_reload_prompt().unwrap().target,
-            EncodingReloadTarget::Encoding(FileEncoding::Utf8)
+            EncodingReloadTarget::Encoding(FileEncoding::Utf16Le)
         );
         resolve_encoding_reload(true);
         assert!(!encoding_reload_open());
@@ -1843,12 +2173,12 @@ mod reload_tests {
         assert_eq!(std::fs::read(&b_path).unwrap(), b"B\n");
         state().with_untracked(|s| {
             assert!(!s.files[0].dirty);
-            assert!(s.files[0].content.as_deref().unwrap().contains('\0'));
+            assert_eq!(s.files[0].content.as_deref(), Some("EDIT\n"));
             assert_eq!(s.files[1].content.as_deref(), Some("B\n"));
             assert!(!s.files[1].dirty);
             assert_eq!(
                 s.formats.get(&a_path).unwrap().encoding,
-                Some(FileEncoding::Utf8)
+                Some(FileEncoding::Utf16Le)
             );
             assert!(!s.formats.contains_key(&b_path));
         });
@@ -1917,6 +2247,169 @@ mod reload_tests {
         state().update(|s| {
             s.preferences.editor_options.file_encodings = previous_rules;
         });
+        // Valid content still reloads directly without a mismatch dialog or
+        // replacement notice.
+        std::fs::write(&a_path, "valid\n").unwrap();
+        seed(
+            &root,
+            vec![(a_path.clone(), "stale\n", false)],
+            0,
+            Vec::new(),
+        );
+        reload_with_encoding(FileEncoding::Utf8);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("valid\n"));
+            assert!(!s.files[0].dirty);
+        });
+        let status = crate::store::status_message().to_string();
+        assert!(status.contains("UTF-8"));
+        assert!(!status.contains("invalid"));
+
+        // Invalid UTF-8 reload never substitutes replacement characters until
+        // the user explicitly accepts the loss.
+        let invalid = [0xFF, 0xCC, 0xFF, 0x41, 0x42, 0x43];
+        std::fs::write(&a_path, invalid).unwrap();
+        seed(
+            &root,
+            vec![(a_path.clone(), "stale\n", false)],
+            0,
+            Vec::new(),
+        );
+        reload_with_encoding(FileEncoding::Utf8);
+        let prompt = encoding_reload_prompt().expect("invalid UTF-8 must prompt");
+        assert_eq!(
+            prompt.target,
+            EncodingReloadTarget::Encoding(FileEncoding::Utf8)
+        );
+        let mismatch = prompt.mismatch.expect("decode mismatch detail");
+        assert_eq!(mismatch.encoding, FileEncoding::Utf8);
+        assert_eq!(mismatch.loss.replacements, 3);
+        assert_eq!(
+            mismatch.loss.invalid,
+            vec![
+                InvalidBytes {
+                    offset: 0,
+                    bytes: vec![0xFF],
+                },
+                InvalidBytes {
+                    offset: 1,
+                    bytes: vec![0xCC],
+                },
+                InvalidBytes {
+                    offset: 2,
+                    bytes: vec![0xFF],
+                },
+            ]
+        );
+        assert!(
+            mismatch
+                .loss
+                .display_detail(8)
+                .contains("0x000000: FF, 0x000001: CC, 0x000002: FF")
+        );
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("stale\n"));
+            assert!(!s.files[0].dirty);
+            assert!(!s.formats.contains_key(&a_path));
+        });
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
+        cancel_encoding_reload();
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("stale\n"));
+            assert!(!s.files[0].dirty);
+        });
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
+
+        // Choosing another encoding reloads losslessly and leaves disk alone.
+        reload_with_encoding(FileEncoding::Utf8);
+        assert!(encoding_reload_open());
+        retry_encoding_reload(FileEncoding::Iso88591);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("ÿÌÿABC"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Iso88591)
+            );
+        });
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
+        let status = crate::store::status_message().to_string();
+        assert!(status.contains("ISO-8859-1"));
+        assert!(!status.contains("invalid"));
+
+        // Explicit lossy reload shows replacements in the buffer, reports the
+        // loss in the status bar, and never writes replacements to disk.
+        reload_with_encoding(FileEncoding::Utf8);
+        assert!(encoding_reload_prompt().unwrap().mismatch.is_some());
+        accept_lossy_encoding_reload();
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(
+                s.files[0].content.as_deref(),
+                Some("\u{fffd}\u{fffd}\u{fffd}ABC")
+            );
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf8)
+            );
+        });
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
+        let status = crate::store::status_message().to_string();
+        assert!(status.contains("UTF-8"));
+        assert!(status.contains("3 invalid sequence(s) replaced"));
+
+        // A dirty buffer with a pending conversion keeps its text, dirty flag
+        // and encoding options when a mismatch is cancelled or retried.
+        seed(&root, vec![(a_path.clone(), "EDIT\n", true)], 0, Vec::new());
+        state().update(|s| {
+            let opts = s.formats.entry(a_path.clone()).or_default();
+            opts.encoding = Some(FileEncoding::Utf16Le);
+            opts.bom = Some(false);
+            opts.persisted_encoding = Some(FileEncoding::Utf8);
+            opts.encoding_only_dirty = true;
+        });
+        reload_with_encoding(FileEncoding::Utf8);
+        assert!(encoding_reload_prompt().unwrap().mismatch.is_none());
+        resolve_encoding_reload(false);
+        let prompt = encoding_reload_prompt().expect("mismatch keeps the dialog open");
+        assert!(prompt.mismatch.is_some());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("EDIT\n"));
+            assert!(s.files[0].dirty);
+            let opts = s.formats.get(&a_path).unwrap();
+            assert_eq!(opts.encoding, Some(FileEncoding::Utf16Le));
+            assert_eq!(opts.persisted_encoding, Some(FileEncoding::Utf8));
+            assert!(opts.encoding_only_dirty);
+        });
+        cancel_encoding_reload();
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("EDIT\n"));
+            assert!(s.files[0].dirty);
+            let opts = s.formats.get(&a_path).unwrap();
+            assert_eq!(opts.encoding, Some(FileEncoding::Utf16Le));
+            assert_eq!(opts.persisted_encoding, Some(FileEncoding::Utf8));
+            assert!(opts.encoding_only_dirty);
+        });
+
+        reload_with_encoding(FileEncoding::Utf8);
+        resolve_encoding_reload(false);
+        assert!(encoding_reload_prompt().unwrap().mismatch.is_some());
+        retry_encoding_reload(FileEncoding::Iso88591);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("ÿÌÿABC"));
+            assert!(!s.files[0].dirty);
+            let opts = s.formats.get(&a_path).unwrap();
+            assert_eq!(opts.encoding, Some(FileEncoding::Iso88591));
+            assert_eq!(opts.persisted_encoding, None);
+            assert!(!opts.encoding_only_dirty);
+        });
+        assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
     }
 
     #[component]
