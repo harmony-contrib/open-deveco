@@ -10,18 +10,56 @@ fn key(value: Option<ExpansionKey>) -> SharedString {
 }
 const KEYS: [ExpansionKey; 3] = [ExpansionKey::Space, ExpansionKey::Tab, ExpansionKey::Enter];
 
+fn add_menu(template: impl Fn() + 'static, group: impl Fn() + 'static) -> impl IntoElement {
+    let label = tr("customization.create");
+    let first_item = element_ref();
+    let opened = signal(false);
+    effect(move || {
+        if opened.get() {
+            let item = first_item;
+            nsh_core::element::after_render(move || item.focus());
+        }
+    });
+    crate::controls::popup_menu_observing(move || opened.set(true), move || opened.set(false))
+        .trigger(
+            view()
+                .test_id("template-add")
+                .accessible(true)
+                .label(label)
+                .focusable(true)
+                .cursor_pointer()
+                .w(px(26.))
+                .h(px(26.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(label))
+                .child(lucide_icon(Lucide::Plus, 14.5, move || {
+                    color(theme().sidebar_foreground)
+                })),
+        )
+        .child(
+            crate::controls::menu_action(tr("customization.live_template"), template)
+                .element_ref(&first_item),
+        )
+        .child(crate::controls::menu_action(
+            tr("customization.template_group"),
+            group,
+        ))
+}
+
 fn toolbar(
-    add: impl Fn() + 'static,
+    add: impl IntoElement,
     duplicate: impl Fn() + 'static,
     remove: impl Fn() + 'static,
     restore: impl Fn() + 'static,
     empty: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     row()
-        .child(
-            icon_button(Lucide::Plus, tr("customization.create"), || false, add)
-                .test_id("template-add"),
-        )
+        .child(add)
         .child(
             icon_button(Lucide::Trash, tr("customization.remove"), || false, remove)
                 .test_id("template-remove")
@@ -49,51 +87,121 @@ fn toolbar(
 }
 
 #[derive(Clone, Copy)]
-struct Live(Signal<usize>);
+struct Live {
+    selected: Signal<usize>,
+    group: Signal<usize>,
+}
 impl Live {
     fn get(self) -> LiveTemplate {
         draft(|p| {
             p.live_templates
                 .items
-                .get(self.0.get())
+                .get(self.selected.get())
                 .cloned()
                 .unwrap_or_default()
         })
     }
     fn update(self, f: impl FnOnce(&mut LiveTemplate)) {
         edit(|p| {
-            if let Some(item) = p.live_templates.items.get_mut(self.0.get_untracked()) {
+            if let Some(item) = p
+                .live_templates
+                .items
+                .get_mut(self.selected.get_untracked())
+            {
                 f(item);
             }
         });
     }
     fn insert(self, duplicate: bool) {
+        let index = self.selected.get_untracked();
+        let group_index = self.group.get_untracked();
+        let selected = draft(|p| p.live_templates.items.get(index).cloned());
+        let chosen_group = draft(|p| {
+            p.live_templates
+                .groups
+                .get(group_index)
+                .map(|group| group.name.clone())
+        })
+        .or_else(|| selected.as_ref().map(|item| item.group.clone()))
+        .filter(|group| !group.is_empty())
+        .or_else(|| {
+            draft(|p| {
+                p.live_templates
+                    .groups
+                    .first()
+                    .map(|group| group.name.clone())
+            })
+        });
         let mut item = if duplicate {
-            self.get()
+            let mut item = selected.unwrap_or_default();
+            item.abbreviation.push_str("_copy");
+            item
         } else {
             LiveTemplate {
-                language: self.get().language,
+                group: chosen_group.unwrap_or_default(),
+                language: selected
+                    .as_ref()
+                    .map(|item| item.language.clone())
+                    .filter(|language| !language.is_empty())
+                    .unwrap_or_else(|| "arkts".into()),
                 ..Default::default()
             }
         };
-        if duplicate {
-            item.abbreviation.push_str("_copy");
+        if item.group.is_empty() {
+            item.group = open_deveco_core::model::default_group_name(&item.language);
         }
-        edit(|p| p.live_templates.items.push(item));
-        self.0.set(draft(|p| p.live_templates.items.len() - 1));
+        let item_group = item.group.clone();
+        edit(|p| {
+            if !p
+                .live_templates
+                .groups
+                .iter()
+                .any(|group| group.name == item_group)
+            {
+                p.live_templates.groups.push(LiveTemplateGroup {
+                    name: item_group.clone(),
+                });
+            }
+            p.live_templates.items.push(item);
+        });
+        let index = draft(|p| p.live_templates.items.len().saturating_sub(1));
+        let group = draft(|p| {
+            p.live_templates
+                .items
+                .get(index)
+                .and_then(|item| {
+                    p.live_templates
+                        .groups
+                        .iter()
+                        .position(|group| group.name == item.group)
+                })
+                .unwrap_or(0)
+        });
+        self.selected.set(index);
+        self.group.set(group);
     }
     fn remove(self) {
-        let i = self.0.get_untracked();
+        let i = self.selected.get_untracked();
         edit(|p| {
             if i < p.live_templates.items.len() {
                 p.live_templates.items.remove(i);
             }
         });
-        self.0
+        self.selected
             .set(i.min(draft(|p| p.live_templates.items.len().saturating_sub(1))));
     }
     fn restore(self) {
         edit(|p| {
+            for group in LiveTemplates::default().groups {
+                if !p
+                    .live_templates
+                    .groups
+                    .iter()
+                    .any(|existing| existing.name == group.name)
+                {
+                    p.live_templates.groups.push(group);
+                }
+            }
             for item in LiveTemplates::default().items {
                 if !p
                     .live_templates
@@ -106,45 +214,177 @@ impl Live {
             }
         });
     }
+    fn select_group(self, index: usize) {
+        self.group.set(index);
+        let name = draft(|p| {
+            p.live_templates
+                .groups
+                .get(index)
+                .map(|group| group.name.clone())
+        });
+        let Some(name) = name else { return };
+        let first = draft(|p| {
+            p.live_templates
+                .items
+                .iter()
+                .position(|item| item.group == name)
+        });
+        if let Some(first) = first {
+            self.selected.set(first);
+        }
+    }
     fn list(self) -> impl IntoElement {
         let groups = computed(|| {
             draft(|p| {
-                let mut groups = std::collections::BTreeMap::<String, Vec<usize>>::new();
-                for (i, t) in p.live_templates.items.iter().enumerate() {
-                    groups.entry(t.language.clone()).or_default().push(i);
-                }
-                groups
+                p.live_templates
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .map(|(gi, group)| {
+                        let indices = p
+                            .live_templates
+                            .items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| item.group == group.name)
+                            .map(|(i, _)| i)
+                            .collect::<Vec<_>>();
+                        (gi, group.name.clone(), indices)
+                    })
+                    .collect::<Vec<_>>()
             })
         });
         dynamic(move || {
             let mut rows = view().w_full().flex_col();
-            for (id, indices) in groups.get() {
-                let check = id.clone();
-                let change = id.clone();
-                rows = rows.child(crate::controls::labeled_checkbox(
-                    move || language(&id),
-                    move || {
-                        draft(|p| {
-                            p.live_templates
-                                .items
-                                .iter()
-                                .filter(|t| t.language == check)
-                                .all(|t| t.enabled)
-                        })
-                    },
-                    move |v| {
+            for (gi, name, indices) in groups.get() {
+                let checked = move || {
+                    let (total, enabled) = draft(|p| {
+                        let group_name = p
+                            .live_templates
+                            .groups
+                            .get(gi)
+                            .map(|group| group.name.clone());
+                        let matched = p
+                            .live_templates
+                            .items
+                            .iter()
+                            .filter(|item| group_name.as_deref() == Some(item.group.as_str()));
+                        let mut total = 0usize;
+                        let mut enabled = 0usize;
+                        for item in matched {
+                            total += 1;
+                            if item.enabled {
+                                enabled += 1;
+                            }
+                        }
+                        (total, enabled)
+                    });
+                    if enabled == total {
+                        nsh_core::Checked::True
+                    } else if enabled == 0 {
+                        nsh_core::Checked::False
+                    } else {
+                        nsh_core::Checked::Mixed
+                    }
+                };
+                let label_name = name.clone();
+                let header_name = name.clone();
+                let checkbox = nsh_base::checkbox()
+                    .checked(move || checked() == nsh_core::Checked::True)
+                    .indeterminate(move || checked() == nsh_core::Checked::Mixed)
+                    .accessibility_label(move || SharedString::from(label_name.clone()))
+                    .accessibility_hint(tr("customization.enabled"))
+                    .on_change(move |value: &bool| {
+                        let value = *value;
                         edit(|p| {
-                            for t in p
+                            let group_name = p
                                 .live_templates
-                                .items
-                                .iter_mut()
-                                .filter(|t| t.language == change)
-                            {
-                                t.enabled = v;
+                                .groups
+                                .get(gi)
+                                .map(|group| group.name.clone());
+                            if let Some(group_name) = group_name {
+                                for item in p
+                                    .live_templates
+                                    .items
+                                    .iter_mut()
+                                    .filter(|item| item.group == group_name)
+                                {
+                                    item.enabled = value;
+                                }
+                            }
+                        });
+                    })
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .rounded(px(3.))
+                    .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                    .indicator_style(|s| {
+                        s.size(px(16.))
+                            .flex_shrink_0()
+                            .rounded(px(3.))
+                            .border_1()
+                            .items_center()
+                            .justify_center()
+                    })
+                    .indicator_class(concat!(
+                        "border-input checked:bg-primary checked:border-primary ",
+                        "indeterminate:bg-primary indeterminate:border-primary"
+                    ))
+                    .indicator(when(
+                        move || checked() != nsh_core::Checked::False,
+                        move || {
+                            lucide_icon(
+                                move || {
+                                    if checked() == nsh_core::Checked::Mixed {
+                                        Lucide::Minus
+                                    } else {
+                                        Lucide::Check
+                                    }
+                                },
+                                13.,
+                                || color(theme().primary_foreground),
+                            )
+                        },
+                    ));
+                let selected = move || self.group.get() == gi;
+                rows = rows.child(
+                    button()
+                        .test_id(&format!("template-group-{gi}"))
+                        .w_full()
+                        .min_w(px(0.))
+                        .h(px(26.))
+                        .px_2()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .rounded(px(3.))
+                        .bg(move || {
+                            if selected() {
+                                theme().sidebar_primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
                             }
                         })
-                    },
-                ));
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                        .on_press(move || self.select_group(gi))
+                        .child(checkbox)
+                        .child(
+                            text(move || SharedString::from(header_name.clone()))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(move || {
+                                    if selected() {
+                                        theme().sidebar_primary_foreground
+                                    } else {
+                                        theme().foreground
+                                    }
+                                }),
+                        ),
+                );
                 for i in indices {
                     rows = rows.child(view().pl_4().w_full().child(item(
                         move || {
@@ -162,8 +402,23 @@ impl Live {
                                 t.description
                             )
                         },
-                        move || self.0.get() == i,
-                        move || self.0.set(i),
+                        move || self.selected.get() == i,
+                        move || {
+                            self.selected.set(i);
+                            let group = draft(|p| {
+                                p.live_templates
+                                    .items
+                                    .get(i)
+                                    .and_then(|item| {
+                                        p.live_templates
+                                            .groups
+                                            .iter()
+                                            .position(|group| group.name == item.group)
+                                    })
+                                    .unwrap_or(self.group.get_untracked())
+                            });
+                            self.group.set(group);
+                        },
                     )));
                 }
             }
@@ -173,20 +428,41 @@ impl Live {
 }
 
 pub(super) fn live() -> impl IntoElement {
-    let current = Live(
-        use_context::<super::super::PageSelection>()
-            .unwrap_or_default()
-            .live,
-    );
+    let pages = use_context::<super::super::PageSelection>().unwrap_or_default();
+    let current = Live {
+        selected: pages.live,
+        group: pages.live_group,
+    };
     let count = computed(|| draft(|p| p.live_templates.items.len()));
     effect(move || {
         let len = count.get();
-        if current.0.get_untracked() >= len {
-            current.0.set(len.saturating_sub(1));
+        if current.selected.get_untracked() >= len {
+            current.selected.set(len.saturating_sub(1));
         }
     });
     let empty = || draft(|p| p.live_templates.items.is_empty());
     let langs = languages();
+    let focus_new = signal(false);
+    let abbr_ref = element_ref();
+    let group_open = signal(false);
+    let group_name = signal(String::new());
+    let group_attempted = signal(false);
+    effect(move || {
+        if focus_new.get() {
+            focus_new.set(false);
+            let abbr = abbr_ref;
+            nsh_core::element::after_render(move || abbr.focus());
+        }
+    });
+    let add_template = move || {
+        current.insert(false);
+        focus_new.set(true);
+    };
+    let add_group = move || {
+        group_name.set(String::new());
+        group_attempted.set(false);
+        group_open.set(true);
+    };
     column()
         .child(crate::theme::preference(
             "customization.default_expand",
@@ -199,7 +475,7 @@ pub(super) fn live() -> impl IntoElement {
             ),
         ))
         .child(toolbar(
-            move || current.insert(false),
+            add_menu(add_template, add_group),
             move || current.insert(true),
             move || current.remove(),
             move || current.restore(),
@@ -233,8 +509,49 @@ pub(super) fn live() -> impl IntoElement {
                                 move |s| current.update(|t| t.language = s.into()),
                             )),
                     )
-                    .child(field(
+                    .child(dynamic(move || {
+                        let count = draft(|p| p.live_templates.groups.len());
+                        row()
+                            .child(text(tr("customization.group")).text_size(px(12.)))
+                            .child(choices(
+                                "customization.group",
+                                0..count,
+                                move |index| {
+                                    SharedString::from(draft(|p| {
+                                        p.live_templates
+                                            .groups
+                                            .get(index)
+                                            .map(|group| group.name.clone())
+                                            .unwrap_or_default()
+                                    }))
+                                },
+                                move || {
+                                    let group = current.get().group;
+                                    draft(|p| {
+                                        p.live_templates
+                                            .groups
+                                            .iter()
+                                            .position(|item| item.name == group)
+                                            .unwrap_or(0)
+                                    })
+                                },
+                                move |index| {
+                                    let name = draft(|p| {
+                                        p.live_templates
+                                            .groups
+                                            .get(index)
+                                            .map(|group| group.name.clone())
+                                            .unwrap_or_default()
+                                    });
+                                    current.update(|t| t.group = name);
+                                    current.group.set(index);
+                                },
+                            ))
+                            .into_element()
+                    }))
+                    .child(field_with_ref(
                         "customization.abbreviation",
+                        abbr_ref,
                         move || current.get().abbreviation,
                         move |v| current.update(|t| t.abbreviation = v),
                     ))
@@ -259,6 +576,132 @@ pub(super) fn live() -> impl IntoElement {
                         ),
                     ))
                     .child(hint("customization.variables"))
+            },
+        ))
+        .child(tool_window(
+            "settings-live-template-group",
+            WindowKind::Dialog,
+            (340., 190.),
+            tr_string("customization.create_group_title"),
+            move || group_open.get(),
+            move |open| group_open.set(open),
+            move || {
+                let close = move || group_open.set(false);
+                crate::modals::dismiss_on_escape(close);
+                let issue = computed(move || {
+                    let value = group_name.get();
+                    let name = value.trim();
+                    if name.is_empty()
+                        || draft(|p| {
+                            p.live_templates
+                                .groups
+                                .iter()
+                                .any(|group| group.name.trim() == name)
+                        })
+                    {
+                        return Some("customization.bad_group");
+                    }
+                    None
+                });
+                let valid = move || issue.get().is_none();
+                let confirm = move || {
+                    if issue.get_untracked().is_some() {
+                        group_attempted.set(true);
+                        return;
+                    }
+                    let name = group_name.get_untracked().trim().to_owned();
+                    edit(|p| {
+                        p.live_templates
+                            .groups
+                            .push(LiveTemplateGroup { name: name.clone() });
+                    });
+                    let index = draft(|p| {
+                        p.live_templates
+                            .groups
+                            .iter()
+                            .position(|group| group.name == name)
+                            .unwrap_or(0)
+                    });
+                    current.group.set(index);
+                    group_attempted.set(false);
+                    group_open.set(false);
+                };
+                let dialog = nsh_core::element::desktop::current_window();
+                let field = element_ref();
+                let opened = std::cell::Cell::new(false);
+                effect(move || {
+                    if let Some(state) = dialog.state()
+                        && state.visible
+                        && !opened.replace(true)
+                    {
+                        if !state.focused {
+                            dialog.focus();
+                        }
+                        nsh_core::element::after_render(move || field.focus());
+                    }
+                });
+                let show_issue = move || {
+                    (group_attempted.get() || !group_name.get().trim().is_empty())
+                        && issue.get().is_some()
+                };
+                view()
+                    .size_full()
+                    .flex_col()
+                    .bg(|| theme().background)
+                    .child(window_title_bar(
+                        Lucide::FolderPlus,
+                        tr("customization.create_group_title"),
+                        None,
+                    ))
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                text(tr("customization.group_hint"))
+                                    .text_size(px(13.))
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                text_field()
+                                    .test_id("customization.group_name")
+                                    .element_ref(&field)
+                                    .w_full()
+                                    .auto_focus(true)
+                                    .label(tr("customization.group_hint"))
+                                    .value(move || group_name.get())
+                                    .on_change(move |value: &str| group_name.set(value.to_owned()))
+                                    .on_submit(move |_: &str| confirm()),
+                            )
+                            .child(when(show_issue, move || {
+                                text(tr(issue.get().unwrap_or("customization.bad_group")))
+                                    .test_id("customization.group_error")
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive)
+                            }))
+                            .child(
+                                view()
+                                    .w_full()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        secondary_button(tr("modals.cancel"), close)
+                                            .test_id("template-group-cancel")
+                                            .min_w(px(72.)),
+                                    )
+                                    .child(
+                                        primary_button(tr("modals.ok"), confirm)
+                                            .test_id("template-group-ok")
+                                            .disabled(move || !valid())
+                                            .min_w(px(72.)),
+                                    ),
+                            ),
+                    )
             },
         ))
 }
@@ -436,13 +879,21 @@ pub(super) fn files() -> impl IntoElement {
     column()
         .child(
             row()
-                .child(view().w(px(142.)).child(toolbar(
-                    move || current.insert(false),
-                    move || current.insert(true),
-                    move || current.remove(),
-                    move || current.restore(),
-                    empty,
-                )))
+                .child(
+                    view().w(px(142.)).child(toolbar(
+                        icon_button(
+                            Lucide::Plus,
+                            tr("customization.create"),
+                            || false,
+                            move || current.insert(false),
+                        )
+                        .test_id("template-add"),
+                        move || current.insert(true),
+                        move || current.remove(),
+                        move || current.restore(),
+                        empty,
+                    )),
+                )
                 .child(
                     secondary_icon_button(
                         Lucide::FilePlus,

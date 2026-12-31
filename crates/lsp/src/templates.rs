@@ -873,6 +873,7 @@ mod tests {
     fn custom_templates_are_filtered_by_language() {
         let custom = vec![
             open_deveco_core::model::LiveTemplate {
+                group: "ArkTS".into(),
                 language: "arkts".into(),
                 abbreviation: "mine".into(),
                 description: "custom".into(),
@@ -881,6 +882,7 @@ mod tests {
                 key: None,
             },
             open_deveco_core::model::LiveTemplate {
+                group: "Rust".into(),
                 language: "rust".into(),
                 abbreviation: "nope".into(),
                 description: "other".into(),

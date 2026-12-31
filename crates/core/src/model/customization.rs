@@ -41,9 +41,32 @@ pub enum ExpansionKey {
     Enter,
 }
 
+/// The display name of the default group created for a template context.
+pub fn default_group_name(language: &str) -> String {
+    match language {
+        "" => "General".into(),
+        "arkts" => "ArkTS".into(),
+        "typescript" => "TypeScript".into(),
+        "javascript" => "JavaScript".into(),
+        "cpp" => "C++".into(),
+        "rust" => "Rust".into(),
+        "cangjie" => "Cangjie".into(),
+        other => other.into(),
+    }
+}
+
+/// A user-named folder in the Live Templates tree. Its name is independent
+/// of the language contexts of the templates it contains.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveTemplateGroup {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveTemplate {
+    pub group: String,
     pub language: String,
     pub abbreviation: String,
     pub description: String,
@@ -54,6 +77,7 @@ pub struct LiveTemplate {
 impl Default for LiveTemplate {
     fn default() -> Self {
         Self {
+            group: String::new(),
             language: "arkts".into(),
             abbreviation: String::new(),
             description: String::new(),
@@ -64,32 +88,79 @@ impl Default for LiveTemplate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LiveTemplates {
     pub key: ExpansionKey,
+    pub groups: Vec<LiveTemplateGroup>,
     pub items: Vec<LiveTemplate>,
 }
 impl Default for LiveTemplates {
     fn default() -> Self {
+        let items: Vec<LiveTemplate> = [
+            ("arkts", "logd", "console.debug($END$)"),
+            ("arkts", "arkrow", "Row() {\n  $END$\n}"),
+            ("typescript", "clog", "console.log($END$)"),
+            ("cpp", "cout", "std::cout << $END$ << std::endl;"),
+            ("rust", "prln", "println!(\"$END$\");"),
+        ]
+        .into_iter()
+        .map(|(language, abbreviation, text)| LiveTemplate {
+            group: default_group_name(language),
+            language: language.into(),
+            abbreviation: abbreviation.into(),
+            text: text.into(),
+            ..Default::default()
+        })
+        .collect();
+        let mut groups: Vec<LiveTemplateGroup> = Vec::new();
+        for item in &items {
+            if !groups.iter().any(|group| group.name == item.group) {
+                groups.push(LiveTemplateGroup {
+                    name: item.group.clone(),
+                });
+            }
+        }
         Self {
             key: ExpansionKey::Tab,
-            items: [
-                ("arkts", "logd", "console.debug($END$)"),
-                ("arkts", "arkrow", "Row() {\n  $END$\n}"),
-                ("typescript", "clog", "console.log($END$)"),
-                ("cpp", "cout", "std::cout << $END$ << std::endl;"),
-                ("rust", "prln", "println!(\"$END$\");"),
-            ]
-            .into_iter()
-            .map(|(language, abbreviation, text)| LiveTemplate {
-                language: language.into(),
-                abbreviation: abbreviation.into(),
-                text: text.into(),
-                ..Default::default()
-            })
-            .collect(),
+            groups,
+            items,
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for LiveTemplates {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Raw {
+            key: Option<ExpansionKey>,
+            groups: Option<Vec<LiveTemplateGroup>>,
+            items: Option<Vec<LiveTemplate>>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let defaults = LiveTemplates::default();
+        let key = raw.key.unwrap_or(defaults.key);
+        let mut groups = raw.groups.unwrap_or_default();
+        let mut items = raw.items.unwrap_or(defaults.items);
+        // Older preferences grouped templates implicitly by language. Keep
+        // every item reachable by materializing the groups it used to imply.
+        for item in &mut items {
+            if item.group.is_empty() || !groups.iter().any(|g| g.name == item.group) {
+                let name = if item.group.is_empty() {
+                    default_group_name(&item.language)
+                } else {
+                    item.group.clone()
+                };
+                if !groups.iter().any(|g| g.name == name) {
+                    groups.push(LiveTemplateGroup { name: name.clone() });
+                }
+                item.group = name;
+            }
+        }
+        Ok(Self { key, groups, items })
     }
 }
 
@@ -235,5 +306,35 @@ mod tests {
             serde_json::from_str::<CustomizationPreferences>(&serialized).unwrap(),
             custom
         );
+    }
+
+    #[test]
+    fn live_templates_migrate_language_groups_and_preserve_custom_groups() {
+        let legacy = r#"{
+            "key": "Space",
+            "items": [
+                {"language": "arkts", "abbreviation": "a", "text": "a($END$)"},
+                {"language": "typescript", "abbreviation": "b", "text": "b($END$)"},
+                {"language": "arkts", "abbreviation": "c", "text": "c($END$)"}
+            ]
+        }"#;
+        let mut templates: LiveTemplates = serde_json::from_str(legacy).unwrap();
+        assert_eq!(templates.key, ExpansionKey::Space);
+        let names: Vec<&str> = templates.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["ArkTS", "TypeScript"]);
+        assert_eq!(templates.items[0].group, "ArkTS");
+        assert_eq!(templates.items[1].group, "TypeScript");
+        assert_eq!(templates.items[2].group, "ArkTS");
+        // The same language may live in independently named groups, and
+        // group membership survives serialization.
+        templates.groups.push(LiveTemplateGroup {
+            name: "Logging".into(),
+        });
+        templates.items[2].group = "Logging".into();
+        let json = serde_json::to_string(&templates).unwrap();
+        let restored: LiveTemplates = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, templates);
+        assert_eq!(restored.items[2].group, "Logging");
+        assert_eq!(restored.items[2].language, "arkts");
     }
 }

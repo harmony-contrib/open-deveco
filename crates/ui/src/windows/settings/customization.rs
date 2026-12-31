@@ -4,7 +4,7 @@ use super::*;
 use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
     CustomizationPreferences, EditorTint, ExpansionKey, FileTemplate, FileTemplates, LiveTemplate,
-    LiveTemplates, TemplateFile, TodoFilter, TodoIcon, TodoRule, TodoRules,
+    LiveTemplateGroup, LiveTemplates, TemplateFile, TodoFilter, TodoIcon, TodoRule, TodoRules,
 };
 use std::collections::HashSet;
 mod colors;
@@ -24,6 +24,9 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "customization.abbreviation",
             "customization.expand",
             "customization.context",
+            "customization.group",
+            "customization.live_template",
+            "customization.template_group",
             "customization.template_text",
         ],
         SettingsPage::FileTemplates => &[
@@ -72,12 +75,20 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
     }) {
         return Err(nsh_core::t!("customization.bad_color"));
     }
+    let mut groups = HashSet::new();
+    for group in &value.live_templates.groups {
+        let name = group.name.trim();
+        if name.is_empty() || !groups.insert(name.to_owned()) {
+            return Err(nsh_core::t!("customization.bad_group"));
+        }
+    }
     let mut abbreviations = HashSet::new();
     for item in &value.live_templates.items {
         if item.abbreviation.is_empty()
             || item.abbreviation.chars().any(char::is_whitespace)
             || item.text.trim().is_empty()
-            || !abbreviations.insert((&item.language, &item.abbreviation))
+            || !groups.contains(item.group.trim())
+            || !abbreviations.insert((&item.group, &item.abbreviation))
         {
             return Err(nsh_core::t!("customization.bad_live"));
         }
@@ -127,8 +138,9 @@ fn hint(key: &'static str) -> impl IntoElement {
         .text_size(px(12.))
         .text_color(|| theme().muted_foreground)
 }
-fn field(
+fn field_with_ref(
     key: &'static str,
+    element: ElementRef,
     value: impl Fn() -> String + 'static,
     set: impl Fn(String) + 'static,
 ) -> View {
@@ -137,11 +149,19 @@ fn field(
         .child(
             text_field()
                 .test_id(key)
+                .element_ref(&element)
                 .flex_1()
                 .min_w(px(120.))
                 .value(value)
                 .on_change(move |v: &str| set(v.to_owned())),
         )
+}
+fn field(
+    key: &'static str,
+    value: impl Fn() -> String + 'static,
+    set: impl Fn(String) + 'static,
+) -> View {
+    field_with_ref(key, element_ref(), value, set)
 }
 fn area(
     key: &'static str,

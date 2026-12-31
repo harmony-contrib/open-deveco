@@ -710,6 +710,8 @@ Profiler 首页在报告区显示场景模板库，每张模板卡列出泳道�
 
 编辑器右键菜单与标签页菜单均提供 `Copy Path -> Path with Line Number`。`Cmd+Alt+Shift+L` 打开 Reformat File 弹窗，可选择整个文件、选中文本或仅版本库未提交更改，并勾选优化导入、重排条目与代码清理；实时模板与格式化弹窗的界面文案同步维护在四种语言资源中。
 
+设置的实时模板页以用户命名分组建树，分组名与模板适用语言上下文相互独立。工具栏加号菜单提供 `Live Template` 与 `Template Group…` 两项：打开后首项高亮，按 Enter 进入新模板草稿，Esc 或点击别处取消菜单不会生成空白草稿。`Template Group…` 对话框校验分组名非空且不重复，取消不改动草稿；新增模板落在当前选中的分组中，模板编辑器中的分组下拉可将模板移到其他分组并保留其语言上下文。分组与模板随设置应用持久化，重启后保留；旧版本按语言隐式分组的偏好读取时自动迁移为显式分组。
+
 Refactor / Generate 菜单新增 Wrap With、Remove Wrap、Generate ArkTSDoc、Introduce Parameter Object、Apply Code Linter Code Style 与 Create Resource 入口；Create Resource 弹窗可选择资源名称、类型（string / color / float）和目标限定词目录，提交后写入元素 JSON 并原位替换为 `$r('app.*.*')`。
 
 ## 桌面窗口生命周期、菜单与性能优化
