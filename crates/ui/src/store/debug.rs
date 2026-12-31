@@ -7,6 +7,8 @@ use crate::services::app_services;
 use super::*;
 
 #[cfg(test)]
+mod before_launch_tests;
+#[cfg(test)]
 mod capability_tests;
 #[cfg(test)]
 mod migration_tests;
@@ -538,6 +540,8 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
     let installed = nsh_core::t!("run_config.installed");
     let launched = nsh_core::t!("run_config.launched");
     let auto_apply = state().with_untracked(super::build::automatic_updates);
+    let all_configs = state().with_untracked(|s| s.profiles.items.clone());
+    let modules = state().with_untracked(|s| s.project.modules.clone());
     crate::plugins::build_started(operation);
     std::thread::spawn(move || {
         services.device.configure_toolchain(&req.toolchain);
@@ -549,12 +553,17 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
                 ..Default::default()
             };
             cancel.check()?;
-            if config.sync_before_build && install {
-                combined = services.build.run_sync_for(&req)?;
-                if !combined.success {
-                    return Ok(combined);
-                }
-            }
+            combined.logs.extend(
+                super::build::execute_app_before_launch_steps(
+                    &services,
+                    &req,
+                    &config,
+                    &all_configs,
+                    &modules,
+                    &cancel,
+                )
+                .map_err(CoreError::ProcessFailed)?,
+            );
             for (index, request) in requests.into_iter().enumerate() {
                 cancel.check()?;
                 services.project.validate_syscap(&request, cancel.flag())?;

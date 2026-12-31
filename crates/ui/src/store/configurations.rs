@@ -2321,15 +2321,9 @@ pub(super) fn deployment_requests_for(
     s: &IdeState,
     c: &RunConfiguration,
 ) -> Result<Vec<BuildRequest>, String> {
-    let mut base = request_for(
-        s,
-        c,
-        if c.clean_before_build {
-            BuildTask::Rebuild
-        } else {
-            BuildTask::Build
-        },
-    );
+    // Clean is scheduled as an ordered Before-Launch step so it can share the
+    // configuration's step list without executing twice.
+    let mut base = request_for(s, c, BuildTask::Build);
     // Every HAP or HSP sent to HDC must pass the product signing checks.
     base.sign = true;
     let mut requests = vec![base.clone()];
