@@ -891,6 +891,13 @@ editor:
     compare: "对比差异"
     reloaded: "已从磁盘重新加载："
 
+  encoding_conflict:
+    title: "当前编码无法表示文本"
+    message: "%{file} 包含 %{count} 个无法使用 %{encoding} 表示的字符。磁盘文件与未保存的修改均已保留。"
+    characters: "无法表示的字符"
+    save_utf8: "改用 UTF-8 保存"
+    hint: "使用 UTF-8 保存可无损保留所有字符。"
+
 tab_menu:
   close_left: "关闭左侧标签页"
   close_right: "关闭右侧标签页"
@@ -2273,6 +2280,7 @@ status:
   saved_file: "已保存文件: "
   save_file_failed: "保存文件失败"
   encoding_pending: "保存后写入文件"
+  save_encoding_conflict: "保存已阻止：%{encoding} 无法表示 %{file} 中的全部字符"
   collapsed_all: "已折叠全部目录"
   located_file: "已定位文件: "
   closed_other_tabs: "已关闭其他标签页"

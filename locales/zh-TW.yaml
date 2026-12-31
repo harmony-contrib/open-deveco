@@ -891,6 +891,13 @@ editor:
     compare: "對比差異"
     reloaded: "已從磁碟重新載入："
 
+  encoding_conflict:
+    title: "目前編碼無法表示文字"
+    message: "%{file} 包含 %{count} 個無法使用 %{encoding} 表示的字元。磁碟檔案與未儲存的修改均已保留。"
+    characters: "無法表示的字元"
+    save_utf8: "改用 UTF-8 儲存"
+    hint: "使用 UTF-8 儲存可無損保留所有字元。"
+
 tab_menu:
   close_left: "關閉左側分頁"
   close_right: "關閉右側分頁"
@@ -2273,6 +2280,7 @@ status:
   saved_file: "已儲存檔案: "
   save_file_failed: "儲存檔案失敗"
   encoding_pending: "儲存後寫入檔案"
+  save_encoding_conflict: "儲存已阻止：%{encoding} 無法表示 %{file} 中的全部字元"
   collapsed_all: "已摺疊全部目錄"
   located_file: "已定位檔案: "
   closed_other_tabs: "已關閉其他分頁"
