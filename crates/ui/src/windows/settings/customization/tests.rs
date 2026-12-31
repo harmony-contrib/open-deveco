@@ -1,6 +1,7 @@
 use super::*;
 use nsh_testing::Headless;
 use open_deveco_core::PluginHighlight;
+use open_deveco_core::model::unique_live_template_abbreviation;
 
 #[component]
 fn SettingsFixture() -> impl IntoElement {
@@ -295,6 +296,74 @@ fn live_templates_and_file_headers_share_the_settings_transaction() -> Result<()
     ui.press("Apply edits")?;
     ui.wait_for("Applied templates 6")?;
     ui.wait_for("Saved")?;
+    Ok(())
+}
+
+#[test]
+fn live_template_duplicate_generates_unique_abbreviations_and_reopens() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.wait_for("Draft templates 5")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd")
+    );
+
+    ui.press("id:template-copy")?;
+    ui.wait_for("Draft templates 6")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd_copy")
+    );
+    ui.press("id:template-copy")?;
+    ui.wait_for("Draft templates 7")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd_copy1")
+    );
+    ui.press("id:template-copy")?;
+    ui.wait_for("Draft templates 8")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd_copy2")
+    );
+
+    ui.press("✓  logd   ")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd")
+    );
+    ui.press("id:template-copy")?;
+    ui.wait_for("Draft templates 9")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("logd_copy3")
+    );
+    ui.wait_for(
+        "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logd_copy@ArkTS|logd_copy1@ArkTS|logd_copy2@ArkTS|logd_copy3@ArkTS",
+    )?;
+
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied templates 9")?;
+    ui.wait_for("Saved")?;
+    ui.press("Close settings")?;
+    ui.press("View live")?;
+    ui.wait_for("Draft templates 9")?;
+    ui.wait_for(
+        "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logd_copy@ArkTS|logd_copy1@ArkTS|logd_copy2@ArkTS|logd_copy3@ArkTS",
+    )?;
+    for (label, abbreviation) in [
+        ("✓  logd_copy   ", "logd_copy"),
+        ("✓  logd_copy1   ", "logd_copy1"),
+        ("✓  logd_copy2   ", "logd_copy2"),
+        ("✓  logd_copy3   ", "logd_copy3"),
+    ] {
+        ui.press(label)?;
+        assert_eq!(
+            ui.screen().input_text("id:customization.abbreviation")?,
+            Some(abbreviation)
+        );
+    }
     Ok(())
 }
 
@@ -659,6 +728,39 @@ fn ValidationFixture() -> impl IntoElement {
         .push(template(&[EVERYWHERE_CONTEXT], "all"));
     live.live_templates.items.push(template(&["arkts"], "all"));
     assert!(validate(&live).is_err());
+
+    // Repeated duplication from the same original produces distinct,
+    // applicable abbreviations that pass preference validation.
+    let source = template(&["arkts"], "logd");
+    let mut copies = CustomizationPreferences::default();
+    copies.live_templates.items.clear();
+    copies.live_templates.items.push(source.clone());
+    for _ in 0..3 {
+        let mut copy = source.clone();
+        copy.abbreviation = unique_live_template_abbreviation(
+            &source.abbreviation,
+            &source.contexts,
+            &copies.live_templates.items,
+        );
+        copies.live_templates.items.push(copy);
+    }
+    let abbreviations: Vec<&str> = copies
+        .live_templates
+        .items
+        .iter()
+        .map(|item| item.abbreviation.as_str())
+        .collect();
+    assert_eq!(
+        abbreviations,
+        ["logd", "logd_copy", "logd_copy1", "logd_copy2"]
+    );
+    validate(&copies).unwrap();
+    let mut overlapping = copies.clone();
+    overlapping
+        .live_templates
+        .items
+        .push(template(&["arkts"], "logd_copy"));
+    assert!(validate(&overlapping).is_err());
     text("Validation complete")
 }
 

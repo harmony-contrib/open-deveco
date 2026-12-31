@@ -1,8 +1,8 @@
 use super::*;
 use open_deveco_core::model::{
     FileTemplateInclude, LiveTemplateVariable, effective_template_variables,
-    expand_file_template_includes, rename_template_variables, valid_file_template_scheme_name,
-    valid_template_variable_name,
+    expand_file_template_includes, rename_template_variables, unique_live_template_abbreviation,
+    valid_file_template_scheme_name, valid_template_variable_name,
 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -172,7 +172,11 @@ impl Live {
         });
         let mut item = if duplicate {
             let mut item = selected.unwrap_or_default();
-            item.abbreviation.push_str("_copy");
+            let base = std::mem::take(&mut item.abbreviation);
+            let contexts = item.contexts.clone();
+            item.abbreviation = draft(|p| {
+                unique_live_template_abbreviation(&base, &contexts, &p.live_templates.items)
+            });
             item
         } else {
             LiveTemplate {
@@ -581,6 +585,10 @@ pub(super) fn live() -> impl IntoElement {
         current.insert(false);
         focus_new.set(true);
     };
+    let duplicate_template = move || {
+        current.insert(true);
+        focus_new.set(true);
+    };
     let add_group = move || {
         group_name.set(String::new());
         group_attempted.set(false);
@@ -617,7 +625,7 @@ pub(super) fn live() -> impl IntoElement {
         ))
         .child(toolbar(
             add_menu(add_template, add_group),
-            move || current.insert(true),
+            duplicate_template,
             move || current.remove(),
             move || current.restore(),
             RestoreSpec {

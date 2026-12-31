@@ -2062,6 +2062,7 @@ mod integration {
     use crate::controls::secondary_button;
     use nsh_base::editor::EditorCommand;
     use nsh_testing::Headless;
+    use open_deveco_core::model::unique_live_template_abbreviation;
     #[component]
     fn TemplateFixture() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -2253,6 +2254,89 @@ mod integration {
         ui.wait_for("content   console.debug()")?;
         ui.press("Undo expansion")?;
         ui.wait_for("content   logd")?;
+        Ok(())
+    }
+
+    #[component]
+    fn DuplicateTemplateFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("logd_copy\nlogd_copy1\nlogd_copy2");
+        store::set_language(Some(open_deveco_core::LanguageId::ArkTs));
+        let active = EditorTarget::Primary;
+        let handle = active.mount();
+        let expand_at = move |line: u32, column: u32| {
+            let api = active.api().unwrap().1;
+            api.set_selections(vec![EditorSelection::caret(EditorPosition::new(
+                line, column,
+            ))]);
+            assert!(!ready(active, "enter"));
+            assert!(ready(active, "tab"));
+            assert!(expand(active, "tab"));
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Prepare copies", move || {
+                store::quick_preference(|p| {
+                    let mut templates = LiveTemplates::default();
+                    let source = templates.items[0].clone();
+                    for _ in 0..3 {
+                        let mut copy = source.clone();
+                        copy.abbreviation = unique_live_template_abbreviation(
+                            &source.abbreviation,
+                            &source.contexts,
+                            &templates.items,
+                        );
+                        templates.items.push(copy);
+                    }
+                    p.customization.live_templates = templates;
+                });
+            }))
+            .child(secondary_button("Expand logd_copy", move || {
+                expand_at(0, 9)
+            }))
+            .child(secondary_button("Expand logd_copy1", move || {
+                expand_at(1, 10)
+            }))
+            .child(secondary_button("Expand logd_copy2", move || {
+                expand_at(2, 10)
+            }))
+            .child(text(|| {
+                format!("content {}", store::active_content().replace('\n', " | "))
+            }))
+            .child(
+                nsh_base::editor()
+                    .component_ref(&handle)
+                    .w_full()
+                    .h(px(250.))
+                    .value(|| Some(store::active_content()))
+                    .on_change(move |s: &SharedString| {
+                        active.changed(None);
+                        store::update_active_content(s.clone());
+                    })
+                    .on_selection_change(move |s: &Vec<EditorSelection>| {
+                        active.changed(Some(s));
+                    }),
+            )
+    }
+
+    #[test]
+    fn duplicated_live_templates_each_expand_by_their_generated_abbreviation() -> Result<(), String>
+    {
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            DuplicateTemplateFixture,
+        >()))
+        .expect("Duplicate live template editor");
+        ui.wait_for("Prepare copies")?;
+        ui.press("Prepare copies")?;
+        ui.press("Expand logd_copy")?;
+        ui.wait_for("content console.debug() | logd_copy1 | logd_copy2")?;
+        ui.press("Expand logd_copy1")?;
+        ui.wait_for("content console.debug() | console.debug() | logd_copy2")?;
+        ui.press("Expand logd_copy2")?;
+        ui.wait_for("content console.debug() | console.debug() | console.debug()")?;
         Ok(())
     }
 }
