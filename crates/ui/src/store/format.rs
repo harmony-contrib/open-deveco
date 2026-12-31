@@ -661,13 +661,101 @@ pub(crate) fn encoding_reload_prompt() -> Option<EncodingReloadPrompt> {
 }
 
 pub(crate) fn cancel_encoding_reload() {
+    cancel_pending_reload_task();
     reload_prompt().set(EncodingReloadState(None));
+}
+
+#[derive(Clone, Default)]
+struct ReloadTaskState {
+    generation: u64,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+fn reload_task_state() -> Signal<ReloadTaskState> {
+    crate::projects::local::<ReloadTaskState>()
+}
+
+fn cancel_pending_reload_task() {
+    let previous = reload_task_state().with_untracked(|state| state.cancel.clone());
+    if let Some(cancel) = previous {
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
+    reload_task_state().update(|state| {
+        state.generation = state.generation.wrapping_add(1);
+        state.cancel = None;
+    });
+}
+
+fn begin_reload_task() -> (u64, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let previous = reload_task_state().with_untracked(|state| state.cancel.clone());
+    if let Some(previous) = previous {
+        previous.store(true, std::sync::atomic::Ordering::Release);
+    }
+    let generation = reload_task_state().with_untracked(|state| state.generation.wrapping_add(1));
+    reload_task_state().set(ReloadTaskState {
+        generation,
+        cancel: Some(cancel.clone()),
+    });
+    (generation, cancel)
+}
+
+fn reload_task_is_current(generation: u64) -> bool {
+    reload_task_state().with_untracked(|state| state.generation == generation)
+}
+
+fn finish_reload_task(generation: u64) {
+    reload_task_state().update(|state| {
+        if state.generation == generation {
+            state.cancel = None;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn encoding_reload_pending() -> bool {
+    reload_task_state().with(|state| state.cancel.is_some())
+}
+
+#[derive(Clone)]
+struct DocumentGuard {
+    group: GroupId,
+    active: Option<usize>,
+    index: usize,
+    path: PathBuf,
+    content: Option<SharedString>,
+    dirty: bool,
+}
+
+fn document_guard(s: &IdeState) -> Option<DocumentGuard> {
+    let index = s.pane_index(s.groups.focused)?;
+    let file = s.files.get(index)?;
+    Some(DocumentGuard {
+        group: s.groups.focused,
+        active: s.active_file_index,
+        index,
+        path: file.full_path.clone(),
+        content: file.content.clone(),
+        dirty: file.dirty,
+    })
+}
+
+fn document_guard_current(s: &IdeState, guard: &DocumentGuard) -> bool {
+    s.groups.focused == guard.group
+        && s.active_file_index == guard.active
+        && s.files.get(guard.index).is_some_and(|file| {
+            file.full_path == guard.path
+                && file.dirty == guard.dirty
+                && file.content == guard.content
+        })
 }
 
 #[derive(Debug)]
 enum EncodingReloadError {
     Io(std::io::Error),
     NotOpen,
+    Cancelled,
+    Join(String),
 }
 
 impl EncodingReloadError {
@@ -677,6 +765,13 @@ impl EncodingReloadError {
             Self::NotOpen => {
                 nsh_core::t!("editor.reload_encoding_missing", file = file).to_string()
             }
+            Self::Cancelled => String::new(),
+            Self::Join(detail) => nsh_core::t!(
+                "editor.reload_encoding_failed",
+                file = file,
+                error = detail.clone()
+            )
+            .to_string(),
         }
     }
 }
@@ -714,48 +809,249 @@ fn fail_encoding_reload(error: String) {
     });
 }
 
-enum EncodingReloadOutcome {
-    Applied,
-    DecodeMismatch(DecodeMismatch),
+enum LoadedEncodingOutcome {
+    Decoded { text: String, replaced: usize },
+    Mismatch(DecodeMismatch),
 }
 
-fn request_encoding_reload(target: EncodingReloadTarget) {
-    if reload_prompt().with_untracked(|state| state.0.is_some()) {
-        return;
+struct LoadedEncoding {
+    encoding: FileEncoding,
+    outcome: LoadedEncodingOutcome,
+}
+
+fn decode_encoding_snapshot(
+    bytes: &[u8],
+    target: EncodingReloadTarget,
+    allow_lossy: bool,
+) -> LoadedEncoding {
+    let encoding = target.resolve(bytes);
+    let (text, loss) = decode_bytes_checked(bytes, encoding);
+    let outcome = match loss {
+        Some(loss) if !allow_lossy => {
+            LoadedEncodingOutcome::Mismatch(DecodeMismatch { encoding, loss })
+        }
+        Some(loss) => LoadedEncodingOutcome::Decoded {
+            text,
+            replaced: loss.replacements,
+        },
+        None => LoadedEncodingOutcome::Decoded { text, replaced: 0 },
+    };
+    LoadedEncoding { encoding, outcome }
+}
+
+fn read_file_bytes(
+    service: &dyn open_deveco_core::ProjectService,
+    path: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, EncodingReloadError> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(EncodingReloadError::Cancelled);
     }
-    let Some((path, file, dirty)) = state().with_untracked(|s| {
+    let bytes = service
+        .read_project_file_bytes(path)
+        .map_err(EncodingReloadError::Io)?;
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(EncodingReloadError::Cancelled);
+    }
+    Ok(bytes)
+}
+
+fn read_encoding_snapshot(
+    service: &dyn open_deveco_core::ProjectService,
+    path: &std::path::Path,
+    target: EncodingReloadTarget,
+    allow_lossy: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<LoadedEncoding, EncodingReloadError> {
+    let bytes = read_file_bytes(service, path, cancel)?;
+    Ok(decode_encoding_snapshot(&bytes, target, allow_lossy))
+}
+
+async fn read_file_bytes_async(
+    service: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    path: PathBuf,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Vec<u8>, EncodingReloadError> {
+    match blocking(move || read_file_bytes(service.as_ref(), &path, &cancel)).await {
+        Ok(result) => result,
+        Err(error) => Err(EncodingReloadError::Join(error.to_string())),
+    }
+}
+
+async fn read_encoding_snapshot_async(
+    service: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    path: PathBuf,
+    target: EncodingReloadTarget,
+    allow_lossy: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<LoadedEncoding, EncodingReloadError> {
+    match blocking(move || {
+        read_encoding_snapshot(service.as_ref(), &path, target, allow_lossy, &cancel)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(EncodingReloadError::Join(error.to_string())),
+    }
+}
+
+fn commit_encoding_reload(
+    path: &std::path::Path,
+    encoding: FileEncoding,
+    text: String,
+    replaced: usize,
+) -> Result<(), EncodingReloadError> {
+    let Some(index) =
+        state().with_untracked(|s| s.files.iter().position(|entry| entry.full_path == path))
+    else {
+        return Err(EncodingReloadError::NotOpen);
+    };
+    let services = crate::services::app_services();
+    let mut disk_ops = Vec::new();
+    let mut bp_sync = None;
+    state().update(|s| {
+        let opts = s.formats.entry(path.to_path_buf()).or_default();
+        opts.encoding = Some(encoding);
+        opts.bom = Some(encoding == FileEncoding::Utf8Bom);
+        opts.persisted_encoding = None;
+        opts.encoding_only_dirty = false;
+        bp_sync =
+            super::editor::apply_disk_reload(s, &services, index, text.clone(), &mut disk_ops);
+        for (other, entry) in s.files.iter_mut().enumerate() {
+            if other != index && entry.full_path == path {
+                entry.content = Some(text.clone().into());
+                entry.dirty = false;
+            }
+        }
+        let mut message = format!(
+            "{} → {}",
+            nsh_core::t!("navigation.reload"),
+            encoding.label()
+        );
+        if replaced > 0 {
+            message.push_str(" · ");
+            message.push_str(
+                &nsh_core::t!("editor.reload_encoding_lossy_status", count = replaced).to_string(),
+            );
+        }
+        s.status_message = super::StatusText::DebugNotice(message.into());
+    });
+    super::editor::apply_disk_sync_ops(disk_ops);
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
+    Ok(())
+}
+
+struct CleanReloadRequest {
+    generation: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    service: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    path: PathBuf,
+    file: String,
+    target: EncodingReloadTarget,
+    guard: DocumentGuard,
+}
+
+enum PreparedReload {
+    Prompt(EncodingReloadPrompt),
+    Clean(CleanReloadRequest),
+}
+
+fn prepare_encoding_reload(target: EncodingReloadTarget) -> Option<PreparedReload> {
+    if reload_prompt().with_untracked(|state| state.0.is_some()) {
+        return None;
+    }
+    let (path, file, dirty, guard) = state().with_untracked(|s| {
         let focused = file(s, s.groups.focused)?;
         let path = focused.full_path.clone();
         let dirty = focused.dirty
             || s.files
                 .iter()
                 .any(|entry| entry.full_path == path && entry.dirty);
-        Some((path, focused.path.to_string(), dirty))
-    }) else {
-        return;
-    };
+        Some((path, focused.path.to_string(), dirty, document_guard(s)?))
+    })?;
     if dirty {
-        reload_prompt().set(EncodingReloadState(Some(EncodingReloadPrompt {
+        cancel_pending_reload_task();
+        return Some(PreparedReload::Prompt(EncodingReloadPrompt {
             path,
             file,
             target,
             error: None,
             mismatch: None,
-        })));
-    } else {
-        match apply_encoding_reload(&path, target, false) {
-            Ok(EncodingReloadOutcome::Applied) => {}
-            Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
+        }));
+    }
+    let (generation, cancel) = begin_reload_task();
+    Some(PreparedReload::Clean(CleanReloadRequest {
+        generation,
+        cancel,
+        service: crate::services::app_services().project,
+        path,
+        file,
+        target,
+        guard,
+    }))
+}
+
+fn complete_clean_reload(
+    request: CleanReloadRequest,
+    result: Result<LoadedEncoding, EncodingReloadError>,
+) {
+    if !reload_task_is_current(request.generation) {
+        return;
+    }
+    let current = state().with_untracked(|s| {
+        document_guard_current(s, &request.guard)
+            && !s
+                .files
+                .iter()
+                .any(|entry| entry.full_path == request.path && entry.dirty)
+    });
+    if !current {
+        finish_reload_task(request.generation);
+        return;
+    }
+    finish_reload_task(request.generation);
+    match result {
+        Err(EncodingReloadError::Cancelled) => {}
+        Err(error) => fail_encoding_reload(error.message(&request.file)),
+        Ok(loaded) => match loaded.outcome {
+            LoadedEncodingOutcome::Decoded { text, replaced } => {
+                if let Err(error) =
+                    commit_encoding_reload(&request.path, loaded.encoding, text, replaced)
+                {
+                    fail_encoding_reload(error.message(&request.file));
+                }
+            }
+            LoadedEncodingOutcome::Mismatch(mismatch) => {
                 reload_prompt().set(EncodingReloadState(Some(EncodingReloadPrompt {
-                    path,
-                    file,
-                    target,
+                    path: request.path,
+                    file: request.file,
+                    target: request.target,
                     error: None,
                     mismatch: Some(mismatch),
                 })));
             }
-            Err(error) => fail_encoding_reload(error.message(&file)),
+        },
+    }
+}
+
+fn spawn_clean_reload(request: CleanReloadRequest) {
+    let service = request.service.clone();
+    let path = request.path.clone();
+    let target = request.target;
+    let cancel = request.cancel.clone();
+    spawn(async move {
+        let result = read_encoding_snapshot_async(service, path, target, false, cancel).await;
+        complete_clean_reload(request, result);
+    });
+}
+
+fn request_encoding_reload(target: EncodingReloadTarget) {
+    match prepare_encoding_reload(target) {
+        Some(PreparedReload::Prompt(prompt)) => {
+            reload_prompt().set(EncodingReloadState(Some(prompt)));
         }
+        Some(PreparedReload::Clean(request)) => spawn_clean_reload(request),
+        None => {}
     }
 }
 
@@ -765,6 +1061,36 @@ pub(crate) fn reload_auto_encoding() {
 
 pub(crate) fn reload_with_encoding(target: FileEncoding) {
     request_encoding_reload(EncodingReloadTarget::Encoding(target));
+}
+
+#[cfg(test)]
+fn request_encoding_reload_blocking(target: EncodingReloadTarget) {
+    match prepare_encoding_reload(target) {
+        Some(PreparedReload::Prompt(prompt)) => {
+            reload_prompt().set(EncodingReloadState(Some(prompt)));
+        }
+        Some(PreparedReload::Clean(request)) => {
+            let result = read_encoding_snapshot(
+                request.service.as_ref(),
+                &request.path,
+                request.target,
+                false,
+                &request.cancel,
+            );
+            complete_clean_reload(request, result);
+        }
+        None => {}
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reload_auto_encoding_blocking() {
+    request_encoding_reload_blocking(EncodingReloadTarget::Auto);
+}
+
+#[cfg(test)]
+pub(crate) fn reload_with_encoding_blocking(target: FileEncoding) {
+    request_encoding_reload_blocking(EncodingReloadTarget::Encoding(target));
 }
 
 /// Retry a mismatched reload with another explicit encoding.
@@ -777,160 +1103,354 @@ pub(crate) fn retry_auto_encoding_reload() {
     retry_reload_target(EncodingReloadTarget::Auto);
 }
 
-fn retry_reload_target(target: EncodingReloadTarget) {
-    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
-        return;
-    };
-    if prompt.mismatch.is_none() {
+struct PromptLoadRequest {
+    generation: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    service: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    path: PathBuf,
+    file: String,
+    target: EncodingReloadTarget,
+    allow_lossy: bool,
+    guard: Option<DocumentGuard>,
+}
+
+#[derive(Clone, Copy)]
+enum PromptLoadKind {
+    Retry,
+    Accept,
+}
+
+fn prepare_prompt_load(
+    target: Option<EncodingReloadTarget>,
+    allow_lossy: bool,
+) -> Option<PromptLoadRequest> {
+    let prompt = reload_prompt().with_untracked(|state| state.0.clone())?;
+    prompt.mismatch?;
+    let guard = state().with_untracked(document_guard);
+    let (generation, cancel) = begin_reload_task();
+    Some(PromptLoadRequest {
+        generation,
+        cancel,
+        service: crate::services::app_services().project,
+        path: prompt.path,
+        file: prompt.file,
+        target: target.unwrap_or(prompt.target),
+        allow_lossy,
+        guard,
+    })
+}
+
+fn prompt_still_open(path: &std::path::Path) -> bool {
+    reload_prompt()
+        .with_untracked(|state| state.0.as_ref().is_some_and(|prompt| prompt.path == path))
+}
+
+fn prompt_load_current(request: &PromptLoadRequest) -> bool {
+    prompt_still_open(&request.path)
+        && match &request.guard {
+            Some(guard) => state().with_untracked(|s| document_guard_current(s, guard)),
+            None => true,
+        }
+}
+
+fn complete_prompt_load(
+    request: PromptLoadRequest,
+    kind: PromptLoadKind,
+    result: Result<LoadedEncoding, EncodingReloadError>,
+) {
+    if !reload_task_is_current(request.generation) {
         return;
     }
-    match apply_encoding_reload(&prompt.path, target, false) {
-        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
-        Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
-            reload_prompt().update(|state| {
-                if let Some(prompt) = state.0.as_mut() {
-                    prompt.target = target;
-                    prompt.mismatch = Some(mismatch);
-                    prompt.error = None;
+    if !prompt_load_current(&request) {
+        finish_reload_task(request.generation);
+        return;
+    }
+    finish_reload_task(request.generation);
+    match result {
+        Err(EncodingReloadError::Cancelled) => {}
+        Err(error) => match kind {
+            PromptLoadKind::Retry => {
+                reload_prompt().update(|state| {
+                    if let Some(prompt) = state.0.as_mut() {
+                        prompt.target = request.target;
+                        prompt.error = Some(error.message(&request.file));
+                    }
+                });
+            }
+            PromptLoadKind::Accept => fail_encoding_reload(error.message(&request.file)),
+        },
+        Ok(loaded) => match loaded.outcome {
+            LoadedEncodingOutcome::Decoded { text, replaced } => {
+                match commit_encoding_reload(&request.path, loaded.encoding, text, replaced) {
+                    Ok(()) => cancel_encoding_reload(),
+                    Err(error) => match kind {
+                        PromptLoadKind::Retry => {
+                            reload_prompt().update(|state| {
+                                if let Some(prompt) = state.0.as_mut() {
+                                    prompt.target = request.target;
+                                    prompt.error = Some(error.message(&request.file));
+                                }
+                            });
+                        }
+                        PromptLoadKind::Accept => {
+                            fail_encoding_reload(error.message(&request.file));
+                        }
+                    },
                 }
-            });
-        }
-        Err(error) => {
-            reload_prompt().update(|state| {
-                if let Some(prompt) = state.0.as_mut() {
-                    prompt.target = target;
-                    prompt.error = Some(error.message(&prompt.file));
+            }
+            LoadedEncodingOutcome::Mismatch(mismatch) => {
+                if matches!(kind, PromptLoadKind::Retry) {
+                    reload_prompt().update(|state| {
+                        if let Some(prompt) = state.0.as_mut() {
+                            prompt.target = request.target;
+                            prompt.mismatch = Some(mismatch);
+                            prompt.error = None;
+                        }
+                    });
                 }
-            });
-        }
+            }
+        },
+    }
+}
+
+fn spawn_prompt_load(request: PromptLoadRequest, kind: PromptLoadKind) {
+    let service = request.service.clone();
+    let path = request.path.clone();
+    let target = request.target;
+    let allow_lossy = request.allow_lossy;
+    let cancel = request.cancel.clone();
+    spawn(async move {
+        let result = read_encoding_snapshot_async(service, path, target, allow_lossy, cancel).await;
+        complete_prompt_load(request, kind, result);
+    });
+}
+
+fn retry_reload_target(target: EncodingReloadTarget) {
+    if let Some(request) = prepare_prompt_load(Some(target), false) {
+        spawn_prompt_load(request, PromptLoadKind::Retry);
     }
 }
 
 /// Explicitly reload accepting any replacement characters introduced by the
 /// selected encoding. The disk file is never modified by a reload.
 pub(crate) fn accept_lossy_encoding_reload() {
-    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
-        return;
-    };
-    if prompt.mismatch.is_none() {
-        return;
-    }
-    match apply_encoding_reload(&prompt.path, prompt.target, true) {
-        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
-        Ok(EncodingReloadOutcome::DecodeMismatch(_)) => {}
-        Err(error) => fail_encoding_reload(error.message(&prompt.file)),
+    if let Some(request) = prepare_prompt_load(None, true) {
+        spawn_prompt_load(request, PromptLoadKind::Accept);
     }
 }
 
-/// Resolve the confirmation for a dirty buffer. `save` persists the current
-/// buffer with its current encoding before reading the file back with the
-/// requested encoding; otherwise the buffer is replaced by the disk contents.
-pub(crate) fn resolve_encoding_reload(save: bool) {
-    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
-        return;
-    };
+#[cfg(test)]
+fn retry_reload_target_blocking(target: EncodingReloadTarget) {
+    if let Some(request) = prepare_prompt_load(Some(target), false) {
+        let result = read_encoding_snapshot(
+            request.service.as_ref(),
+            &request.path,
+            request.target,
+            request.allow_lossy,
+            &request.cancel,
+        );
+        complete_prompt_load(request, PromptLoadKind::Retry, result);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn retry_encoding_reload_blocking(target: FileEncoding) {
+    retry_reload_target_blocking(EncodingReloadTarget::Encoding(target));
+}
+
+#[cfg(test)]
+pub(crate) fn accept_lossy_encoding_reload_blocking() {
+    if let Some(request) = prepare_prompt_load(None, true) {
+        let result = read_encoding_snapshot(
+            request.service.as_ref(),
+            &request.path,
+            request.target,
+            request.allow_lossy,
+            &request.cancel,
+        );
+        complete_prompt_load(request, PromptLoadKind::Accept, result);
+    }
+}
+
+struct ResolveReloadRequest {
+    generation: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    service: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    prompt: EncodingReloadPrompt,
+    save: bool,
+    index: usize,
+    guard: Option<DocumentGuard>,
+}
+
+fn prepare_resolve_reload(save: bool) -> Option<ResolveReloadRequest> {
+    let prompt = reload_prompt().with_untracked(|state| state.0.clone())?;
     let Some(index) = state().with_untracked(|s| {
         s.files
             .iter()
             .position(|entry| entry.full_path == prompt.path)
     }) else {
         fail_encoding_reload(EncodingReloadError::NotOpen.message(&prompt.file));
-        return;
+        return None;
     };
-    if save {
-        // Keep an unreadable file from clearing the dirty marker: the reload
-        // cannot proceed without reading the file back.
-        if let Err(error) = std::fs::read(&prompt.path) {
-            fail_encoding_reload(EncodingReloadError::Io(error).message(&prompt.file));
-            return;
+    let guard = state().with_untracked(document_guard);
+    let (generation, cancel) = begin_reload_task();
+    Some(ResolveReloadRequest {
+        generation,
+        cancel,
+        service: crate::services::app_services().project,
+        prompt,
+        save,
+        index,
+        guard,
+    })
+}
+
+fn resolve_request_current(request: &ResolveReloadRequest) -> bool {
+    reload_task_is_current(request.generation)
+        && prompt_still_open(&request.prompt.path)
+        && match &request.guard {
+            Some(guard) => state().with_untracked(|s| document_guard_current(s, guard)),
+            None => true,
         }
-        if !super::editor::save_for_encoding_reload(index) {
-            if super::editor::disk_conflict_open() {
-                cancel_encoding_reload();
-                return;
-            }
-            let save_failed =
-                nsh_core::t!("editor.reload_encoding_save_failed", file = prompt.file).to_string();
-            let message = super::status_message().to_string();
-            fail_encoding_reload(if message.is_empty() {
-                save_failed
-            } else {
-                format!("{save_failed} ({message})")
-            });
-            return;
-        }
+}
+
+/// Handle the readability preflight of Save & Reload. Returns true when the
+/// reload should continue with reading the post-save snapshot.
+fn resolve_preflight(
+    request: &mut ResolveReloadRequest,
+    result: Result<Vec<u8>, EncodingReloadError>,
+) -> bool {
+    if !resolve_request_current(request) {
+        finish_reload_task(request.generation);
+        return false;
     }
-    match apply_encoding_reload(&prompt.path, prompt.target, false) {
-        Ok(EncodingReloadOutcome::Applied) => cancel_encoding_reload(),
-        Ok(EncodingReloadOutcome::DecodeMismatch(mismatch)) => {
-            reload_prompt().update(|state| {
-                if let Some(prompt) = state.0.as_mut() {
-                    prompt.mismatch = Some(mismatch);
-                    prompt.error = None;
-                }
-            });
+    match result {
+        Err(EncodingReloadError::Cancelled) => {
+            finish_reload_task(request.generation);
+            false
         }
-        Err(error) => fail_encoding_reload(error.message(&prompt.file)),
+        Err(error) => {
+            finish_reload_task(request.generation);
+            fail_encoding_reload(error.message(&request.prompt.file));
+            false
+        }
+        Ok(_) => {
+            if !super::editor::save_for_encoding_reload(request.index) {
+                if super::editor::disk_conflict_open() {
+                    cancel_encoding_reload();
+                } else {
+                    finish_reload_task(request.generation);
+                    let save_failed = nsh_core::t!(
+                        "editor.reload_encoding_save_failed",
+                        file = request.prompt.file
+                    )
+                    .to_string();
+                    let message = super::status_message().to_string();
+                    fail_encoding_reload(if message.is_empty() {
+                        save_failed
+                    } else {
+                        format!("{save_failed} ({message})")
+                    });
+                }
+                return false;
+            }
+            request.guard = state().with_untracked(document_guard);
+            true
+        }
     }
 }
 
-fn apply_encoding_reload(
-    path: &std::path::Path,
-    target: EncodingReloadTarget,
-    allow_lossy: bool,
-) -> Result<EncodingReloadOutcome, EncodingReloadError> {
-    let bytes = std::fs::read(path).map_err(EncodingReloadError::Io)?;
-    let resolved = target.resolve(&bytes);
-    let (decoded, loss) = decode_bytes_checked(&bytes, resolved);
-    let replaced = match loss {
-        Some(loss) if !allow_lossy => {
-            return Ok(EncodingReloadOutcome::DecodeMismatch(DecodeMismatch {
-                encoding: resolved,
-                loss,
-            }));
-        }
-        Some(loss) => loss.replacements,
-        None => 0,
-    };
-    let Some(index) =
-        state().with_untracked(|s| s.files.iter().position(|entry| entry.full_path == path))
-    else {
-        return Err(EncodingReloadError::NotOpen);
-    };
-    let services = crate::services::app_services();
-    let mut disk_ops = Vec::new();
-    let mut bp_sync = None;
-    state().update(|s| {
-        let opts = s.formats.entry(path.to_path_buf()).or_default();
-        opts.encoding = Some(resolved);
-        opts.bom = Some(resolved == FileEncoding::Utf8Bom);
-        opts.persisted_encoding = None;
-        opts.encoding_only_dirty = false;
-        bp_sync =
-            super::editor::apply_disk_reload(s, &services, index, decoded.clone(), &mut disk_ops);
-        for (other, entry) in s.files.iter_mut().enumerate() {
-            if other != index && entry.full_path == path {
-                entry.content = Some(decoded.clone().into());
-                entry.dirty = false;
+fn complete_resolve_reload(
+    request: ResolveReloadRequest,
+    result: Result<LoadedEncoding, EncodingReloadError>,
+) {
+    if !resolve_request_current(&request) {
+        finish_reload_task(request.generation);
+        return;
+    }
+    finish_reload_task(request.generation);
+    match result {
+        Err(EncodingReloadError::Cancelled) => {}
+        Err(error) => fail_encoding_reload(error.message(&request.prompt.file)),
+        Ok(loaded) => match loaded.outcome {
+            LoadedEncodingOutcome::Decoded { text, replaced } => {
+                match commit_encoding_reload(&request.prompt.path, loaded.encoding, text, replaced)
+                {
+                    Ok(()) => cancel_encoding_reload(),
+                    Err(error) => fail_encoding_reload(error.message(&request.prompt.file)),
+                }
             }
-        }
-        let mut message = format!(
-            "{} → {}",
-            nsh_core::t!("navigation.reload"),
-            resolved.label()
-        );
-        if replaced > 0 {
-            message.push_str(" · ");
-            message.push_str(
-                &nsh_core::t!("editor.reload_encoding_lossy_status", count = replaced).to_string(),
-            );
-        }
-        s.status_message = super::StatusText::DebugNotice(message.into());
-    });
-    super::editor::apply_disk_sync_ops(disk_ops);
-    super::debug::apply_breakpoint_edit_sync(bp_sync);
-    Ok(EncodingReloadOutcome::Applied)
+            LoadedEncodingOutcome::Mismatch(mismatch) => {
+                reload_prompt().update(|state| {
+                    if let Some(prompt) = state.0.as_mut() {
+                        prompt.mismatch = Some(mismatch);
+                        prompt.error = None;
+                    }
+                });
+            }
+        },
+    }
 }
+
+async fn run_resolve_reload(mut request: ResolveReloadRequest) {
+    if request.save {
+        let result = read_file_bytes_async(
+            request.service.clone(),
+            request.prompt.path.clone(),
+            request.cancel.clone(),
+        )
+        .await;
+        if !resolve_preflight(&mut request, result) {
+            return;
+        }
+    }
+    let target = request.prompt.target;
+    let result = read_encoding_snapshot_async(
+        request.service.clone(),
+        request.prompt.path.clone(),
+        target,
+        false,
+        request.cancel.clone(),
+    )
+    .await;
+    complete_resolve_reload(request, result);
+}
+
+/// Resolve the confirmation for a dirty buffer. `save` persists the current
+/// buffer with its current encoding before reading the file back with the
+/// requested encoding; otherwise the buffer is replaced by the disk contents.
+pub(crate) fn resolve_encoding_reload(save: bool) {
+    if let Some(request) = prepare_resolve_reload(save) {
+        spawn(async move { run_resolve_reload(request).await });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_encoding_reload_blocking(save: bool) {
+    let Some(mut request) = prepare_resolve_reload(save) else {
+        return;
+    };
+    if save {
+        let result = read_file_bytes(
+            request.service.as_ref(),
+            &request.prompt.path,
+            &request.cancel,
+        );
+        if !resolve_preflight(&mut request, result) {
+            return;
+        }
+    }
+    let target = request.prompt.target;
+    let result = read_encoding_snapshot(
+        request.service.as_ref(),
+        &request.prompt.path,
+        target,
+        false,
+        &request.cancel,
+    );
+    complete_resolve_reload(request, result);
+}
+
 pub(crate) fn convert_to_encoding(target: FileEncoding) {
     if locked(focused_group()) {
         return;
@@ -1968,7 +2488,7 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_with_encoding(FileEncoding::Gbk);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
         let prompt = encoding_reload_prompt().expect("dirty reload must prompt");
         assert_eq!(
             prompt.target,
@@ -1985,12 +2505,12 @@ mod reload_tests {
         assert!(!encoding_reload_open());
 
         std::fs::remove_file(&a_path).unwrap();
-        reload_auto_encoding();
+        reload_auto_encoding_blocking();
         assert_eq!(
             encoding_reload_prompt().unwrap().target,
             EncodingReloadTarget::Auto
         );
-        resolve_encoding_reload(false);
+        resolve_encoding_reload_blocking(false);
         let prompt = encoding_reload_prompt().expect("read failure keeps prompt");
         let error = prompt.error.expect("read failure reports error");
         assert_reload_error(&error, "A.ets", "File not found");
@@ -2002,8 +2522,8 @@ mod reload_tests {
         });
         cancel_encoding_reload();
 
-        reload_auto_encoding();
-        resolve_encoding_reload(true);
+        reload_auto_encoding_blocking();
+        resolve_encoding_reload_blocking(true);
         let prompt = encoding_reload_prompt().expect("failed pre-read keeps prompt");
         let error = prompt.error.expect("failed pre-read reports error");
         assert_reload_error(&error, "A.ets", "File not found");
@@ -2017,7 +2537,7 @@ mod reload_tests {
 
         // Restoring the file lets the still-open prompt complete the reload.
         std::fs::write(&a_path, "unsaved\n").unwrap();
-        resolve_encoding_reload(true);
+        resolve_encoding_reload_blocking(true);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
@@ -2044,7 +2564,7 @@ mod reload_tests {
             vec![(a_path.clone(), FileEncoding::Utf16Le)],
         );
         std::fs::remove_file(&a_path).unwrap();
-        reload_with_encoding(FileEncoding::Gbk);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
         assert!(!encoding_reload_open());
         assert_reload_error(&status_text(), "A.ets", "File not found");
         state().with_untracked(|s| {
@@ -2056,7 +2576,7 @@ mod reload_tests {
             );
         });
         state().update(|s| s.status_message = super::super::StatusText::Key("status.ready"));
-        reload_auto_encoding();
+        reload_auto_encoding_blocking();
         assert!(!encoding_reload_open());
         assert_reload_error(&status_text(), "A.ets", "File not found");
         state().with_untracked(|s| {
@@ -2071,7 +2591,7 @@ mod reload_tests {
         // An unreadable path (here a directory) is reported and leaves state
         // intact; restoring a readable file recovers both manual and auto loads.
         std::fs::create_dir(&a_path).unwrap();
-        reload_with_encoding(FileEncoding::Gbk);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
         let error = status_text();
         assert!(
             error.contains("A.ets"),
@@ -2091,7 +2611,7 @@ mod reload_tests {
         });
         std::fs::remove_dir(&a_path).unwrap();
         std::fs::write(&a_path, encode_bytes("恢复\n", FileEncoding::Gbk).unwrap()).unwrap();
-        reload_with_encoding(FileEncoding::Gbk);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
         assert!(!encoding_reload_open());
         assert!(status_text().contains("Reload"));
         state().with_untracked(|s| {
@@ -2103,7 +2623,7 @@ mod reload_tests {
             );
         });
         state().update(|s| s.status_message = super::super::StatusText::Key("status.ready"));
-        reload_auto_encoding();
+        reload_auto_encoding_blocking();
         assert!(!encoding_reload_open());
         assert!(status_text().contains("Reload"));
         state().with_untracked(|s| {
@@ -2122,7 +2642,7 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_with_encoding(FileEncoding::Gbk);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("中文A\n"));
@@ -2136,7 +2656,7 @@ mod reload_tests {
             encode_bytes("中文B\n", FileEncoding::Utf16Le).unwrap(),
         )
         .unwrap();
-        reload_auto_encoding();
+        reload_auto_encoding_blocking();
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("中文B\n"));
@@ -2159,12 +2679,12 @@ mod reload_tests {
             0,
             vec![(a_path.clone(), FileEncoding::Utf16Le)],
         );
-        reload_with_encoding(FileEncoding::Utf16Le);
+        reload_with_encoding_blocking(FileEncoding::Utf16Le);
         assert_eq!(
             encoding_reload_prompt().unwrap().target,
             EncodingReloadTarget::Encoding(FileEncoding::Utf16Le)
         );
-        resolve_encoding_reload(true);
+        resolve_encoding_reload_blocking(true);
         assert!(!encoding_reload_open());
         assert_eq!(
             std::fs::read(&a_path).unwrap(),
@@ -2198,8 +2718,8 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_with_encoding(FileEncoding::Gbk);
-        resolve_encoding_reload(false);
+        reload_with_encoding_blocking(FileEncoding::Gbk);
+        resolve_encoding_reload_blocking(false);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             for file in &s.files {
@@ -2235,7 +2755,7 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_auto_encoding();
+        reload_auto_encoding_blocking();
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("内容C\n"));
@@ -2256,7 +2776,7 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("valid\n"));
@@ -2276,7 +2796,7 @@ mod reload_tests {
             0,
             Vec::new(),
         );
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
         let prompt = encoding_reload_prompt().expect("invalid UTF-8 must prompt");
         assert_eq!(
             prompt.target,
@@ -2323,9 +2843,9 @@ mod reload_tests {
         assert_eq!(std::fs::read(&a_path).unwrap(), invalid);
 
         // Choosing another encoding reloads losslessly and leaves disk alone.
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
         assert!(encoding_reload_open());
-        retry_encoding_reload(FileEncoding::Iso88591);
+        retry_encoding_reload_blocking(FileEncoding::Iso88591);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("ÿÌÿABC"));
@@ -2342,9 +2862,9 @@ mod reload_tests {
 
         // Explicit lossy reload shows replacements in the buffer, reports the
         // loss in the status bar, and never writes replacements to disk.
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
         assert!(encoding_reload_prompt().unwrap().mismatch.is_some());
-        accept_lossy_encoding_reload();
+        accept_lossy_encoding_reload_blocking();
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(
@@ -2372,9 +2892,9 @@ mod reload_tests {
             opts.persisted_encoding = Some(FileEncoding::Utf8);
             opts.encoding_only_dirty = true;
         });
-        reload_with_encoding(FileEncoding::Utf8);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
         assert!(encoding_reload_prompt().unwrap().mismatch.is_none());
-        resolve_encoding_reload(false);
+        resolve_encoding_reload_blocking(false);
         let prompt = encoding_reload_prompt().expect("mismatch keeps the dialog open");
         assert!(prompt.mismatch.is_some());
         state().with_untracked(|s| {
@@ -2396,10 +2916,10 @@ mod reload_tests {
             assert!(opts.encoding_only_dirty);
         });
 
-        reload_with_encoding(FileEncoding::Utf8);
-        resolve_encoding_reload(false);
+        reload_with_encoding_blocking(FileEncoding::Utf8);
+        resolve_encoding_reload_blocking(false);
         assert!(encoding_reload_prompt().unwrap().mismatch.is_some());
-        retry_encoding_reload(FileEncoding::Iso88591);
+        retry_encoding_reload_blocking(FileEncoding::Iso88591);
         assert!(!encoding_reload_open());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("ÿÌÿABC"));
@@ -2445,5 +2965,504 @@ mod reload_tests {
         app.wait_for("Run Reload Checks")?;
         app.press("Run Reload Checks")?;
         app.wait_for("store-reload-ok")
+    }
+
+    #[derive(Default)]
+    struct GateState {
+        block: bool,
+        entered: bool,
+        released: bool,
+    }
+
+    struct ReadGate {
+        state: Mutex<GateState>,
+        cv: std::sync::Condvar,
+    }
+
+    impl ReadGate {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(GateState::default()),
+                cv: std::sync::Condvar::new(),
+            }
+        }
+        fn enable(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.block = true;
+            state.entered = false;
+            state.released = false;
+        }
+        fn entered(&self) -> bool {
+            self.state.lock().unwrap().entered
+        }
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.released = true;
+            self.cv.notify_all();
+        }
+    }
+
+    struct SnapshotProject {
+        files: Mutex<HashMap<PathBuf, Vec<u8>>>,
+        reads: std::sync::atomic::AtomicUsize,
+        after_read: Mutex<Option<(PathBuf, Vec<u8>)>>,
+        gate: std::sync::Arc<ReadGate>,
+    }
+
+    impl SnapshotProject {
+        fn new() -> Self {
+            Self {
+                files: Mutex::new(HashMap::new()),
+                reads: std::sync::atomic::AtomicUsize::new(0),
+                after_read: Mutex::new(None),
+                gate: std::sync::Arc::new(ReadGate::new()),
+            }
+        }
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl open_deveco_core::ProjectService for SnapshotProject {
+        fn name(&self) -> &'static str {
+            "snapshot-counting-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Snapshot".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            let bytes = self
+                .files
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .ok_or_else(|| {
+                    open_deveco_core::CoreError::InvalidInput(format!("missing {}", path.display()))
+                })?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        fn read_project_file_bytes(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            {
+                let mut state = self.gate.state.lock().unwrap();
+                if state.block {
+                    state.entered = true;
+                    self.gate.cv.notify_all();
+                    while !state.released {
+                        state = self.gate.cv.wait(state).unwrap();
+                    }
+                }
+            }
+            let bytes = self
+                .files
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("missing {}", path.display()),
+                    )
+                })?;
+            if let Some((hook_path, replacement)) = self.after_read.lock().unwrap().take()
+                && hook_path == path
+            {
+                self.files.lock().unwrap().insert(hook_path, replacement);
+            }
+            Ok(bytes)
+        }
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), content.as_bytes().to_vec());
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Clone)]
+    struct AsyncReloadContext {
+        root: PathBuf,
+        a: PathBuf,
+        b: PathBuf,
+    }
+
+    static ASYNC_RELOAD_CTX: Mutex<Option<AsyncReloadContext>> = Mutex::new(None);
+
+    struct AsyncReloadGuard {
+        _dir: tempfile::TempDir,
+        previous_services: open_deveco_core::AppServices,
+    }
+
+    impl Drop for AsyncReloadGuard {
+        fn drop(&mut self) {
+            *ASYNC_RELOAD_CTX.lock().unwrap() = None;
+            crate::services::set_app_services(self.previous_services.clone());
+        }
+    }
+
+    fn async_summary(ctx: &AsyncReloadContext) -> String {
+        state().with(|s| {
+            let a = s.files.iter().find(|file| file.full_path == ctx.a);
+            let b = s.files.iter().find(|file| file.full_path == ctx.b);
+            let a_content = a
+                .and_then(|file| file.content.as_deref())
+                .unwrap_or("<none>")
+                .trim_end();
+            let b_content = b
+                .and_then(|file| file.content.as_deref())
+                .unwrap_or("<none>")
+                .trim_end();
+            let dirty = a.is_some_and(|file| file.dirty);
+            let encoding = s.formats.get(&ctx.a).and_then(|options| options.encoding);
+            format!(
+                "A=[{a_content}] dirty={dirty} enc={encoding:?} B=[{b_content}] prompt={} active={} pending={}",
+                encoding_reload_open(),
+                s.active_file_index.unwrap_or(usize::MAX),
+                encoding_reload_pending(),
+            )
+        })
+    }
+
+    #[component]
+    fn AsyncReloadHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let ctx = ASYNC_RELOAD_CTX
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("async reload context");
+        let seed_ctx = ctx.clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Seed And Reload",
+                move || {
+                    seed(
+                        &seed_ctx.root,
+                        vec![
+                            (seed_ctx.a.clone(), "stale\n", false),
+                            (seed_ctx.b.clone(), "B\n", false),
+                        ],
+                        0,
+                        Vec::new(),
+                    );
+                    reload_auto_encoding();
+                },
+            ))
+            .child(crate::controls::secondary_button("Switch B", || {
+                crate::store::select_file(1);
+            }))
+            .child(crate::controls::secondary_button("Edit A", || {
+                crate::store::update_active_content("EDITED\n".into());
+            }))
+            .child(crate::controls::secondary_button(
+                "Cancel Reload",
+                cancel_encoding_reload,
+            ))
+            .child(
+                view()
+                    .test_id("async-summary")
+                    .child(text(move || async_summary(&ctx))),
+            )
+    }
+
+    fn start_async_reload_harness(
+        project: std::sync::Arc<SnapshotProject>,
+    ) -> (nsh_testing::Headless, AsyncReloadGuard) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let a = root.join("A.ets");
+        let b = root.join("B.ets");
+        *ASYNC_RELOAD_CTX.lock().unwrap() = Some(AsyncReloadContext { root, a, b });
+        let previous_services = crate::services::app_services();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project,
+            ..crate::services::test_services()
+        });
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AsyncReloadHarness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Seed And Reload").unwrap();
+        (
+            app,
+            AsyncReloadGuard {
+                _dir: dir,
+                previous_services,
+            },
+        )
+    }
+
+    fn wait_for_summary(
+        app: &mut nsh_testing::Headless,
+        what: &str,
+        needle: &'static str,
+    ) -> Result<(), String> {
+        app.wait_until(what, std::time::Duration::from_secs(5), move |screen| {
+            screen.texts().iter().any(|text| text.contains(needle))
+        })
+    }
+
+    #[test]
+    fn auto_encoding_reload_reads_once_and_decodes_one_snapshot() -> Result<(), String> {
+        let project = std::sync::Arc::new(SnapshotProject::new());
+        let (mut app, _guard) = start_async_reload_harness(project.clone());
+        let a = ASYNC_RELOAD_CTX.lock().unwrap().as_ref().unwrap().a.clone();
+        let original = encode_bytes("中文\n", FileEncoding::Gbk).unwrap();
+        let replacement = encode_bytes("changed\n", FileEncoding::Utf16Le).unwrap();
+        project.files.lock().unwrap().insert(a.clone(), original);
+        *project.after_read.lock().unwrap() = Some((a.clone(), replacement.clone()));
+
+        app.press("Seed And Reload")?;
+        wait_for_summary(
+            &mut app,
+            "single snapshot reload applied",
+            "A=[中文] dirty=false enc=Some(Gb18030) B=[B] prompt=false active=0 pending=false",
+        )?;
+        assert_eq!(project.reads(), 1, "auto detection must read the file once");
+        assert_eq!(
+            project.files.lock().unwrap().get(&a),
+            Some(&replacement),
+            "the source changing after the read must not re-read or change the applied snapshot"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pending_encoding_reload_keeps_ui_responsive_and_drops_stale_tab_switch() -> Result<(), String>
+    {
+        let project = std::sync::Arc::new(SnapshotProject::new());
+        let (mut app, _guard) = start_async_reload_harness(project.clone());
+        let a = ASYNC_RELOAD_CTX.lock().unwrap().as_ref().unwrap().a.clone();
+        // Large enough that a synchronous decode would noticeably block input.
+        let large = encode_bytes(&"中文".repeat(200_000), FileEncoding::Gbk).unwrap();
+        project.files.lock().unwrap().insert(a, large);
+        project.gate.enable();
+
+        app.press("Seed And Reload")?;
+        app.wait_until(
+            "encoding read in flight",
+            std::time::Duration::from_secs(5),
+            {
+                let project = project.clone();
+                move |_| project.gate.entered()
+            },
+        )?;
+        wait_for_summary(&mut app, "reload pending", "A=[stale] dirty=false enc=None")?;
+        app.press("Switch B")?;
+        wait_for_summary(
+            &mut app,
+            "tab switch processed while read is blocked",
+            "active=1 pending=true",
+        )?;
+
+        project.gate.release();
+        wait_for_summary(
+            &mut app,
+            "stale reload dropped after tab switch",
+            "A=[stale] dirty=false enc=None B=[B] prompt=false active=1 pending=false",
+        )?;
+        assert_eq!(project.reads(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_encoding_reload_drops_result_after_user_edit() -> Result<(), String> {
+        let project = std::sync::Arc::new(SnapshotProject::new());
+        let (mut app, _guard) = start_async_reload_harness(project.clone());
+        let a = ASYNC_RELOAD_CTX.lock().unwrap().as_ref().unwrap().a.clone();
+        project
+            .files
+            .lock()
+            .unwrap()
+            .insert(a, encode_bytes("中文\n", FileEncoding::Gbk).unwrap());
+        project.gate.enable();
+
+        app.press("Seed And Reload")?;
+        app.wait_until(
+            "encoding read in flight",
+            std::time::Duration::from_secs(5),
+            {
+                let project = project.clone();
+                move |_| project.gate.entered()
+            },
+        )?;
+        app.press("Edit A")?;
+        wait_for_summary(
+            &mut app,
+            "edit applied while pending",
+            "A=[EDITED] dirty=true",
+        )?;
+
+        project.gate.release();
+        wait_for_summary(&mut app, "pending reload finished", "pending=false")?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("A=[EDITED] dirty=true enc=None")
+                    && text.contains("prompt=false")),
+            "stale reload must not overwrite an edit made while reading: {:?}",
+            app.screen().texts()
+        );
+        assert_eq!(project.reads(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_pending_encoding_reload_discards_snapshot() -> Result<(), String> {
+        let project = std::sync::Arc::new(SnapshotProject::new());
+        let (mut app, _guard) = start_async_reload_harness(project.clone());
+        let a = ASYNC_RELOAD_CTX.lock().unwrap().as_ref().unwrap().a.clone();
+        project
+            .files
+            .lock()
+            .unwrap()
+            .insert(a, encode_bytes("中文\n", FileEncoding::Gbk).unwrap());
+        project.gate.enable();
+
+        app.press("Seed And Reload")?;
+        app.wait_until(
+            "encoding read in flight",
+            std::time::Duration::from_secs(5),
+            {
+                let project = project.clone();
+                move |_| project.gate.entered()
+            },
+        )?;
+        app.press("Cancel Reload")?;
+        wait_for_summary(&mut app, "reload cancelled", "pending=false")?;
+        project.gate.release();
+        app.wait(std::time::Duration::from_millis(50))?;
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|text| text.contains("A=[stale] dirty=false enc=None")
+                    && text.contains("pending=false")),
+            "cancelled reload must not commit: {:?}",
+            app.screen().texts()
+        );
+        Ok(())
     }
 }

@@ -1025,6 +1025,11 @@ pub trait ProjectService: Send + Sync {
         }
     }
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
+    /// Read the raw bytes of a project file in one snapshot. Encoding
+    /// detection and reload must resolve and decode the same bytes.
+    fn read_project_file_bytes(&self, file_path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(file_path)
+    }
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
     fn prepare_resource(
         &self,

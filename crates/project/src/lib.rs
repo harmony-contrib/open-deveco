@@ -496,6 +496,10 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn read_project_file_bytes(&self, file_path: &Path) -> std::io::Result<Vec<u8>> {
+        scanner::read_file_bytes(file_path)
+    }
+
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
         log::info!("Writing project file {}", file_path.display());
         let result = scanner::write_project_file(file_path, content).inspect_err(|err| {

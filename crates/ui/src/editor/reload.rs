@@ -660,7 +660,7 @@ mod tests {
         app.press("Delete Disk")?;
         app.press("id:status-encoding")?;
         app.wait_for("File Encoding")?;
-        app.press("Detect from file name")?;
+        app.press("Detect Encoding from File Content and Reload")?;
         app.wait_for("id:reload-status >> text:/Could not reload .*A\\.ets: File not found/")?;
         app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
         app.wait_for("id:reload-p >> P=[DISK|]")?;

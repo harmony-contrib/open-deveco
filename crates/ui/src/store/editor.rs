@@ -5241,7 +5241,7 @@ mod tab_tests {
                         assert!(!is_tab_dirty(0));
                         assert!(!encoding_conflict_open());
                         assert_eq!(std::fs::read(&file).unwrap(), b"caf\xE9 r\xE9sum\xE9");
-                        super::format::reload_with_encoding(
+                        super::format::reload_with_encoding_blocking(
                             open_deveco_core::FileEncoding::Iso88591,
                         );
                         assert_eq!(active_content().as_str(), "café résumé");
@@ -5288,7 +5288,9 @@ mod tab_tests {
                             open_deveco_core::FileEncoding::Utf8
                         );
                         assert_eq!(std::fs::read(&file).unwrap(), "café 中文 中文".as_bytes());
-                        super::format::reload_with_encoding(open_deveco_core::FileEncoding::Utf8);
+                        super::format::reload_with_encoding_blocking(
+                            open_deveco_core::FileEncoding::Utf8,
+                        );
                         assert_eq!(active_content().as_str(), "café 中文 中文");
                         assert_eq!(std::fs::read(&file).unwrap(), "café 中文 中文".as_bytes());
                         done.set(true);
