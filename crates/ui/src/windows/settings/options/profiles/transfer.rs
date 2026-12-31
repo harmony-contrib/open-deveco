@@ -88,7 +88,7 @@ fn confirm_import(rules: Rules) {
     else {
         return;
     };
-    if model::name_issue(&preview.name).is_some() {
+    if model::name_issue(&preview.name, false, None).is_some() {
         return;
     }
     let mut overrides = preview.document.overrides();
@@ -338,21 +338,24 @@ fn ready_body(rules: Rules) -> View {
     let disable_new = preview.document.disable_new_rules;
     let invalid = move || {
         state().with(|transfer| match &transfer.import {
-            Some(ImportState::Ready(preview)) => model::name_issue(&preview.name).is_some(),
+            Some(ImportState::Ready(preview)) => {
+                model::name_issue(&preview.name, false, None).is_some()
+            }
             _ => true,
         })
     };
     let has_issue = move || {
         state().with(|transfer| match &transfer.import {
             Some(ImportState::Ready(preview)) => {
-                !preview.name.trim().is_empty() && model::name_issue(&preview.name).is_some()
+                !preview.name.trim().is_empty()
+                    && model::name_issue(&preview.name, false, None).is_some()
             }
             _ => false,
         })
     };
     let issue = move || {
         state().with(|transfer| match &transfer.import {
-            Some(ImportState::Ready(preview)) => model::name_issue(&preview.name)
+            Some(ImportState::Ready(preview)) => model::name_issue(&preview.name, false, None)
                 .map(|key| tr(key)())
                 .unwrap_or_default(),
             _ => SharedString::default(),

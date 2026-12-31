@@ -16,12 +16,35 @@ fn name(id: &InspectionProfile) -> SharedString {
     match id {
         InspectionProfile::Project => tr("editor_options.project")(),
         InspectionProfile::Default => tr("editor_options.default")(),
-        InspectionProfile::Named(name) => name.clone().into(),
+        InspectionProfile::Named(name) | InspectionProfile::Ide(name) => name.clone().into(),
     }
+}
+
+fn menu_heading(key: &'static str) -> AnyElement {
+    text(tr(key))
+        .px_2()
+        .py_1()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(|| theme().muted_foreground)
+        .into_element()
+}
+
+fn profile_choice(id: &InspectionProfile, active: &InspectionProfile, rules: Rules) -> AnyElement {
+    let selected = id == active;
+    let label = name(id);
+    let target = id.clone();
+    icon_menu_radio_action(
+        move || selected,
+        label,
+        move || model::select(rules, target.clone()),
+    )
+    .into_element()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    CopyToIde,
     Copy,
     Rename,
     Delete,
@@ -31,6 +54,7 @@ enum Action {
 impl Action {
     fn key(self) -> &'static str {
         match self {
+            Self::CopyToIde => "editor_options.copy_to_ide",
             Self::Copy => "editor_options.copy_profile",
             Self::Rename => "editor_options.rename_profile",
             Self::Delete => "editor_options.delete_profile",
@@ -42,31 +66,61 @@ impl Action {
 
 pub(super) fn bar(rules: Rules) -> View {
     let profiles = computed(model::current);
-    let disabled = move || profiles.with(|p| !matches!(p.active, InspectionProfile::Named(_)));
+    let ide = computed(model::ide);
+    let named = move || {
+        profiles.with(|p| {
+            matches!(
+                p.active,
+                InspectionProfile::Named(_) | InspectionProfile::Ide(_)
+            )
+        })
+    };
+    let ide_active = move || profiles.with(|p| matches!(p.active, InspectionProfile::Ide(_)));
     let open = signal(None::<Action>);
     let label = move || profiles.with(|p| name(&p.active));
     let selector = dynamic(move || {
         let snapshot = profiles.get();
-        let choices = [InspectionProfile::Project, InspectionProfile::Default]
+        let ide_snapshot = ide.get();
+        let mut choices = vec![menu_heading("editor_options.project_scope")];
+        for id in [InspectionProfile::Project, InspectionProfile::Default]
             .into_iter()
             .chain(snapshot.named.into_keys().map(InspectionProfile::Named))
-            .map(|id| {
-                let selected = id == snapshot.active;
-                icon_menu_radio_action(
-                    move || selected,
-                    name(&id),
-                    move || model::select(rules, id.clone()),
-                )
-                .into_element()
-            })
-            .collect();
+        {
+            choices.push(profile_choice(&id, &snapshot.active, rules));
+        }
+        if !ide_snapshot.named.is_empty() {
+            choices.push(menu_heading("editor_options.ide_scope"));
+            for name in ide_snapshot.named.into_keys() {
+                choices.push(profile_choice(
+                    &InspectionProfile::Ide(name),
+                    &snapshot.active,
+                    rules,
+                ));
+            }
+        }
         config_menu(Lucide::List, label, || px(280.), choices)
     });
     let mut menu = icon_menu(Lucide::Settings, "editor_options.manage_profiles", 26.);
-    for action in [Action::Copy, Action::Rename, Action::Delete] {
+    for (i, action) in [
+        Action::CopyToIde,
+        Action::Copy,
+        Action::Rename,
+        Action::Delete,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 2 {
+            menu = menu.child(menu_divider());
+        }
+        let disabled = move || match action {
+            Action::CopyToIde => ide_active(),
+            Action::Copy => false,
+            Action::Rename | Action::Delete => !named(),
+            Action::Export | Action::Import => true,
+        };
         menu = menu.child(
-            menu_action(tr(action.key()), move || open.set(Some(action)))
-                .disabled(move || action != Action::Copy && disabled()),
+            menu_action(tr(action.key()), move || open.set(Some(action))).disabled(disabled),
         );
     }
     menu = menu
@@ -89,7 +143,7 @@ pub(super) fn bar(rules: Rules) -> View {
         .child(tool_window(
             "settings-inspection-profile",
             WindowKind::Dialog,
-            (360., 188.),
+            (360., 232.),
             move || tr_string(open.get().unwrap_or(Action::Copy).key())(),
             move || open.get().is_some(),
             move |v| {
@@ -131,23 +185,51 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
     let action = open.get_untracked().unwrap_or(Action::Copy);
     let close = move || open.set(None);
     crate::modals::dismiss_on_escape(close);
-    let original = name(&model::current().active);
-    let input = signal(if action == Action::Rename {
-        original.to_string()
+    let active = model::current().active;
+    let original = name(&active);
+    let target_ide = action == Action::CopyToIde
+        || (action == Action::Rename && matches!(active, InspectionProfile::Ide(_)));
+    let ignore = signal(if action == Action::Rename {
+        match &active {
+            InspectionProfile::Named(name) | InspectionProfile::Ide(name) => Some(name.clone()),
+            _ => None,
+        }
     } else {
-        String::new()
+        None
     });
-    let invalid = move || action != Action::Delete && model::name_issue(&input.get()).is_some();
+    let input = signal(match action {
+        Action::Rename => original.to_string(),
+        Action::CopyToIde => model::suggest_ide_name(&active),
+        _ => String::new(),
+    });
+    let issue = move || {
+        let ignored = ignore.get();
+        model::name_issue(&input.get(), target_ide, ignored.as_deref())
+    };
+    let invalid = move || action != Action::Delete && issue().is_some();
     let confirm = move || {
         if invalid() {
             return;
         }
-        if action == Action::Delete {
-            model::delete(rules);
-        } else {
-            model::create(rules, &input.get_untracked(), action == Action::Rename);
+        let confirmed = match action {
+            Action::Delete => {
+                model::delete(rules);
+                true
+            }
+            Action::Copy => {
+                model::create(rules, &input.get_untracked(), false);
+                true
+            }
+            Action::Rename => {
+                model::create(rules, &input.get_untracked(), true);
+                true
+            }
+            Action::CopyToIde => model::copy_to_ide(rules, &input.get_untracked()),
+            Action::Export | Action::Import => false,
+        };
+        if confirmed {
+            close();
         }
-        close();
     };
     let mut body = view()
         .w_full()
@@ -156,6 +238,22 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
         .min_h(px(0.))
         .gap_1()
         .child(text(tr("editor_options.profile_name")).text_size(px(13.)));
+    let hint = match action {
+        Action::CopyToIde => Some("editor_options.ide_scope_hint"),
+        Action::Copy => Some("editor_options.project_scope_hint"),
+        Action::Rename if target_ide => Some("editor_options.ide_scope_hint"),
+        Action::Rename => Some("editor_options.project_scope_hint"),
+        Action::Delete | Action::Export | Action::Import => None,
+    };
+    if let Some(key) = hint {
+        body = body.child(
+            text(tr(key))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        );
+    }
     if action == Action::Delete {
         body = body.child(text(original).text_size(px(13.)).whitespace_normal());
     } else {
@@ -188,14 +286,10 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
             .child(when(
                 move || !input.get().trim().is_empty() && invalid(),
                 move || {
-                    text(move || {
-                        input
-                            .with(|value| model::name_issue(value).map(|key| tr(key)()))
-                            .unwrap_or_default()
-                    })
-                    .text_size(px(12.))
-                    .text_color(|| theme().destructive)
-                    .whitespace_normal()
+                    text(move || issue().map(|key| tr(key)()).unwrap_or_default())
+                        .text_size(px(12.))
+                        .text_color(|| theme().destructive)
+                        .whitespace_normal()
                 },
             ));
     }

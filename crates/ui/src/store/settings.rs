@@ -2481,6 +2481,7 @@ fn effective_latest_preferences(
         local_scopes,
         find_history,
         inspection_profiles,
+        ide_inspection_profiles,
         inspection_highlighting,
         inspection_scopes,
         breadcrumbs,
