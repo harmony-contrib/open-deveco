@@ -6180,6 +6180,8 @@ customization:
   reformat: "按代码风格重新格式化"
   remove: "移除"
   restore: "恢复默认模板"
+  restore_hint: "仅恢复缺失的默认模板，保留自定义模板、分组、变量、适用上下文以及对现有模板的修改。"
+  restore_missing: "恢复缺失的默认模板"
   selection: "选区"
   space: "空格"
   stripe: "错误条标记"

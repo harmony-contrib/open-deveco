@@ -6180,6 +6180,8 @@ customization:
   reformat: "Reformat according to style"
   remove: "Remove"
   restore: "Restore default templates"
+  restore_hint: "Restores only missing default templates. Custom templates, groups, variables, contexts, and edits to existing templates are kept."
+  restore_missing: "Restore missing default templates"
   selection: "Selection"
   space: "Space"
   stripe: "Error stripe mark"

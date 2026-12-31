@@ -455,6 +455,50 @@ pub struct LiveTemplates {
     pub groups: Vec<LiveTemplateGroup>,
     pub items: Vec<LiveTemplate>,
 }
+impl LiveTemplates {
+    /// A built-in default is identified by its original contexts and
+    /// abbreviation; edits to its text, description, group, key, variables or
+    /// enabled flag do not make it a different template.
+    fn is_builtin_default(item: &LiveTemplate, default: &LiveTemplate) -> bool {
+        item.contexts == default.contexts && item.abbreviation == default.abbreviation
+    }
+
+    /// Whether every built-in default template is still present. Restoring is
+    /// a no-op in that case.
+    pub fn has_all_defaults(&self) -> bool {
+        Self::default().items.iter().all(|default| {
+            self.items
+                .iter()
+                .any(|item| Self::is_builtin_default(item, default))
+        })
+    }
+
+    /// Append only built-in groups and templates that are missing. Existing
+    /// entries, including user-edited defaults and custom templates, and their
+    /// groups, contexts, variables and ordering stay untouched.
+    pub fn restore_missing_defaults(&mut self) {
+        let defaults = Self::default();
+        for group in defaults.groups {
+            if !self
+                .groups
+                .iter()
+                .any(|existing| existing.name == group.name)
+            {
+                self.groups.push(group);
+            }
+        }
+        for item in defaults.items {
+            if !self
+                .items
+                .iter()
+                .any(|existing| Self::is_builtin_default(existing, &item))
+            {
+                self.items.push(item);
+            }
+        }
+    }
+}
+
 impl Default for LiveTemplates {
     fn default() -> Self {
         let items: Vec<LiveTemplate> = [
@@ -671,6 +715,75 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<CustomizationPreferences>(&serialized).unwrap(),
             custom
+        );
+    }
+
+    #[test]
+    fn live_template_restore_adds_only_missing_defaults_and_preserves_customizations() {
+        let mut templates = LiveTemplates::default();
+        assert!(templates.has_all_defaults());
+        let restore_noop = templates.clone();
+        templates.restore_missing_defaults();
+        assert_eq!(templates, restore_noop);
+
+        // Edit a built-in, add custom group/template/context/variables, then
+        // remove one built-in.
+        templates.items[0].text = "console.warn($END$)".into();
+        templates.items[0].variables = vec![LiveTemplateVariable {
+            name: "TAG".into(),
+            default: "tag".into(),
+        }];
+        templates.groups.push(LiveTemplateGroup {
+            name: "Logging".into(),
+        });
+        templates.items.push(LiveTemplate {
+            group: "Logging".into(),
+            contexts: vec!["typescript".into(), "cpp".into()],
+            abbreviation: "mylog".into(),
+            text: "log($VALUE$)".into(),
+            variables: vec![LiveTemplateVariable {
+                name: "VALUE".into(),
+                default: "v".into(),
+            }],
+            ..Default::default()
+        });
+        let removed = templates.items.remove(1);
+        assert!(!templates.has_all_defaults());
+
+        let before: Vec<_> = templates
+            .items
+            .iter()
+            .filter(|item| item.abbreviation != removed.abbreviation)
+            .cloned()
+            .collect();
+        templates.restore_missing_defaults();
+        assert!(templates.has_all_defaults());
+        assert_eq!(templates.items.len(), before.len() + 1);
+        assert_eq!(
+            templates
+                .items
+                .iter()
+                .filter(|item| item.abbreviation == "mylog")
+                .count(),
+            1
+        );
+        assert!(
+            templates
+                .items
+                .iter()
+                .any(|item| item.group == "Logging" && item.contexts == ["typescript", "cpp"])
+        );
+        assert!(templates.groups.iter().any(|g| g.name == "Logging"));
+        assert_eq!(templates.items[0].text, "console.warn($END$)");
+        assert_eq!(templates.items[0].variables[0].default, "tag");
+        assert!(templates.items.iter().any(|item| item == &removed));
+        assert_eq!(
+            templates
+                .items
+                .iter()
+                .filter(|item| item.abbreviation == removed.abbreviation)
+                .count(),
+            1
         );
     }
 
