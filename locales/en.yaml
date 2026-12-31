@@ -6926,6 +6926,9 @@ memory:
   xmx: "Maximum heap (-Xmx)"
   xms_unavailable: "Initial heap is not supported by Hvigor or its daemon; these values are disabled and not passed to builds."
   restart_hint: "Daemon heap changes take effect when Hvigor starts a new daemon; normal builds use the Hvigor heap."
+  error_empty: "Enter a heap size in MB."
+  error_not_integer: "Enter a whole number of MB."
+  error_out_of_range: "Enter a heap size between 16 and 65536 MB."
   hint: "Heap limits for Hvigor and the Hvigor daemon. Values are in MB."
 
 editorconfig:

@@ -6926,6 +6926,9 @@ memory:
   xmx: "最大堆 (-Xmx)"
   xms_unavailable: "Hvigor 及其守护进程不支持初始堆，这些值已禁用，不会传入构建进程。"
   restart_hint: "守护进程堆大小在下一次启动 Hvigor 守护进程时生效；普通构建使用 Hvigor 堆大小。"
+  error_empty: "请输入堆内存大小（MB）。"
+  error_not_integer: "请输入整数（MB）。"
+  error_out_of_range: "请输入 16 到 65536 MB 之间的堆内存大小。"
   hint: "Hvigor 与 Hvigor 守护进程的堆内存上限，单位为 MB。"
 
 editorconfig:

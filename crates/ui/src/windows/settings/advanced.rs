@@ -70,7 +70,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 }
 
 pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
-    if !prefs.developer_tools.memory.valid_applied() {
+    if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
     Ok(())
@@ -677,43 +677,62 @@ fn clangd_page() -> View {
 fn memory_field(
     id: &'static str,
     label: &'static str,
-    enabled: bool,
-    get: fn(&open_deveco_core::IdePreferences) -> u32,
-    set: fn(&mut open_deveco_core::IdePreferences, u32),
+    field: store::MemoryField,
 ) -> impl IntoElement {
+    let enabled = field.is_applied();
+    let error = move || store::memory_field_error(field);
+    let invalid = move || error().is_some();
     form_row(
         label,
         view()
-            .flex_row()
-            .items_center()
-            .gap_2()
+            .w_full()
+            .min_w(px(0.))
+            .flex_col()
+            .gap_1()
             .child(
-                text_field()
-                    .test_id(id)
-                    .w(px(120.))
-                    .disabled(!enabled)
-                    .value(move || store::draft_pref(get).to_string())
-                    .on_change(move |value: &str| {
-                        let parsed = value.trim().parse::<u32>().unwrap_or(0);
-                        store::edit_pref(|p| set(p, parsed));
-                    }),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        text_field()
+                            .test_id(id)
+                            .w(px(120.))
+                            .disabled(!enabled)
+                            .value(move || store::draft_memory_text(field))
+                            .on_change(move |value: &str| {
+                                store::set_draft_memory_text(field, value.to_owned());
+                            })
+                            .style_when(invalid, |s| s.border_color(|| theme().destructive)),
+                    )
+                    .child(
+                        text("MB")
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    ),
             )
-            .child(
-                text("MB")
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground),
-            ),
+            .child(when(invalid, move || {
+                let message = move || {
+                    error()
+                        .map(|error| nsh_core::t!(error.locale_key()))
+                        .unwrap_or_default()
+                };
+                view().test_id(&format!("{id}.error")).child(
+                    text(message)
+                        .text_size(px(12.))
+                        .whitespace_normal()
+                        .text_color(|| theme().destructive),
+                )
+            })),
     )
 }
 
 fn memory_group(
     title: &'static str,
     xms_id: &'static str,
+    xms_field: store::MemoryField,
     xmx_id: &'static str,
-    xms: fn(&open_deveco_core::IdePreferences) -> u32,
-    set_xms: fn(&mut open_deveco_core::IdePreferences, u32),
-    xmx: fn(&open_deveco_core::IdePreferences) -> u32,
-    set_xmx: fn(&mut open_deveco_core::IdePreferences, u32),
+    xmx_field: store::MemoryField,
 ) -> impl IntoElement {
     view()
         .w_full()
@@ -724,8 +743,8 @@ fn memory_group(
         .border_1()
         .border_color(|| theme().border)
         .child(heading(title))
-        .child(memory_field(xms_id, "memory.xms", false, xms, set_xms))
-        .child(memory_field(xmx_id, "memory.xmx", true, xmx, set_xmx))
+        .child(memory_field(xms_id, "memory.xms", xms_field))
+        .child(memory_field(xmx_id, "memory.xmx", xmx_field))
 }
 
 fn memory_settings_page() -> View {
@@ -754,20 +773,16 @@ fn memory_settings_page() -> View {
         .child(memory_group(
             "memory.hvigor",
             "memory.hvigor_xms",
+            store::MemoryField::HvigorXms,
             "memory.hvigor_xmx",
-            |p| p.developer_tools.memory.hvigor_xms_mb,
-            |p, v| p.developer_tools.memory.hvigor_xms_mb = v,
-            |p| p.developer_tools.memory.hvigor_xmx_mb,
-            |p, v| p.developer_tools.memory.hvigor_xmx_mb = v,
+            store::MemoryField::HvigorXmx,
         ))
         .child(memory_group(
             "memory.daemon",
             "memory.daemon_xms",
+            store::MemoryField::DaemonXms,
             "memory.daemon_xmx",
-            |p| p.developer_tools.memory.daemon_xms_mb,
-            |p, v| p.developer_tools.memory.daemon_xms_mb = v,
-            |p| p.developer_tools.memory.daemon_xmx_mb,
-            |p, v| p.developer_tools.memory.daemon_xmx_mb = v,
+            store::MemoryField::DaemonXmx,
         ))
         .child(note("memory.xms_unavailable"))
         .child(note("memory.restart_hint"))
@@ -880,6 +895,120 @@ mod tests {
         for enabled in ["id:memory.hvigor_xmx", "id:memory.daemon_xmx"] {
             assert!(!app.screen().accessibility(Some(enabled))?.unwrap().disabled);
         }
+        Ok(())
+    }
+
+    #[component]
+    fn MemorySettingsWindowFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::MemorySettings);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(|| {
+                    format!(
+                        "saved-memory {}",
+                        store::editor_pref(|p| p.developer_tools.memory.hvigor_xmx_mb)
+                    )
+                })
+                .test_id("memory.saved"),
+            )
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(super::super::settings_window_content())
+            }))
+    }
+
+    #[test]
+    fn memory_settings_preserve_invalid_drafts_across_pages_and_apply_after_fix()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<MemorySettingsWindowFixture>(),
+            )
+        })
+        .expect("memory settings window");
+        app.wait_for("id:memory.hvigor_xmx")?;
+        app.wait_for("saved-memory 1536")?;
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("1536")
+        );
+        assert!(!app.screen().enabled("id:settings-apply")?);
+
+        // Clearing keeps the raw empty draft and explains the missing value.
+        app.clear("id:memory.hvigor_xmx")?;
+        assert_eq!(app.screen().input_text("id:memory.hvigor_xmx")?, Some(""));
+        app.wait_for("id:memory.hvigor_xmx.error")?;
+        app.wait_for("Enter a heap size in MB.")?;
+        assert!(app.screen().enabled("id:settings-apply")?);
+
+        // Non-integer text is preserved verbatim, including after blur.
+        app.type_text("id:memory.hvigor_xmx", "abc")?;
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("abc")
+        );
+        app.wait_for("Enter a whole number of MB.")?;
+        app.press_key("tab")?;
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("abc")
+        );
+        app.wait_for("Enter a whole number of MB.")?;
+
+        // Out-of-range values keep their raw text and report the allowed range.
+        app.clear("id:memory.hvigor_xmx")?;
+        app.type_text("id:memory.hvigor_xmx", "99999")?;
+        app.wait_for("Enter a heap size between 16 and 65536 MB.")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("text:/Heap sizes must be between 16 and 65536 MB/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("99999")
+        );
+        assert!(app.screen().layout("id:memory.hvigor_xmx.error")?.is_some());
+
+        // Switching pages and returning preserves the raw error context.
+        app.press("id:settings.appearance")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.wait_for("text:/Heap sizes must be between 16 and 65536 MB/")?;
+        app.wait_for("id:settings.memory_settings")?;
+        app.press("id:settings.memory_settings")?;
+        app.wait_for("id:memory.hvigor_xmx")?;
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("99999")
+        );
+        app.wait_for("id:memory.hvigor_xmx.error")?;
+        app.wait_for("Enter a heap size between 16 and 65536 MB.")?;
+
+        // Correcting the value clears the hint and lets Apply persist it.
+        app.clear("id:memory.hvigor_xmx")?;
+        app.type_text("id:memory.hvigor_xmx", "256")?;
+        app.wait_for_gone("id:memory.hvigor_xmx.error", timeout)?;
+        assert!(app.screen().layout("id:memory.hvigor_xmx.error")?.is_none());
+        assert!(app.screen().enabled("id:settings-apply")?);
+        app.press("id:settings-apply")?;
+        app.wait_for("saved-memory 256")?;
+        app.wait_for_gone("id:settings-footer-hint >> text:/Heap sizes/", timeout)?;
+        assert_eq!(
+            app.screen().input_text("id:memory.hvigor_xmx")?,
+            Some("256")
+        );
+        assert!(!app.screen().enabled("id:settings-apply")?);
+        assert!(app.screen().layout("id:memory.hvigor_xmx.error")?.is_none());
         Ok(())
     }
 
