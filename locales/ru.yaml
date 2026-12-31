@@ -2257,6 +2257,8 @@ status:
   ready: "Готово"
   detected_toolchain: "Автопоиск локального SDK и инструментов завершён"
   saved_toolchain: "Настройки SDK и инструментов сохранены в SQLite"
+  saved_settings: "Настройки сохранены в SQLite"
+  saved_settings_and_toolchain: "Настройки, а также SDK и инструменты сохранены в SQLite"
   save_failed: "Ошибка сохранения настроек"
   language_switched: "Язык интерфейса изменён на Русский"
   log_level_switched: "Уровень логирования обновлён и сохранён в SQLite"
