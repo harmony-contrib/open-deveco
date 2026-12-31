@@ -75,13 +75,34 @@ fn add_menu(template: impl Fn() + 'static, group: impl Fn() + 'static) -> impl I
         ))
 }
 
-fn toolbar(
+struct RestoreSpec<D> {
+    label: &'static str,
+    disabled: D,
+    hint: Option<&'static str>,
+}
+
+fn toolbar<D: Fn() -> bool + Copy + 'static>(
     add: impl IntoElement,
     duplicate: impl Fn() + 'static,
     remove: impl Fn() + 'static,
     restore: impl Fn() + 'static,
+    restore_spec: RestoreSpec<D>,
     empty: impl Fn() -> bool + Copy + 'static,
 ) -> View {
+    let RestoreSpec {
+        label,
+        disabled,
+        hint,
+    } = restore_spec;
+    let restore_button = icon_button(Lucide::RotateCcw, tr(label), || false, restore)
+        .test_id("template-restore")
+        .disabled(disabled);
+    let restore_button = match hint {
+        Some(hint) => restore_button
+            .accessibility_description(tr(hint))
+            .tooltip(hint_tooltip(tr(hint))),
+        None => restore_button,
+    };
     row()
         .child(add)
         .child(
@@ -99,15 +120,7 @@ fn toolbar(
             .test_id("template-copy")
             .disabled(empty),
         )
-        .child(
-            icon_button(
-                Lucide::RotateCcw,
-                tr("customization.restore"),
-                || false,
-                restore,
-            )
-            .test_id("template-restore"),
-        )
+        .child(restore_button)
 }
 
 #[derive(Clone, Copy)]
@@ -216,28 +229,7 @@ impl Live {
             .set(i.min(draft(|p| p.live_templates.items.len().saturating_sub(1))));
     }
     fn restore(self) {
-        edit(|p| {
-            for group in LiveTemplates::default().groups {
-                if !p
-                    .live_templates
-                    .groups
-                    .iter()
-                    .any(|existing| existing.name == group.name)
-                {
-                    p.live_templates.groups.push(group);
-                }
-            }
-            for item in LiveTemplates::default().items {
-                if !p
-                    .live_templates
-                    .items
-                    .iter()
-                    .any(|v| v.contexts == item.contexts && v.abbreviation == item.abbreviation)
-                {
-                    p.live_templates.items.push(item);
-                }
-            }
-        });
+        edit(|p| p.live_templates.restore_missing_defaults());
     }
     fn select_group(self, index: usize) {
         self.group.set(index);
@@ -626,6 +618,11 @@ pub(super) fn live() -> impl IntoElement {
             move || current.insert(true),
             move || current.remove(),
             move || current.restore(),
+            RestoreSpec {
+                label: "customization.restore_missing",
+                disabled: move || draft(|p| p.live_templates.has_all_defaults()),
+                hint: Some("customization.restore_hint"),
+            },
             empty,
         ))
         .child(table(current.list(), 168.))
@@ -1257,6 +1254,11 @@ pub(super) fn files() -> impl IntoElement {
                         move || current.insert(true),
                         move || current.remove(),
                         move || current.restore(),
+                        RestoreSpec {
+                            label: "customization.restore",
+                            disabled: || false,
+                            hint: None,
+                        },
                         empty,
                     )),
                 )

@@ -4,8 +4,8 @@ use super::*;
 use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
     CustomizationPreferences, EVERYWHERE_CONTEXT, EditorTint, ExpansionKey, FileTemplate,
-    FileTemplates, LiveTemplate, LiveTemplateGroup, LiveTemplates, TemplateFile, TodoFilter,
-    TodoIcon, TodoRule, TodoRules, valid_template_variables,
+    FileTemplates, LiveTemplate, LiveTemplateGroup, TemplateFile, TodoFilter, TodoIcon, TodoRule,
+    TodoRules, valid_template_variables,
 };
 use std::collections::HashSet;
 mod colors;

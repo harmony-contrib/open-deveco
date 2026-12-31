@@ -492,6 +492,113 @@ fn validation_rejects_duplicate_outputs_and_disallowed_pattern_references() -> R
 }
 
 #[test]
+fn live_template_restore_button_is_scoped_to_missing_defaults() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.wait_for("Draft templates 5")?;
+    assert!(!ui.screen().enabled("id:template-restore")?);
+    assert_eq!(
+        ui.screen().accessibility_description("id:template-restore")?,
+        Some(
+            "Restores only missing default templates. Custom templates, groups, variables, contexts, and edits to existing templates are kept."
+                .to_owned()
+        )
+    );
+
+    // Edit a built-in default's text and variables.
+    ui.clear("id:customization.template_text")?;
+    ui.type_text(
+        "id:customization.template_text",
+        "console.debug($TAG$ $END$)",
+    )?;
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    assert_eq!(ui.screen().input_text("id:variable-name-0")?, Some("TAG"));
+    ui.type_text("id:variable-default-0", "tag")?;
+    ui.press("id:variables-ok")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+
+    // Add a custom group and a custom template with variables and contexts.
+    ui.press("id:template-add")?;
+    ui.wait_for("Template Group…")?;
+    ui.press("Template Group…")?;
+    ui.wait_for("id:customization.group_name")?;
+    ui.type_text("id:customization.group_name", "Logging")?;
+    ui.press("id:template-group-ok")?;
+    ui.wait_for_gone(
+        "id:customization.group_name",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
+    ui.wait_for("Draft templates 6")?;
+    ui.type_text("id:customization.abbreviation", "mylog")?;
+    ui.type_text("id:customization.template_text", "log($VALUE$ $END$)")?;
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    ui.type_text("id:variable-default-0", "v")?;
+    ui.press("id:variables-ok")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft variables VALUE=v")?;
+    ui.press("id:customization.context")?;
+    ui.wait_for("id:context-typescript")?;
+    ui.wait_for("id:context-cpp")?;
+    ui.press("id:context-typescript")?;
+    ui.press("id:context-cpp")?;
+    ui.wait_for("Draft contexts typescript+cpp")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:context-cpp", std::time::Duration::from_secs(1))?;
+    ui.wait_for("C++, TypeScript")?;
+    assert!(!ui.screen().enabled("id:template-restore")?);
+
+    // Removing a built-in enables restore; custom items do not satisfy the
+    // missing default.
+    ui.press("✓  arkrow   ")?;
+    ui.press("id:template-remove")?;
+    ui.wait_for("Draft templates 5")?;
+    assert!(ui.screen().enabled("id:template-restore")?);
+
+    ui.press("id:template-restore")?;
+    ui.wait_for("Draft templates 6")?;
+    assert!(!ui.screen().enabled("id:template-restore")?);
+    ui.wait_for("Draft groups ArkTS|TypeScript|C++|Rust|Logging")?;
+    ui.wait_for(
+        "Draft placements logd@ArkTS|clog@TypeScript|cout@C++|prln@Rust|mylog@Logging|arkrow@ArkTS",
+    )?;
+
+    // The restored default is the only addition; the custom template and the
+    // edited default keep their text, variables and contexts.
+    ui.press("✓  mylog   ")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("log($VALUE$ $END$)")
+    );
+    ui.wait_for("C++, TypeScript")?;
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    assert_eq!(ui.screen().input_text("id:variable-default-0")?, Some("v"));
+    ui.press("id:variables-cancel")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+
+    ui.press("✓  logd   ")?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.template_text")?,
+        Some("console.debug($TAG$ $END$)")
+    );
+    ui.press("id:template-edit-variables")?;
+    ui.wait_for("id:variables-ok")?;
+    assert_eq!(ui.screen().input_text("id:variable-name-0")?, Some("TAG"));
+    assert_eq!(
+        ui.screen().input_text("id:variable-default-0")?,
+        Some("tag")
+    );
+    ui.press("id:variables-cancel")?;
+    ui.wait_for_gone("id:variables-ok", std::time::Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
 fn live_template_add_menu_offers_template_and_named_group() -> Result<(), String> {
     let mut ui = fixture();
     ui.wait_for("id:template-add")?;
