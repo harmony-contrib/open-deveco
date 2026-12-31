@@ -198,7 +198,7 @@
 
 `ProjectService::project_input_error` 和 `create_project` 使用同一套校验规则。前者只检查草稿，后者再次检查并独占创建目标目录。已有文件、目录或链接均会阻止创建，只有成功创建的项目才会加入最近列表。
 
-`NewProjectConfig.options` 中的编译版本和兼容版本写入根构建配置。向导从 SDK 组件清单和本地版本映射读取发行版名称及 API 级别，配置中的 SDK 值保留字符串形式。自定义完整保存路径时，`directory_name` 仅指定最后一级目录名，项目显示名称仍来自包清单。模块名决定模块相对路径、清单和原生库名称。Stage 模型使用 `module.json5` 的 `deviceTypes`。空白模板可为旧版 API 选择 FA 模型，生成 `config.json` 和 JS 页面。指定 Node.js 版本会写入 `.nvmrc`，C++ 标准写入原生编译选项与 CMake，仓颉编译器版本写入 `cjpm.toml`。Rust 模板使用 `ohpm-rs build` 构建原生库。
+`NewProjectConfig.options` 中的编译版本和兼容版本写入根构建配置。向导从 SDK 组件清单和本地版本映射读取发行版名称及 API 级别，配置中的 SDK 值保留字符串形式。自定义完整保存路径时，`directory_name` 仅指定最后一级目录名，项目显示名称仍来自包清单。模块名决定模块相对路径、清单和原生库名称。Stage 模型使用 `module.json5` 的 `deviceTypes`。空白模板可为旧版 API 选择 FA 模型，生成 `config.json` 和 JS 页面。指定 Node.js 版本会写入 `.nvmrc`；原生 C++ 项目选择工具链默认标准时不写入 `cppFlags` 或 `CMAKE_CXX_STANDARD`，显式标准才写入原生编译选项与 CMake；仓颉编译器版本写入 `cjpm.toml`。Rust 模板使用 `ohpm-rs build` 构建原生库。
 
 ### 外部模板清单
 

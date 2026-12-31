@@ -469,7 +469,9 @@ pub(super) fn add_module_with_task(
         NativeCpp => Some(0),
         _ => None,
     };
-    if standard.is_some_and(|level| !matches!(level, 0 | 11 | 14 | 17 | 20 | 23)) {
+    if standard
+        .is_some_and(|level| !open_deveco_core::ProjectOptions::is_supported_cpp_standard(level))
+    {
         return Err(invalid("Unsupported C++ standard"));
     }
     if c.template == AtomicService {

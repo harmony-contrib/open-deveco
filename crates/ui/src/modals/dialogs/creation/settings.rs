@@ -42,11 +42,19 @@ fn devices() -> impl IntoElement {
     row
 }
 
+fn cpp_standard_label(level: u8) -> SharedString {
+    if level == ProjectOptions::CPP_STANDARD_DEFAULT {
+        nsh_core::t!("cross_wizard.cpp_default").into()
+    } else {
+        format!("C++{level}").into()
+    }
+}
+
 fn cpp_std_field() -> impl IntoElement {
-    let items = [11, 14, 17, 20, 23]
+    let items = ProjectOptions::CPP_STANDARD_CHOICES
         .into_iter()
         .map(|level| {
-            menu_action(format!("C++{level}"), move || {
+            menu_action(cpp_standard_label(level), move || {
                 edit(|c| c.options.cpp_std = level)
             })
             .into_element()
@@ -54,11 +62,7 @@ fn cpp_std_field() -> impl IntoElement {
         .collect();
     crate::controls::config_menu_with_test_id(
         Lucide::Code,
-        move || {
-            draft()
-                .with(|s| format!("C++{}", s.config.options.cpp_std))
-                .into()
-        },
+        move || draft().with(|s| cpp_standard_label(s.config.options.cpp_std)),
         || px(220.),
         Some("wizard-cpp-std"),
         items,
