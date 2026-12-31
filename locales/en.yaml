@@ -2272,6 +2272,7 @@ status:
   opened_file: "Opened file: "
   saved_file: "Saved file: "
   save_file_failed: "Save failed"
+  encoding_pending: "Save to write changes"
   collapsed_all: "Collapsed all folders"
   located_file: "Located file: "
   closed_other_tabs: "Closed other tabs"

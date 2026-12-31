@@ -2989,7 +2989,7 @@ fn disk_candidate_paths(
         .map(|file| {
             (
                 file.full_path.clone(),
-                super::format::encoding_for(s, &file.full_path),
+                super::format::disk_encoding_for(s, &file.full_path),
             )
         })
         .collect()

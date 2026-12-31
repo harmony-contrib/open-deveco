@@ -154,6 +154,10 @@ pub(crate) fn has_disk_baseline(path: &Path) -> bool {
     disk_sync().is_some_and(|d| d.with_untracked(|d| d.baselines.contains_key(path)))
 }
 
+pub(super) fn disk_baseline(path: &Path) -> Option<SharedString> {
+    disk_sync().and_then(|d| d.with_untracked(|d| d.baselines.get(path).cloned()))
+}
+
 pub(crate) fn pane_disk_conflict(split: impl Into<GroupId>) -> Option<(PathBuf, SharedString)> {
     let group = split.into();
     let (path, dirty) = state().with(|s| {
@@ -324,6 +328,7 @@ pub(super) fn apply_disk_reload(
     let next_shared: SharedString = disk_text.clone().into();
     file.content = Some(next_shared.clone());
     file.dirty = false;
+    super::format::discard_pending_encoding(&mut s.formats, &path);
     let media =
         open_deveco_core::MediaKind::from_path(&path).is_some() || analysis::is_package(&path);
     if !media && let Err(err) = services.lsp.change_document(&path, language, &disk_text) {
@@ -371,7 +376,9 @@ pub(super) fn reconcile_disk_file(
         );
     }
     if file.content.as_deref() == Some(disk_text.as_str()) {
-        if let Some(f) = s.files.get_mut(idx) {
+        if !super::format::has_pending_encoding(&s.formats, &path)
+            && let Some(f) = s.files.get_mut(idx)
+        {
             f.dirty = false;
         }
         disk_ops.push(DiskSyncOp::Baseline(path, disk_text.into()));
@@ -399,7 +406,7 @@ fn prepare_save_conflict(idx: usize, requested: Option<&SharedString>) -> Option
         Some((
             file.full_path.clone(),
             file.path.to_string(),
-            super::format::encoding_for(s, &file.full_path),
+            super::format::disk_encoding_for(s, &file.full_path),
             baseline,
             memory_text,
         ))
@@ -428,7 +435,7 @@ fn prepare_save_conflict(idx: usize, requested: Option<&SharedString>) -> Option
 
 pub(crate) fn resolve_disk_conflict_reload(path: &Path) {
     let services = app_services();
-    let encoding = state().with_untracked(|s| super::format::encoding_for(s, path));
+    let encoding = state().with_untracked(|s| super::format::disk_encoding_for(s, path));
     let disk_text = match read_disk_text_with_encoding(&services, encoding, path) {
         Ok(text) => text,
         Err(err) => {
@@ -488,7 +495,7 @@ pub(crate) fn resolve_disk_conflict_overwrite(path: &Path) {
     let Some((idx, label, memory_text, encoding, expected_disk)) = state().with_untracked(|s| {
         let idx = s.files.iter().position(|f| f.full_path == path)?;
         let file = &s.files[idx];
-        let encoding = super::format::encoding_for(s, path);
+        let encoding = super::format::disk_encoding_for(s, path);
         let memory = modal_info
             .as_ref()
             .filter(|(m, _)| !m.is_empty() || file.content.is_none())
@@ -585,7 +592,7 @@ pub(crate) fn open_disk_conflict_compare(path: &Path) {
                 })
             })
             .unwrap_or_default();
-        (mem, super::format::encoding_for(s, path), disk)
+        (mem, super::format::disk_encoding_for(s, path), disk)
     });
     let disk_text =
         read_disk_text_with_encoding(&services, encoding, path).unwrap_or(fallback_disk);
@@ -1190,7 +1197,7 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
         }
         Some((
             entry.full_path.clone(),
-            super::format::encoding_for(s, &entry.full_path),
+            super::format::disk_encoding_for(s, &entry.full_path),
             needs_load,
         ))
     });
@@ -2942,6 +2949,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
                 media,
             )
         };
+        super::format::clear_encoding_only_dirty(&mut s.formats, &full_path);
         bp_sync = super::debug::migrate_breakpoints_on_edit(
             s,
             &full_path,
@@ -3108,6 +3116,7 @@ fn write_file_inner(
         };
         match write_res {
             Ok(()) => {
+                super::format::mark_saved(&mut s.formats, &full_path);
                 if let Some(history) = s.plugin_undo.as_mut() {
                     history.saved(&full_path, &snapshot);
                 }
@@ -3591,7 +3600,7 @@ pub fn reload_all_from_disk() {
                     (
                         i,
                         f.full_path.clone(),
-                        super::format::encoding_for(s, &f.full_path),
+                        super::format::disk_encoding_for(s, &f.full_path),
                     )
                 })
                 .collect()
@@ -4830,6 +4839,240 @@ mod tab_tests {
         app.wait_for("Run Language Store Check")?;
         app.press("Run Language Store Check")?;
         app.wait_for("language-store-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn encoding_only_conversion_is_dirty_and_saves_utf16_bytes_after_close_prompt()
+    -> Result<(), String> {
+        use open_deveco_core::{FileEncoding, LanguageId};
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Fixture {
+            root: PathBuf,
+            file: PathBuf,
+        }
+        static FIXTURE: Mutex<Option<Fixture>> = Mutex::new(None);
+        struct ClearFixture;
+        impl Drop for ClearFixture {
+            fn drop(&mut self) {
+                *FIXTURE.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearFixture;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("sample.txt");
+        let sample = "alpha\nbeta\n";
+        let original = sample.as_bytes().to_vec();
+        std::fs::write(&file, &original).unwrap();
+        *FIXTURE.lock().unwrap() = Some(Fixture {
+            root: root.clone(),
+            file: file.clone(),
+        });
+
+        let mut expected = vec![0xFF, 0xFE];
+        for unit in sample.encode_utf16() {
+            expected.extend_from_slice(&unit.to_le_bytes());
+        }
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let fixture = FIXTURE.lock().unwrap().clone().unwrap();
+            state().update(|s| {
+                s.screen = AppScreen::Workspace;
+                s.project.root = fixture.root.clone();
+                s.project.name = "encoding-test".into();
+                s.files = vec![FileEntry {
+                    full_path: fixture.file.clone(),
+                    path: "sample.txt".into(),
+                    display_name: "sample.txt".into(),
+                    language: LanguageId::PlainText,
+                    content: Some("alpha\nbeta\n".into()),
+                    dirty: false,
+                    pinned: false,
+                }];
+                s.open_tabs = vec![0];
+                s.active_file_index = Some(0);
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    crate::controls::secondary_button("Convert", || {
+                        crate::store::format::convert_to_encoding(FileEncoding::Utf16Le);
+                    })
+                    .test_id("enc-convert"),
+                )
+                .child(
+                    crate::controls::secondary_button("Close", || close_tab(0))
+                        .test_id("enc-close"),
+                )
+                .child(
+                    crate::controls::secondary_button("Reopen", crate::store::groups::reopen_tab)
+                        .test_id("enc-reopen"),
+                )
+                .child(
+                    text(move || {
+                        let dirty = active_file_index().is_some_and(is_tab_dirty);
+                        let content: String = active_content().as_str().replace('\n', "\\n");
+                        format!(
+                            "tabs={:?} dirty={dirty} enc={} content={}",
+                            open_tabs(),
+                            crate::store::format::encoding().label(),
+                            content
+                        )
+                    })
+                    .test_id("enc-state"),
+                )
+                .child(text(status_message))
+                .child(when(
+                    crate::editor::close::is_open,
+                    crate::editor::close::dialog,
+                ))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("tabs=[0] dirty=false enc=UTF-8 content=alpha\\nbeta\\n")?;
+
+        app.press("id:enc-convert")?;
+        app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        app.wait_for("text:/Save to write changes/")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        app.press("id:enc-close")?;
+        app.wait_for("id:close-dirty")?;
+        app.wait_for("id:close-cancel")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        app.press("id:close-cancel")?;
+        app.wait_for_gone("id:close-dirty", std::time::Duration::from_secs(1))?;
+        app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        app.press("id:enc-close")?;
+        app.wait_for("id:close-save")?;
+        app.press("id:close-save")?;
+        app.wait_for_gone("id:close-dirty", std::time::Duration::from_secs(1))?;
+        app.wait_for(r"text:/^tabs=\[\]/")?;
+        app.wait_for("Saved file: sample.txt")?;
+        assert_eq!(std::fs::read(&file).unwrap(), expected);
+
+        app.press("id:enc-reopen")?;
+        app.wait_for("tabs=[0] dirty=false enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        Ok(())
+    }
+
+    #[test]
+    fn encoding_conversion_save_failure_keeps_pending_document_and_cancel_close()
+    -> Result<(), String> {
+        use open_deveco_core::{FileEncoding, LanguageId};
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Fixture {
+            root: PathBuf,
+            file: PathBuf,
+        }
+        static FIXTURE: Mutex<Option<Fixture>> = Mutex::new(None);
+        struct ClearFixture;
+        impl Drop for ClearFixture {
+            fn drop(&mut self) {
+                *FIXTURE.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearFixture;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("sample.txt");
+        std::fs::write(&file, "alpha\nbeta\n").unwrap();
+        *FIXTURE.lock().unwrap() = Some(Fixture {
+            root: root.clone(),
+            file: file.clone(),
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let fixture = FIXTURE.lock().unwrap().clone().unwrap();
+            state().update(|s| {
+                s.screen = AppScreen::Workspace;
+                s.project.root = fixture.root.clone();
+                s.project.name = "encoding-failure-test".into();
+                s.files = vec![FileEntry {
+                    full_path: fixture.file.clone(),
+                    path: "sample.txt".into(),
+                    display_name: "sample.txt".into(),
+                    language: LanguageId::PlainText,
+                    content: Some("alpha\nbeta\n".into()),
+                    dirty: false,
+                    pinned: false,
+                }];
+                s.open_tabs = vec![0];
+                s.active_file_index = Some(0);
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    crate::controls::secondary_button("Convert", || {
+                        crate::store::format::convert_to_encoding(FileEncoding::Utf16Le);
+                    })
+                    .test_id("enc-fail-convert"),
+                )
+                .child(
+                    crate::controls::secondary_button("Close", || close_tab(0))
+                        .test_id("enc-fail-close"),
+                )
+                .child(
+                    text(move || {
+                        let dirty = active_file_index().is_some_and(is_tab_dirty);
+                        let content: String = active_content().as_str().replace('\n', "\\n");
+                        format!(
+                            "tabs={:?} dirty={dirty} enc={} content={}",
+                            open_tabs(),
+                            crate::store::format::encoding().label(),
+                            content
+                        )
+                    })
+                    .test_id("enc-fail-state"),
+                )
+                .child(text(status_message))
+                .child(when(
+                    crate::editor::close::is_open,
+                    crate::editor::close::dialog,
+                ))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("tabs=[0] dirty=false enc=UTF-8 content=alpha\\nbeta\\n")?;
+        app.press("id:enc-fail-convert")?;
+        app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        app.press("id:enc-fail-close")?;
+        app.wait_for("id:close-save")?;
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        app.press("id:close-save")?;
+        app.wait_for("text:/Save failed/")?;
+        app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        app.wait_for("id:close-cancel")?;
+        assert!(file.is_dir());
+        app.press("id:close-cancel")?;
+        app.wait_for_gone("id:close-dirty", std::time::Duration::from_secs(1))?;
+        app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
         Ok(())
     }
 }

@@ -2272,6 +2272,7 @@ status:
   opened_file: "Открыт файл: "
   saved_file: "Файл сохранён: "
   save_file_failed: "Ошибка сохранения файла"
+  encoding_pending: "Сохраните, чтобы записать изменения"
   collapsed_all: "Все каталоги свёрнуты"
   located_file: "Файл показан: "
   closed_other_tabs: "Остальные вкладки закрыты"
