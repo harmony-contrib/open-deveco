@@ -7,6 +7,7 @@ mod db;
 mod diagnostics;
 mod editor_support;
 mod git;
+mod inspection_profile;
 mod kit;
 mod manifest;
 mod migration;
@@ -723,6 +724,19 @@ impl ProjectService for ProjectManager {
         settings: &open_deveco_core::PortableIdeSettings,
     ) -> CoreResult<()> {
         portable_settings::write(path, settings)
+    }
+    fn read_inspection_profile(
+        &self,
+        path: &Path,
+    ) -> CoreResult<open_deveco_core::InspectionProfileDocument> {
+        inspection_profile::read(path)
+    }
+    fn write_inspection_profile(
+        &self,
+        path: &Path,
+        profile: &open_deveco_core::InspectionProfileDocument,
+    ) -> CoreResult<()> {
+        inspection_profile::write(path, profile)
     }
     fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
         self.db.save_preferences(prefs)?;

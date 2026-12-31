@@ -81,6 +81,8 @@
 
 主题文件必须是用户指定的绝对路径，扩展名为 `.json`，上限为 256 KiB。服务拒绝符号链接和非普通文件。导出时先校验整份文档，再将同目录的临时文件原子替换到指定位置。`cssVars` 只识别内置明暗配色角色以及 `editor-*`、`terminal-*` 独立表面角色，`syntax` 接受已知捕获名称及其 `function.method` 等分段作用域，`ansi` 接受 16 或 256 项。仅含未知角色或语法作用域且没有其他可识别设置的文件会被拒绝并报告未知键；同时含合法与未知键的文件按合法键生效。导入或热重载失败时，应用保留上一次有效文件与配色。配色字段与示例见[主题和配色方案](module-ui.md#主题和配色方案)。
 
+检查方案文件沿用相同的交换约束：`ProjectService::read_inspection_profile` 与 `write_inspection_profile` 只接受用户选择的绝对 `.json` 路径、256 KiB 以内的常规文件，拒绝符号链接，导出先校验 `InspectionProfileDocument` 再原子替换目标文件。读取失败、未知格式标签、版本不符、未知字段或无效规则作用域都会返回错误，由界面预览对话框显示且不修改已保存方案。
+
 `ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。每个工程服务按需缓存 Git 可执行文件、代理与拉取策略。保存偏好后，各窗口的下一次 Git 操作会从各自的配置库重新读取这些设置。环境变量只传递给子进程。
 
 [工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。快照同时包含工程构建模式的 `build_mode_options`、模块级 `buildOption` 和目标的 `source`/`resource`/`runtimeOS`/`config.deviceType`；保存时仅更新发生变化的字段，保留未知字段、注释与原有格式。

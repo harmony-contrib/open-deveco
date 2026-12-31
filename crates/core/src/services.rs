@@ -1188,6 +1188,25 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("write_ide_settings"))
     }
+    /// Read one bounded inspection profile JSON document for preview.
+    fn read_inspection_profile(
+        &self,
+        _path: &Path,
+    ) -> CoreResult<crate::InspectionProfileDocument> {
+        Err(crate::CoreError::NotImplemented(
+            "inspection profile import",
+        ))
+    }
+    /// Export one validated inspection profile JSON document to a chosen file.
+    fn write_inspection_profile(
+        &self,
+        _path: &Path,
+        _profile: &crate::InspectionProfileDocument,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "inspection profile export",
+        ))
+    }
     fn save_preferences(&self, _prefs: &crate::IdePreferences) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("IDE preferences"))
     }

@@ -260,6 +260,38 @@ impl ProjectService for FallbackStub {
         let _ = prefs;
         Ok(())
     }
+    fn read_inspection_profile(
+        &self,
+        path: &Path,
+    ) -> CoreResult<open_deveco_core::InspectionProfileDocument> {
+        #[cfg(test)]
+        {
+            let source = std::fs::read_to_string(path)
+                .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+            open_deveco_core::InspectionProfileDocument::parse_json(&source)
+        }
+        #[cfg(not(test))]
+        {
+            let _ = path;
+            Err(CoreError::NotImplemented("inspection profile import"))
+        }
+    }
+    fn write_inspection_profile(
+        &self,
+        path: &Path,
+        document: &open_deveco_core::InspectionProfileDocument,
+    ) -> CoreResult<()> {
+        #[cfg(test)]
+        {
+            std::fs::write(path, document.to_json()?)
+                .map_err(|error| CoreError::InvalidInput(error.to_string()))
+        }
+        #[cfg(not(test))]
+        {
+            let _ = (path, document);
+            Err(CoreError::NotImplemented("inspection profile export"))
+        }
+    }
     fn load_bookmarks(&self, root: &Path) -> CoreResult<Vec<Bookmark>> {
         #[cfg(test)]
         let result = Ok(nsh_core::element::global::<FallbackBookmarks>()
