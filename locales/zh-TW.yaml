@@ -1417,6 +1417,7 @@ workbench:
   export: "匯出按鍵對應"
   exported: "按鍵對應已匯出"
   no_match: "沒有動作使用此快速鍵"
+  no_matches: "沒有符合的內建命令、擴充動作或快速鍵。請清除篩選，或按下快速鍵組合尋找動作。"
   saved: "按鍵對應已儲存"
   pending: "按鍵對應變更待套用，請點選套用或確定儲存"
   show_system_conflicts: "顯示與系統快速鍵衝突的動作"
