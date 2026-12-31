@@ -221,6 +221,15 @@ impl TabPosition {
         matches!(self, Self::None)
     }
 }
+/// Where an editor tab renders its close button. `None` hides the button while
+/// keeping tab closure available from the context menu and shortcuts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseButtonPosition {
+    Left,
+    #[default]
+    Right,
+    None,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabPolicy {
     #[default]
@@ -242,6 +251,7 @@ pub struct EditorTabs {
     pub after_close: AfterClose,
     pub layout: TabsLayout,
     pub position: TabPosition,
+    pub close_button_position: CloseButtonPosition,
     pub icons: bool,
     pub extensions: bool,
     pub parent_on_duplicate: bool,
@@ -282,6 +292,7 @@ impl Default for EditorTabs {
             after_close: AfterClose::Right,
             layout: TabsLayout::Scroll,
             position: TabPosition::Top,
+            close_button_position: CloseButtonPosition::Right,
             icons: true,
             extensions: true,
             parent_on_duplicate: true,
@@ -597,7 +608,25 @@ mod tests {
         assert!(options.sticky_lines.enabled);
         assert_eq!(options.sticky_lines.max_lines, 5);
         assert_eq!(options.editor_tabs.position, TabPosition::Top);
+        assert_eq!(
+            options.editor_tabs.close_button_position,
+            CloseButtonPosition::Right
+        );
         assert_eq!(options.editor_tabs.limit, 30);
+        let legacy_tabs: EditorTabs = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            legacy_tabs.close_button_position,
+            CloseButtonPosition::Right
+        );
+        for value in [
+            CloseButtonPosition::Left,
+            CloseButtonPosition::Right,
+            CloseButtonPosition::None,
+        ] {
+            let encoded = serde_json::to_string(&value).unwrap();
+            let decoded: CloseButtonPosition = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, value);
+        }
         assert!(options.valid());
         assert!(options.editorconfig);
         assert!(options.detect_indent);
