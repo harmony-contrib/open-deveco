@@ -451,16 +451,54 @@ pub(crate) fn cancel_encoding_reload() {
     reload_prompt().set(EncodingReloadState(None));
 }
 
+#[derive(Debug)]
+enum EncodingReloadError {
+    Io(std::io::Error),
+    NotOpen,
+}
+
+impl EncodingReloadError {
+    fn message(&self, file: &str) -> String {
+        match self {
+            Self::Io(error) => reload_io_failed(file, error),
+            Self::NotOpen => {
+                nsh_core::t!("editor.reload_encoding_missing", file = file).to_string()
+            }
+        }
+    }
+}
+
+fn reload_io_failed(file: &str, error: &std::io::Error) -> String {
+    let detail = error.to_string();
+    let reason = match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            nsh_core::t!("editor.reload_encoding_not_found").to_string()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            nsh_core::t!("editor.reload_encoding_permission_denied").to_string()
+        }
+        std::io::ErrorKind::IsADirectory => {
+            nsh_core::t!("editor.reload_encoding_not_file").to_string()
+        }
+        _ => detail.clone(),
+    };
+    let error = if reason == detail {
+        detail
+    } else {
+        format!("{reason} ({detail})")
+    };
+    nsh_core::t!("editor.reload_encoding_failed", file = file, error = error).to_string()
+}
+
 fn fail_encoding_reload(error: String) {
     reload_prompt().update(|state| {
         if let Some(prompt) = state.0.as_mut() {
-            prompt.error = Some(error);
+            prompt.error = Some(error.clone());
         }
     });
-}
-
-fn reload_failed(error: impl std::fmt::Display) -> String {
-    nsh_core::t!("editor.reload_encoding_failed", error = error).to_string()
+    state().update(|s| {
+        s.status_message = super::StatusText::Custom(error.into());
+    });
 }
 
 fn request_encoding_reload(target: EncodingReloadTarget) {
@@ -485,8 +523,8 @@ fn request_encoding_reload(target: EncodingReloadTarget) {
             target,
             error: None,
         })));
-    } else {
-        let _ = apply_encoding_reload(&path, target);
+    } else if let Err(error) = apply_encoding_reload(&path, target) {
+        fail_encoding_reload(error.message(&file));
     }
 }
 
@@ -510,14 +548,14 @@ pub(crate) fn resolve_encoding_reload(save: bool) {
             .iter()
             .position(|entry| entry.full_path == prompt.path)
     }) else {
-        fail_encoding_reload(nsh_core::t!("editor.reload_encoding_missing").to_string());
+        fail_encoding_reload(EncodingReloadError::NotOpen.message(&prompt.file));
         return;
     };
     if save {
         // Keep an unreadable file from clearing the dirty marker: the reload
         // cannot proceed without reading the file back.
         if let Err(error) = std::fs::read(&prompt.path) {
-            fail_encoding_reload(reload_failed(error));
+            fail_encoding_reload(EncodingReloadError::Io(error).message(&prompt.file));
             return;
         }
         if !super::editor::save_for_encoding_reload(index) {
@@ -525,32 +563,34 @@ pub(crate) fn resolve_encoding_reload(save: bool) {
                 cancel_encoding_reload();
                 return;
             }
+            let save_failed =
+                nsh_core::t!("editor.reload_encoding_save_failed", file = prompt.file).to_string();
             let message = super::status_message().to_string();
             fail_encoding_reload(if message.is_empty() {
-                nsh_core::t!("editor.reload_encoding_save_failed").to_string()
+                save_failed
             } else {
-                message
+                format!("{save_failed} ({message})")
             });
             return;
         }
     }
     match apply_encoding_reload(&prompt.path, prompt.target) {
         Ok(()) => cancel_encoding_reload(),
-        Err(error) => fail_encoding_reload(reload_failed(error)),
+        Err(error) => fail_encoding_reload(error.message(&prompt.file)),
     }
 }
 
 fn apply_encoding_reload(
     path: &std::path::Path,
     target: EncodingReloadTarget,
-) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+) -> Result<(), EncodingReloadError> {
+    let bytes = std::fs::read(path).map_err(EncodingReloadError::Io)?;
     let resolved = target.resolve(&bytes);
     let decoded = decode_bytes(&bytes, resolved);
     let Some(index) =
         state().with_untracked(|s| s.files.iter().position(|entry| entry.full_path == path))
     else {
-        return Ok(());
+        return Err(EncodingReloadError::NotOpen);
     };
     let services = crate::services::app_services();
     let mut disk_ops = Vec::new();
@@ -1492,6 +1532,25 @@ mod reload_tests {
         cancel_encoding_reload();
     }
 
+    fn status_text() -> String {
+        crate::store::status_message().to_string()
+    }
+
+    fn assert_reload_error(error: &str, file: &str, reason: &str) {
+        assert!(
+            error.contains(file),
+            "error should identify {file}: {error}"
+        );
+        assert!(
+            error.contains("Could not reload"),
+            "error should say reload failed: {error}"
+        );
+        assert!(
+            error.contains(reason),
+            "error should explain {reason}: {error}"
+        );
+    }
+
     fn run_store_checks() {
         let root = RELOAD_TEST_ROOT
             .lock()
@@ -1500,6 +1559,22 @@ mod reload_tests {
             .expect("reload store test root");
         let a_path = root.join("A.ets");
         let b_path = root.join("B.ets");
+
+        // OS errors get a friendly reason while keeping the underlying detail.
+        let not_found = reload_io_failed(
+            "A.ets",
+            &std::io::Error::new(std::io::ErrorKind::NotFound, "gone"),
+        );
+        assert_reload_error(&not_found, "A.ets", "File not found");
+        assert!(not_found.contains("gone"));
+        let denied = reload_io_failed(
+            "A.ets",
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked"),
+        );
+        assert_reload_error(&denied, "A.ets", "Permission denied");
+        assert!(denied.contains("locked"));
+        let not_open = EncodingReloadError::NotOpen.message("A.ets");
+        assert!(not_open.contains("A.ets") && not_open.contains("no longer open"));
 
         // Dirty reload prompts; cancel and read failures preserve content,
         // dirty state and encoding options.
@@ -1534,7 +1609,9 @@ mod reload_tests {
         );
         resolve_encoding_reload(false);
         let prompt = encoding_reload_prompt().expect("read failure keeps prompt");
-        assert!(prompt.error.is_some());
+        let error = prompt.error.expect("read failure reports error");
+        assert_reload_error(&error, "A.ets", "File not found");
+        assert_reload_error(&status_text(), "A.ets", "File not found");
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
             assert!(s.files[0].dirty);
@@ -1545,14 +1622,114 @@ mod reload_tests {
         reload_auto_encoding();
         resolve_encoding_reload(true);
         let prompt = encoding_reload_prompt().expect("failed pre-read keeps prompt");
-        assert!(prompt.error.is_some());
+        let error = prompt.error.expect("failed pre-read reports error");
+        assert_reload_error(&error, "A.ets", "File not found");
+        assert_reload_error(&status_text(), "A.ets", "File not found");
         assert!(!a_path.exists());
         state().with_untracked(|s| {
             assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
             assert!(s.files[0].dirty);
             assert!(!s.formats.contains_key(&a_path));
         });
+
+        // Restoring the file lets the still-open prompt complete the reload.
+        std::fs::write(&a_path, "restored\n").unwrap();
+        resolve_encoding_reload(true);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf8)
+            );
+        });
+        assert!(status_text().contains("Reload"));
         cancel_encoding_reload();
+
+        // Clean reloads report read failures with the file and reason while
+        // preserving the buffer, encoding selection and clean state.
+        std::fs::write(
+            &a_path,
+            encode_bytes("clean\n", FileEncoding::Utf16Le).unwrap(),
+        )
+        .unwrap();
+        seed(
+            &root,
+            vec![(a_path.clone(), "clean\n", false)],
+            0,
+            vec![(a_path.clone(), FileEncoding::Utf16Le)],
+        );
+        std::fs::remove_file(&a_path).unwrap();
+        reload_with_encoding(FileEncoding::Gbk);
+        assert!(!encoding_reload_open());
+        assert_reload_error(&status_text(), "A.ets", "File not found");
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("clean\n"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf16Le)
+            );
+        });
+        state().update(|s| s.status_message = super::super::StatusText::Key("status.ready"));
+        reload_auto_encoding();
+        assert!(!encoding_reload_open());
+        assert_reload_error(&status_text(), "A.ets", "File not found");
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("clean\n"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf16Le)
+            );
+        });
+
+        // An unreadable path (here a directory) is reported and leaves state
+        // intact; restoring a readable file recovers both manual and auto loads.
+        std::fs::create_dir(&a_path).unwrap();
+        reload_with_encoding(FileEncoding::Gbk);
+        let error = status_text();
+        assert!(
+            error.contains("A.ets"),
+            "error should identify A.ets: {error}"
+        );
+        assert!(
+            error.contains("Could not reload"),
+            "error should report failure: {error}"
+        );
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("clean\n"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf16Le)
+            );
+        });
+        std::fs::remove_dir(&a_path).unwrap();
+        std::fs::write(&a_path, encode_bytes("恢复\n", FileEncoding::Gbk).unwrap()).unwrap();
+        reload_with_encoding(FileEncoding::Gbk);
+        assert!(!encoding_reload_open());
+        assert!(status_text().contains("Reload"));
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("恢复\n"));
+            assert!(!s.files[0].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Gbk)
+            );
+        });
+        state().update(|s| s.status_message = super::super::StatusText::Key("status.ready"));
+        reload_auto_encoding();
+        assert!(!encoding_reload_open());
+        assert!(status_text().contains("Reload"));
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("恢复\n"));
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Gb18030)
+            );
+        });
 
         // Clean reloads still apply the chosen encoding and auto detection.
         std::fs::write(&a_path, encode_bytes("中文A\n", FileEncoding::Gbk).unwrap()).unwrap();
