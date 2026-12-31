@@ -5305,4 +5305,223 @@ mod tab_tests {
         app.wait_for("encoding-save-ok")?;
         Ok(())
     }
+
+    #[test]
+    fn bom_toggle_respects_encoding_and_writes_matching_bytes() -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, FileEncoding, LanguageId};
+        use std::sync::{Arc, Mutex};
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+        #[derive(Clone)]
+        struct Ctx {
+            root: PathBuf,
+            file: PathBuf,
+        }
+        static CTX: Mutex<Option<Ctx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("sample.txt");
+        let sample = "中文\n";
+        let original = sample.as_bytes().to_vec();
+        std::fs::write(&file, &original).unwrap();
+        let original_services = app_services();
+        let _restore = Restore(original_services.clone());
+        set_app_services(AppServices {
+            project: Arc::new(DiskProject(Mutex::new(None))),
+            ..original_services
+        });
+        *CTX.lock().unwrap() = Some(Ctx {
+            root: root.clone(),
+            file: file.clone(),
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            state().update(|s| {
+                s.screen = AppScreen::Workspace;
+                s.project.root = ctx.root.clone();
+                s.project.name = "bom-menu-test".into();
+                s.files = vec![FileEntry {
+                    full_path: ctx.file.clone(),
+                    path: "sample.txt".into(),
+                    display_name: "sample.txt".into(),
+                    language: LanguageId::PlainText,
+                    content: Some("中文\n".into()),
+                    dirty: false,
+                    pinned: false,
+                }];
+                s.open_tabs = vec![0];
+                s.active_file_index = Some(0);
+            });
+            let convert =
+                |encoding: FileEncoding| move || super::format::convert_to_encoding(encoding);
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button(
+                                "Toggle BOM",
+                                super::format::toggle_bom,
+                            )
+                            .test_id("bom-toggle"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Save", save_active_file)
+                                .test_id("bom-save"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Set Latin", || {
+                                update_active_content("café\n".into());
+                            })
+                            .test_id("bom-latin"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("GBK", convert(FileEncoding::Gbk))
+                                .test_id("bom-enc-gbk"),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                "UTF16LE",
+                                convert(FileEncoding::Utf16Le),
+                            )
+                            .test_id("bom-enc-utf16le"),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                "UTF16BE",
+                                convert(FileEncoding::Utf16Be),
+                            )
+                            .test_id("bom-enc-utf16be"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("UTF8", convert(FileEncoding::Utf8))
+                                .test_id("bom-enc-utf8"),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                "ISO",
+                                convert(FileEncoding::Iso88591),
+                            )
+                            .test_id("bom-enc-iso"),
+                        ),
+                )
+                .child(view().test_id("bom-state").child(text(|| {
+                    let dirty = active_file_index().is_some_and(is_tab_dirty);
+                    format!(
+                        "BOM state enc={} dirty={dirty}",
+                        super::format::encoding().label()
+                    )
+                })))
+                .child(text(status_message))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        let utf8_bom = [&[0xEF, 0xBB, 0xBF][..], original.as_slice()].concat();
+        let gbk = vec![0xD6, 0xD0, 0xCE, 0xC4, 0x0A];
+        let mut utf16_le = vec![0xFF, 0xFE];
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for unit in sample.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+            utf16_be.extend_from_slice(&unit.to_be_bytes());
+        }
+
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=false")?;
+
+        // UTF-8 can add and remove a UTF-8 BOM; disk changes only on save.
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 BOM dirty=true")?;
+        app.wait_for("text:/Save to write changes/")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 BOM dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf8_bom);
+
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=true")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf8_bom);
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        // GBK has no BOM action and must stay GBK; saved bytes are GBK.
+        app.press("id:bom-enc-gbk")?;
+        app.wait_for("id:bom-state >> BOM state enc=GBK dirty=true")?;
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=GBK dirty=true")?;
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=GBK dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), gbk);
+
+        // UTF-16 LE/BE keep their intrinsic BOM and never switch to UTF-8.
+        app.press("id:bom-enc-utf16le")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 LE dirty=true")?;
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 LE dirty=true")?;
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 LE dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf16_le);
+
+        app.press("id:bom-enc-utf16be")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 BE dirty=true")?;
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 BE dirty=true")?;
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-16 BE dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf16_be);
+
+        // Adding BOM to a pending UTF-8 conversion keeps it pending until save.
+        app.press("id:bom-enc-utf8")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=true")?;
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 BOM dirty=true")?;
+        app.wait_for("text:/Save to write changes/")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf16_be);
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 BOM dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), utf8_bom);
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=true")?;
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        // ISO-8859-1 has no BOM action and writes Latin-1 bytes.
+        app.press("id:bom-latin")?;
+        app.wait_for("id:bom-state >> BOM state enc=UTF-8 dirty=true")?;
+        app.press("id:bom-enc-iso")?;
+        app.wait_for("id:bom-state >> BOM state enc=ISO-8859-1 dirty=true")?;
+        app.press("id:bom-toggle")?;
+        app.wait_for("id:bom-state >> BOM state enc=ISO-8859-1 dirty=true")?;
+        app.press("id:bom-save")?;
+        app.wait_for("id:bom-state >> BOM state enc=ISO-8859-1 dirty=false")?;
+        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xE9\n");
+        Ok(())
+    }
 }

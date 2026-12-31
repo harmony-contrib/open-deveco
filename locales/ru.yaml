@@ -711,6 +711,8 @@ navigation:
   encoding: "Кодировка файла"
   add_bom: "Добавить BOM"
   remove_bom: "Удалить BOM"
+  bom_intrinsic: "%{encoding} всегда содержит BOM"
+  bom_unsupported: "BOM не поддерживается для %{encoding}"
   indent: "Определение отступов"
   indent_source: "Источник: %{source}"
   indent_priority: "Приоритет: переопределение файла > язык/общие настройки > EditorConfig > определение по содержимому > значение по умолчанию"

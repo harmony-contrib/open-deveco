@@ -367,6 +367,119 @@ fn configure_indents_hint() -> SharedString {
         .unwrap_or_default()
 }
 
+fn bom_intrinsic_label() -> SharedString {
+    nsh_core::t!(
+        "navigation.bom_intrinsic",
+        encoding = format::encoding().label()
+    )
+    .into()
+}
+fn bom_unsupported_label() -> SharedString {
+    nsh_core::t!(
+        "navigation.bom_unsupported",
+        encoding = format::encoding().label()
+    )
+    .into()
+}
+fn encoding_menu() -> impl IntoElement {
+    popup_menu()
+        .placement(Placement::Top)
+        .trigger(dropdown_trigger(
+            || format::encoding().label().into(),
+            "status-encoding",
+            "navigation.encoding",
+        ))
+        .child(heading("navigation.encoding"))
+        .child(icon_menu_action(
+            Some(Lucide::Sparkles),
+            tr("inline.auto"),
+            None,
+            format::reload_auto_encoding,
+        ))
+        .child(menu_divider())
+        .child(context_submenu(
+            Some(Lucide::RefreshCw),
+            tr("navigation.reload"),
+            FileEncoding::ALL.into_iter().map(|enc| {
+                context_menu_radio_action(
+                    move || format::encoding() == enc,
+                    enc.label(),
+                    None,
+                    || false,
+                    move || format::reload_with_encoding(enc),
+                )
+                .into_element()
+            }),
+        ))
+        .child(context_submenu(
+            Some(Lucide::FileCode),
+            tr("navigation.convert"),
+            FileEncoding::ALL.into_iter().map(|enc| {
+                context_menu_radio_action(
+                    move || format::encoding() == enc,
+                    enc.label(),
+                    None,
+                    || format::locked(store::focused_group()),
+                    move || format::convert_to_encoding(enc),
+                )
+                .into_element()
+            }),
+        ))
+        .child(menu_divider())
+        .child(when(
+            || {
+                matches!(
+                    format::bom_state(),
+                    format::BomState::Optional { present: true }
+                )
+            },
+            || {
+                icon_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("navigation.remove_bom"),
+                    None,
+                    format::toggle_bom,
+                )
+                .test_id("status-bom-remove")
+                .disabled(|| format::locked(store::focused_group()))
+            },
+        ))
+        .child(when(
+            || {
+                matches!(
+                    format::bom_state(),
+                    format::BomState::Optional { present: false }
+                )
+            },
+            || {
+                icon_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("navigation.add_bom"),
+                    None,
+                    format::toggle_bom,
+                )
+                .test_id("status-bom-add")
+                .disabled(|| format::locked(store::focused_group()))
+            },
+        ))
+        .child(when(
+            || matches!(format::bom_state(), format::BomState::Intrinsic),
+            || {
+                icon_menu_action(Some(Lucide::FileCode), bom_intrinsic_label, None, || {})
+                    .test_id("status-bom-intrinsic")
+                    .disabled(|| true)
+            },
+        ))
+        .child(when(
+            || matches!(format::bom_state(), format::BomState::Unsupported),
+            || {
+                icon_menu_action(Some(Lucide::FileCode), bom_unsupported_label, None, || {})
+                    .test_id("status-bom-unsupported")
+                    .disabled(|| true)
+            },
+        ))
+}
+
 fn ending_menu() -> impl IntoElement {
     popup_menu()
         .placement(Placement::Top)
@@ -505,67 +618,7 @@ pub(crate) fn controls() -> impl IntoElement {
                     .child(when(|| widget_visible(StatusWidget::Ending), ending_menu))
                     .child(when(
                         || widget_visible(StatusWidget::Encoding),
-                        || {
-                            popup_menu()
-                                .placement(Placement::Top)
-                                .trigger(dropdown_trigger(
-                                    || format::encoding().label().into(),
-                                    "status-encoding",
-                                    "navigation.encoding",
-                                ))
-                                .child(heading("navigation.encoding"))
-                                .child(icon_menu_action(
-                                    Some(Lucide::Sparkles),
-                                    tr("inline.auto"),
-                                    None,
-                                    format::reload_auto_encoding,
-                                ))
-                                .child(menu_divider())
-                                .child(context_submenu(
-                                    Some(Lucide::RefreshCw),
-                                    tr("navigation.reload"),
-                                    FileEncoding::ALL.into_iter().map(|enc| {
-                                        context_menu_radio_action(
-                                            move || format::encoding() == enc,
-                                            enc.label(),
-                                            None,
-                                            || false,
-                                            move || format::reload_with_encoding(enc),
-                                        )
-                                        .into_element()
-                                    }),
-                                ))
-                                .child(context_submenu(
-                                    Some(Lucide::FileCode),
-                                    tr("navigation.convert"),
-                                    FileEncoding::ALL.into_iter().map(|enc| {
-                                        context_menu_radio_action(
-                                            move || format::encoding() == enc,
-                                            enc.label(),
-                                            None,
-                                            || format::locked(store::focused_group()),
-                                            move || format::convert_to_encoding(enc),
-                                        )
-                                        .into_element()
-                                    }),
-                                ))
-                                .child(menu_divider())
-                                .child(
-                                    icon_menu_action(
-                                        Some(Lucide::FileCode),
-                                        || {
-                                            nsh_core::t!(if format::bom() {
-                                                "navigation.remove_bom"
-                                            } else {
-                                                "navigation.add_bom"
-                                            })
-                                        },
-                                        None,
-                                        format::toggle_bom,
-                                    )
-                                    .disabled(|| format::locked(store::focused_group())),
-                                )
-                        },
+                        encoding_menu,
                     ))
                     .child(when(
                         || widget_visible(StatusWidget::Indent),
@@ -1355,6 +1408,126 @@ mod tests {
         app.press("id:test-ending-file-1")?;
         app.wait_for("Ending CR")?;
         app.wait_for("Overridden true")?;
+        Ok(())
+    }
+
+    #[component]
+    fn EncodingBomMenuHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::test_seed_language_files(&[("bom.txt", LanguageId::PlainText, "alpha\nbeta\n")]);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(encoding_menu())
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        crate::controls::secondary_button("GBK", || {
+                            format::convert_to_encoding(FileEncoding::Gbk);
+                        })
+                        .test_id("bom-menu-gbk"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("ISO", || {
+                            format::convert_to_encoding(FileEncoding::Iso88591);
+                        })
+                        .test_id("bom-menu-iso"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("UTF16LE", || {
+                            format::convert_to_encoding(FileEncoding::Utf16Le);
+                        })
+                        .test_id("bom-menu-utf16le"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("UTF16BE", || {
+                            format::convert_to_encoding(FileEncoding::Utf16Be);
+                        })
+                        .test_id("bom-menu-utf16be"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("UTF8", || {
+                            format::convert_to_encoding(FileEncoding::Utf8);
+                        })
+                        .test_id("bom-menu-utf8"),
+                    ),
+            )
+            .child(text(|| format!("Encoding {}", format::encoding().label())))
+            .child(text(|| format!("BomState {:?}", format::bom_state())))
+    }
+
+    #[test]
+    fn encoding_bom_menu_matches_encoding_capabilities() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EncodingBomMenuHarness>());
+        config.viewport = nsh_engine::Size::new(px(1024.), px(720.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).expect("encoding bom menu harness");
+        let gone = Duration::from_secs(1);
+        app.wait_for("Encoding UTF-8")?;
+
+        // UTF-8 offers Add BOM; UTF-8 BOM offers Remove BOM.
+        app.press("id:status-encoding")?;
+        app.wait_for("id:status-bom-add")?;
+        app.wait_for("Add BOM")?;
+        assert!(!app.screen().matches("id:status-bom-remove")?);
+        assert!(!app.screen().matches("id:status-bom-intrinsic")?);
+        assert!(!app.screen().matches("id:status-bom-unsupported")?);
+        app.press("id:status-bom-add")?;
+        app.wait_for("Encoding UTF-8 BOM")?;
+
+        app.press("id:status-encoding")?;
+        app.wait_for("id:status-bom-remove")?;
+        app.wait_for("Remove BOM")?;
+        assert!(!app.screen().matches("id:status-bom-add")?);
+        app.press("id:status-bom-remove")?;
+        app.wait_for("Encoding UTF-8")?;
+
+        // GBK and ISO-8859-1 have no BOM action and never switch to UTF-8 BOM.
+        for (button, label) in [
+            ("id:bom-menu-gbk", "GBK"),
+            ("id:bom-menu-iso", "ISO-8859-1"),
+        ] {
+            app.press(button)?;
+            app.wait_for(&format!("Encoding {label}"))?;
+            app.press("id:status-encoding")?;
+            app.wait_for("id:status-bom-unsupported")?;
+            app.wait_for(&format!("BOM is not supported by {label}"))?;
+            assert!(!app.screen().enabled("id:status-bom-unsupported")?);
+            assert!(!app.screen().matches("id:status-bom-add")?);
+            assert!(!app.screen().matches("id:status-bom-remove")?);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:status-bom-unsupported", gone)?;
+            app.wait_for(&format!("Encoding {label}"))?;
+        }
+
+        // UTF-16 LE/BE write their byte order mark intrinsically.
+        for (button, label) in [
+            ("id:bom-menu-utf16le", "UTF-16 LE"),
+            ("id:bom-menu-utf16be", "UTF-16 BE"),
+        ] {
+            app.press(button)?;
+            app.wait_for(&format!("Encoding {label}"))?;
+            app.press("id:status-encoding")?;
+            app.wait_for("id:status-bom-intrinsic")?;
+            app.wait_for(&format!("{label} always includes a BOM"))?;
+            assert!(!app.screen().enabled("id:status-bom-intrinsic")?);
+            assert!(!app.screen().matches("id:status-bom-add")?);
+            assert!(!app.screen().matches("id:status-bom-remove")?);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:status-bom-intrinsic", gone)?;
+            app.wait_for(&format!("Encoding {label}"))?;
+        }
+
+        app.press("id:bom-menu-utf8")?;
+        app.wait_for("Encoding UTF-8")?;
         Ok(())
     }
 }
