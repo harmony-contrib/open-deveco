@@ -711,6 +711,8 @@ navigation:
   encoding: "文件编码"
   add_bom: "添加 BOM"
   remove_bom: "移除 BOM"
+  bom_intrinsic: "%{encoding} 始终包含 BOM"
+  bom_unsupported: "%{encoding} 不支持 BOM"
   indent: "缩进检测"
   indent_source: "当前来源：%{source}"
   indent_priority: "优先级：文件覆盖 > 语言/全局设置 > EditorConfig > 内容检测缩进 > 默认"

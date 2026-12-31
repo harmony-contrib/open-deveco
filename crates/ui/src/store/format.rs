@@ -172,17 +172,49 @@ pub(crate) fn ending() -> Ending {
 pub(crate) fn ending_overridden() -> bool {
     state().with(|s| file(s, s.groups.focused).is_some_and(|f| options(s, f).ending.is_some()))
 }
+/// Which BOM operations are valid for an encoding. UTF-8 can add or remove a
+/// UTF-8 BOM, UTF-16 always writes its byte order mark, and legacy encodings
+/// have no BOM representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BomState {
+    Optional { present: bool },
+    Intrinsic,
+    Unsupported,
+}
+
+pub(crate) fn bom_state_for(encoding: FileEncoding) -> BomState {
+    match encoding {
+        FileEncoding::Utf8 => BomState::Optional { present: false },
+        FileEncoding::Utf8Bom => BomState::Optional { present: true },
+        FileEncoding::Utf16Le | FileEncoding::Utf16Be => BomState::Intrinsic,
+        FileEncoding::Gbk | FileEncoding::Gb18030 | FileEncoding::Iso88591 => BomState::Unsupported,
+    }
+}
+
+pub(crate) fn bom_state() -> BomState {
+    bom_state_for(encoding())
+}
+
+/// Encoding target for a UTF-8 BOM toggle. Other encodings must never switch
+/// encoding implicitly through a BOM action.
+pub(crate) fn bom_toggle_target(encoding: FileEncoding) -> Option<FileEncoding> {
+    match encoding {
+        FileEncoding::Utf8 => Some(FileEncoding::Utf8Bom),
+        FileEncoding::Utf8Bom => Some(FileEncoding::Utf8),
+        _ => None,
+    }
+}
+
+/// Whether the current encoding writes a byte order mark (UTF-8 BOM or the
+/// intrinsic UTF-16 byte order mark).
+#[cfg(test)]
 pub(crate) fn bom() -> bool {
     state().with(|s| {
         file(s, s.groups.focused).is_some_and(|f| {
-            let opts = options(s, f);
-            opts.bom
-                .or_else(|| opts.encoding.map(|e| e == FileEncoding::Utf8Bom))
-                .unwrap_or_else(|| {
-                    f.content
-                        .as_deref()
-                        .is_some_and(|text| text.starts_with('\u{feff}'))
-                })
+            matches!(
+                effective_encoding(s, f),
+                FileEncoding::Utf8Bom | FileEncoding::Utf16Le | FileEncoding::Utf16Be
+            )
         })
     })
 }
@@ -717,19 +749,10 @@ pub(crate) fn reset_ending() {
     super::update_active_content(super::active_content());
 }
 pub(crate) fn toggle_bom() {
-    if locked(focused_group()) {
+    let Some(target) = bom_toggle_target(encoding()) else {
         return;
-    }
-    let value = !bom();
-    edit(|o| {
-        o.bom = Some(value);
-        if value {
-            o.encoding = Some(FileEncoding::Utf8Bom);
-        } else if o.encoding == Some(FileEncoding::Utf8Bom) {
-            o.encoding = Some(FileEncoding::Utf8);
-        }
-    });
-    super::update_active_content(super::active_content());
+    };
+    convert_to_encoding(target);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1173,6 +1196,36 @@ mod tests {
         discard_pending_encoding(&mut state.formats, &path);
         assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8);
         assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf8);
+    }
+
+    #[test]
+    fn bom_capabilities_match_encoding_and_written_bytes() {
+        use FileEncoding::*;
+        let states = [
+            (Utf8, BomState::Optional { present: false }),
+            (Utf8Bom, BomState::Optional { present: true }),
+            (Utf16Le, BomState::Intrinsic),
+            (Utf16Be, BomState::Intrinsic),
+            (Gbk, BomState::Unsupported),
+            (Gb18030, BomState::Unsupported),
+            (Iso88591, BomState::Unsupported),
+        ];
+        for (encoding, state) in states {
+            assert_eq!(bom_state_for(encoding), state, "{encoding:?}");
+        }
+        assert_eq!(bom_toggle_target(Utf8), Some(Utf8Bom));
+        assert_eq!(bom_toggle_target(Utf8Bom), Some(Utf8));
+        for encoding in [Gbk, Gb18030, Utf16Le, Utf16Be, Iso88591] {
+            assert_eq!(bom_toggle_target(encoding), None, "{encoding:?}");
+        }
+
+        let sample = "ab";
+        assert_eq!(encode_bytes(sample, Utf8).unwrap(), b"ab");
+        assert_eq!(encode_bytes(sample, Utf8Bom).unwrap(), b"\xEF\xBB\xBFab");
+        assert_eq!(encode_bytes(sample, Utf16Le).unwrap(), b"\xFF\xFEa\0b\0");
+        assert_eq!(encode_bytes(sample, Utf16Be).unwrap(), b"\xFE\xFF\0a\0b");
+        assert_eq!(encode_bytes(sample, Gbk).unwrap(), b"ab");
+        assert_eq!(encode_bytes(sample, Iso88591).unwrap(), b"ab");
     }
 
     #[test]

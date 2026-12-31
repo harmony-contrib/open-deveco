@@ -711,6 +711,8 @@ navigation:
   encoding: "File Encoding"
   add_bom: "Add BOM"
   remove_bom: "Remove BOM"
+  bom_intrinsic: "%{encoding} always includes a BOM"
+  bom_unsupported: "BOM is not supported by %{encoding}"
   indent: "Indents Detection"
   indent_source: "Active source: %{source}"
   indent_priority: "Priority: file override > language/global settings > EditorConfig > detected indent > default"
