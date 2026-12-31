@@ -156,6 +156,10 @@ pub struct ProgrammingAgentPreferences {
     pub data_analysis_enabled: bool,
 }
 
+/// Fresh global indentation defaults used when no explicit setting applies.
+pub const DEFAULT_TAB_WIDTH: u8 = 2;
+pub const DEFAULT_INDENT_SPACES: bool = true;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
@@ -298,8 +302,8 @@ impl Default for IdePreferences {
             line_height_percent: 150,
             font_weight: DEFAULT_FONT_WEIGHT,
             bold_font_weight: DEFAULT_BOLD_FONT_WEIGHT,
-            tab_width: 2,
-            spaces: true,
+            tab_width: DEFAULT_TAB_WIDTH,
+            spaces: DEFAULT_INDENT_SPACES,
             wrap: false,
             ligatures: false,
             format_on_save: false,

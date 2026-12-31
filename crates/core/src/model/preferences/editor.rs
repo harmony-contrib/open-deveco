@@ -15,6 +15,9 @@ pub struct EditorOptions {
     pub code_style: CodeStyles,
     /// Honour `.editorconfig` files when resolving indentation and line endings.
     pub editorconfig: bool,
+    /// Infer indentation from file content when no explicit indent setting applies.
+    #[serde(default = "default_true")]
+    pub detect_indent: bool,
     /// Extension associations applied before built-in language detection.
     pub file_types: Vec<FileTypeRule>,
     /// Per-directory or per-file encoding rules, evaluated in order.
@@ -34,11 +37,16 @@ impl Default for EditorOptions {
             editor_tabs: EditorTabs::default(),
             code_style: CodeStyles::default(),
             editorconfig: true,
+            detect_indent: true,
             file_types: Vec::new(),
             file_encodings: Vec::new(),
             inlay_hint_languages: BTreeMap::new(),
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +345,11 @@ mod tests {
         assert_eq!(options.editor_tabs.position, TabPosition::Top);
         assert_eq!(options.editor_tabs.limit, 30);
         assert!(options.valid());
+        assert!(options.editorconfig);
+        assert!(options.detect_indent);
+        let legacy: EditorOptions = serde_json::from_str(r#"{"editorconfig":false}"#).unwrap();
+        assert!(!legacy.editorconfig);
+        assert!(legacy.detect_indent);
         options.sticky_lines.max_lines = 0;
         assert!(!options.valid());
         options.sticky_lines.max_lines = 11;

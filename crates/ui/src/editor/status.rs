@@ -323,6 +323,14 @@ fn indentation(n: u32, spaces: bool) -> SharedString {
         format!("{} {n}", nsh_core::t!("navigation.tabs")).into()
     }
 }
+fn indent_source_line() -> SharedString {
+    let source = nsh_core::t!(
+        format::indent_resolution(store::focused_group())
+            .source
+            .key()
+    );
+    nsh_core::t!("navigation.indent_source", source = source).into()
+}
 
 pub(crate) fn column_selection_indicator() -> impl IntoElement {
     let active = move || store::column_selection_mode();
@@ -529,6 +537,28 @@ pub(crate) fn controls() -> impl IntoElement {
                                     .disabled_style(|s| s.opacity(0.45)),
                                 )
                                 .child(heading("navigation.indent"))
+                                .child(
+                                    view()
+                                        .test_id("status-indent-info")
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .px_2()
+                                        .pb_1()
+                                        .child(
+                                            text(indent_source_line)
+                                                .text_size(px(11.5))
+                                                .line_height(nsh_core::LineHeight::Normal)
+                                                .whitespace_normal()
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(
+                                            text(tr("navigation.indent_priority"))
+                                                .text_size(px(11.0))
+                                                .line_height(nsh_core::LineHeight::Normal)
+                                                .whitespace_normal()
+                                                .text_color(|| theme().muted_foreground),
+                                        ),
+                                )
                                 .children(
                                     [(2, true), (4, true), (2, false), (4, false)]
                                         .into_iter()
@@ -554,6 +584,18 @@ pub(crate) fn controls() -> impl IntoElement {
                                     )
                                     .disabled(|| format::locked(store::focused_group())),
                                 )
+                                .child(icon_menu_action(
+                                    Some(Lucide::Sparkles),
+                                    || {
+                                        nsh_core::t!(if format::detect_indent_enabled() {
+                                            "navigation.indent_detect_disable"
+                                        } else {
+                                            "navigation.indent_detect_enable"
+                                        })
+                                    },
+                                    None,
+                                    format::toggle_detect_indent,
+                                ))
                         },
                     ))
                     .child(column_selection_indicator())
@@ -890,5 +932,108 @@ mod tests {
     #[test]
     fn status_language_syncs_dark_theme() -> Result<(), String> {
         run_language_sync_check(nsh_testing::windowed_root::<DarkLanguageStatusHarness>())
+    }
+
+    #[component]
+    fn IndentDetectionHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        store::test_seed_language_files(&[
+            (
+                "four.ets",
+                LanguageId::ArkTs,
+                "class A {\n    fun f() {\n        return;\n    }\n}\n",
+            ),
+            (
+                "tabs.ets",
+                LanguageId::ArkTs,
+                "class B {\n\tfun g() {\n\t\treturn;\n\t}\n}\n",
+            ),
+            ("sparse.ets", LanguageId::ArkTs, "single line\n"),
+        ]);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view().flex_row().gap_1().children(
+                    [
+                        ("four.ets", "indent-file-0"),
+                        ("tabs.ets", "indent-file-1"),
+                        ("sparse.ets", "indent-file-2"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (name, id))| {
+                        crate::controls::secondary_button(name, move || store::select_file(idx))
+                            .test_id(id)
+                    }),
+                ),
+            )
+            .child(crate::editor::editor_pane())
+            .child(crate::editor::status::controls())
+    }
+
+    #[test]
+    fn status_indent_detects_content_and_toggles_detection() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<IndentDetectionHarness>());
+        config.viewport = nsh_engine::Size::new(px(1024.), px(720.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        let timeout = Duration::from_secs(1);
+
+        app.wait_for("id:status-indent >> 4 spaces")?;
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: Detected from file content")?;
+        app.wait_for(
+            "Priority: file override > language/global settings > EditorConfig > detected indent > default",
+        )?;
+        app.wait_for("Disable Indents Detection")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Disable Indents Detection", timeout)?;
+
+        // A manual file value is keyed to that file and survives switching tabs.
+        app.press("id:status-indent")?;
+        app.press("2 spaces")?;
+        app.wait_for("id:status-indent >> 2 spaces")?;
+        app.press("id:indent-file-1")?;
+        app.wait_for("id:status-indent >> Tab width 2")?;
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: Detected from file content")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Active source: Detected from file content", timeout)?;
+        app.press("id:indent-file-0")?;
+        app.wait_for("id:status-indent >> 2 spaces")?;
+
+        // Use Editor Settings clears the file value and returns to detected indentation.
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: File override")?;
+        app.press("Use Editor Settings")?;
+        app.wait_for("id:status-indent >> 4 spaces")?;
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: Detected from file content")?;
+        app.press("Disable Indents Detection")?;
+        app.wait_for("id:status-indent >> 2 spaces")?;
+
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: Default")?;
+        app.wait_for("Enable Indents Detection")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Enable Indents Detection", timeout)?;
+
+        app.press("id:indent-file-1")?;
+        app.wait_for("id:status-indent >> 2 spaces")?;
+        app.press("id:status-indent")?;
+        app.press("Enable Indents Detection")?;
+        app.wait_for("id:status-indent >> Tab width 2")?;
+
+        app.press("id:indent-file-2")?;
+        app.wait_for("id:status-indent >> 2 spaces")?;
+        app.press("id:status-indent")?;
+        app.wait_for("Active source: Default")?;
+        Ok(())
     }
 }

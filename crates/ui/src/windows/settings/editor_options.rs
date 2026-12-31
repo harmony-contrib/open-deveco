@@ -93,6 +93,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.imports",
             "editorconfig.enabled",
             "editorconfig.hint",
+            "editor_options.detect_indent",
             "settings.code_style_preview",
         ],
         _ => &[],
@@ -513,6 +514,23 @@ fn style_page() -> View {
                 .text_color(|| theme().muted_foreground)
                 .whitespace_normal(),
         );
+    let detection = view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .pt_2()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .test_id("indent-detection.section")
+        .child(
+            view()
+                .test_id("indent-detection.toggle")
+                .child(option_checkbox(
+                    "editor_options.detect_indent",
+                    || store::draft_pref(|p| p.editor_options.detect_indent),
+                    |value| store::edit_pref(|p| p.editor_options.detect_indent = value),
+                )),
+        );
     view()
         .w_full()
         .flex_col()
@@ -527,6 +545,7 @@ fn style_page() -> View {
                 .child(options)
                 .child(preview),
         )
+        .child(detection)
         .child(editorconfig)
 }
 

@@ -380,25 +380,161 @@ pub(crate) fn toggle_bom() {
     });
     super::update_active_content(super::active_content());
 }
-pub(crate) fn indent(split: impl Into<GroupId>) -> (u32, bool) {
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndentSource {
+    FileOverride,
+    Language,
+    GlobalSettings,
+    EditorConfig,
+    Detected,
+    Default,
+}
+
+impl IndentSource {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::FileOverride => "navigation.indent_source_file",
+            Self::Language => "navigation.indent_source_language",
+            Self::GlobalSettings => "navigation.indent_source_global",
+            Self::EditorConfig => "navigation.indent_source_editorconfig",
+            Self::Detected => "navigation.indent_source_detected",
+            Self::Default => "navigation.indent_source_default",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndentResolution {
+    pub(crate) width: u32,
+    pub(crate) spaces: bool,
+    pub(crate) source: IndentSource,
+}
+
+fn editorconfig_has_indent(options: &open_deveco_core::EditorConfigOptions) -> bool {
+    options.indent_style.is_some() || options.indent_size.is_some() || options.tab_width.is_some()
+}
+
+fn global_indent_is_default(preferences: &open_deveco_core::IdePreferences) -> bool {
+    preferences.tab_width == open_deveco_core::model::DEFAULT_TAB_WIDTH
+        && preferences.spaces == open_deveco_core::model::DEFAULT_INDENT_SPACES
+}
+
+/// Resolve indentation from a file override, EditorConfig, explicit language
+/// or global settings, content detection (when enabled), or the default.
+pub(crate) fn resolve_indent(
+    preferences: &open_deveco_core::IdePreferences,
+    language: open_deveco_core::LanguageId,
+    content: Option<&str>,
+    manual: Option<(u32, bool)>,
+    editorconfig: open_deveco_core::EditorConfigOptions,
+) -> IndentResolution {
+    if let Some((width, spaces)) = manual {
+        return IndentResolution {
+            width,
+            spaces,
+            source: IndentSource::FileOverride,
+        };
+    }
+    let language_style = preferences.editor_options.code_style.get(language);
+    let (base_width, base_spaces) = language_style
+        .map(|style| (u32::from(style.tab_width), style.spaces))
+        .unwrap_or((u32::from(preferences.tab_width), preferences.spaces));
+    if editorconfig_has_indent(&editorconfig) {
+        let (width, spaces) = editorconfig.indentation(base_width, base_spaces);
+        return IndentResolution {
+            width,
+            spaces,
+            source: IndentSource::EditorConfig,
+        };
+    }
+    if language_style.is_some() {
+        return IndentResolution {
+            width: base_width,
+            spaces: base_spaces,
+            source: IndentSource::Language,
+        };
+    }
+    if !global_indent_is_default(preferences) {
+        return IndentResolution {
+            width: base_width,
+            spaces: base_spaces,
+            source: IndentSource::GlobalSettings,
+        };
+    }
+    if preferences.editor_options.detect_indent
+        && let Some((width, spaces)) =
+            content.and_then(|text| open_deveco_core::detect_indent(text, base_width))
+    {
+        return IndentResolution {
+            width,
+            spaces,
+            source: IndentSource::Detected,
+        };
+    }
+    IndentResolution {
+        width: base_width,
+        spaces: base_spaces,
+        source: IndentSource::Default,
+    }
+}
+
+fn resolve_file(
+    preferences: &open_deveco_core::IdePreferences,
+    s: &IdeState,
+    f: &FileEntry,
+) -> IndentResolution {
+    resolve_indent(
+        preferences,
+        f.language,
+        f.content.as_deref(),
+        options(s, f).indent,
+        editorconfig_for(s, f),
+    )
+}
+
+pub(crate) fn indent_resolution(split: impl Into<GroupId>) -> IndentResolution {
     let group = split.into();
     state().with(|s| {
-        let Some(f) = file(s, group) else {
-            return (s.preferences.tab_width.into(), s.preferences.spaces);
-        };
-        if let Some(explicit) = options(s, f).indent {
-            return explicit;
+        if let Some(f) = file(s, group) {
+            return resolve_file(&s.preferences, s, f);
         }
-        let (width, spaces) = s
-            .preferences
-            .editor_options
-            .code_style
-            .get(f.language)
-            .map(|style| (u32::from(style.tab_width), style.spaces))
-            .unwrap_or((s.preferences.tab_width.into(), s.preferences.spaces));
-        editorconfig_for(s, f).indentation(width, spaces)
+        IndentResolution {
+            width: s.preferences.tab_width.into(),
+            spaces: s.preferences.spaces,
+            source: if global_indent_is_default(&s.preferences) {
+                IndentSource::Default
+            } else {
+                IndentSource::GlobalSettings
+            },
+        }
     })
 }
+
+pub(crate) fn indent(split: impl Into<GroupId>) -> (u32, bool) {
+    let resolution = indent_resolution(split);
+    (resolution.width, resolution.spaces)
+}
+
+pub(crate) fn detect_indent_enabled() -> bool {
+    state().with(|s| s.preferences.editor_options.detect_indent)
+}
+
+pub(crate) fn set_detect_indent(enabled: bool) {
+    if detect_indent_enabled() == enabled {
+        return;
+    }
+    if let Err(error) = super::settings::try_quick_preference(|preferences| {
+        preferences.editor_options.detect_indent = enabled;
+    }) {
+        super::welcome_error(error.to_string());
+    }
+}
+
+pub(crate) fn toggle_detect_indent() {
+    set_detect_indent(!detect_indent_enabled());
+}
+
 pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
     if let Some(options) = formats.get_mut(path) {
         options.bom = None;
@@ -574,5 +710,171 @@ mod encoding_rule_tests {
             encoding_rule_for(&rules, root, std::path::Path::new("/workspace/other.txt")),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod indent_resolution_tests {
+    use super::*;
+    use open_deveco_core::model::{DEFAULT_TAB_WIDTH, LanguageStyle};
+    use open_deveco_core::{EditorConfigOptions, IndentStyle, LanguageId};
+
+    fn default_preferences() -> open_deveco_core::IdePreferences {
+        open_deveco_core::IdePreferences::default()
+    }
+
+    fn language_style(width: u8, spaces: bool) -> LanguageStyle {
+        LanguageStyle {
+            tab_width: width,
+            spaces,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resolves_file_override_language_editorconfig_detection_and_default() {
+        let four_space = "class A {\n    fun f() {\n        return;\n    }\n}\n";
+        let tabs = "class A {\n\tfun f() {\n\t\treturn;\n\t}\n}\n";
+        let mut prefs = default_preferences();
+        let plain = EditorConfigOptions::default();
+
+        let detected = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            plain.clone(),
+        );
+        assert_eq!(
+            detected,
+            IndentResolution {
+                width: 4,
+                spaces: true,
+                source: IndentSource::Detected,
+            }
+        );
+        let detected_tabs =
+            resolve_indent(&prefs, LanguageId::ArkTs, Some(tabs), None, plain.clone());
+        assert_eq!(
+            detected_tabs,
+            IndentResolution {
+                width: u32::from(DEFAULT_TAB_WIDTH),
+                spaces: false,
+                source: IndentSource::Detected,
+            }
+        );
+        let insufficient = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some("single line\n"),
+            None,
+            plain.clone(),
+        );
+        assert_eq!(insufficient.source, IndentSource::Default);
+        assert_eq!((insufficient.width, insufficient.spaces), (2, true));
+
+        let manual = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            Some((2, false)),
+            plain.clone(),
+        );
+        assert_eq!(
+            manual,
+            IndentResolution {
+                width: 2,
+                spaces: false,
+                source: IndentSource::FileOverride,
+            }
+        );
+
+        let editorconfig = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            EditorConfigOptions {
+                indent_style: Some(IndentStyle::Space),
+                indent_size: Some(2),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            editorconfig,
+            IndentResolution {
+                width: 2,
+                spaces: true,
+                source: IndentSource::EditorConfig,
+            }
+        );
+
+        prefs.editor_options.code_style.arkts = Some(language_style(4, false));
+        let editorconfig_over_language = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            EditorConfigOptions {
+                indent_style: Some(IndentStyle::Space),
+                indent_size: Some(2),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            editorconfig_over_language,
+            IndentResolution {
+                width: 2,
+                spaces: true,
+                source: IndentSource::EditorConfig,
+            }
+        );
+
+        prefs.editor_options.code_style.arkts = Some(language_style(2, true));
+        let language = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            plain.clone(),
+        );
+        assert_eq!(language.source, IndentSource::Language);
+        assert_eq!((language.width, language.spaces), (2, true));
+
+        prefs.editor_options.detect_indent = false;
+        let disabled = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            plain.clone(),
+        );
+        assert_eq!(disabled.source, IndentSource::Language);
+
+        prefs.editor_options.code_style.arkts = None;
+        prefs.editor_options.detect_indent = true;
+        prefs.tab_width = 3;
+        prefs.spaces = false;
+        let global = resolve_indent(
+            &prefs,
+            LanguageId::ArkTs,
+            Some(four_space),
+            None,
+            plain.clone(),
+        );
+        assert_eq!(
+            global,
+            IndentResolution {
+                width: 3,
+                spaces: false,
+                source: IndentSource::GlobalSettings,
+            }
+        );
+
+        prefs = default_preferences();
+        prefs.editor_options.detect_indent = false;
+        let fallback = resolve_indent(&prefs, LanguageId::ArkTs, Some(four_space), None, plain);
+        assert_eq!(fallback.source, IndentSource::Default);
+        assert_eq!((fallback.width, fallback.spaces), (2, true));
     }
 }
