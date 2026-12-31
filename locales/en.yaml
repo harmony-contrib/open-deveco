@@ -6178,6 +6178,7 @@ customization:
   preview: "Preview"
   project_rules: "Use project patterns"
   reformat: "Reformat according to style"
+  reformat_style: "Reformat according to style"
   remove: "Remove"
   restore: "Restore default templates"
   restore_hint: "Restores only missing default templates. Custom templates, groups, variables, contexts, and edits to existing templates are kept."

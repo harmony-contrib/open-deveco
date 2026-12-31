@@ -340,6 +340,8 @@ pub struct LiveTemplate {
     pub text: String,
     pub enabled: bool,
     pub key: Option<ExpansionKey>,
+    /// Reformat the expanded text with the document's code style.
+    pub reformat: bool,
     /// Configured `$NAME$` defaults and dock order. Empty entries are derived
     /// from `text` when the template is edited or expanded.
     pub variables: Vec<LiveTemplateVariable>,
@@ -354,6 +356,7 @@ impl Default for LiveTemplate {
             text: String::new(),
             enabled: true,
             key: None,
+            reformat: false,
             variables: Vec::new(),
         }
     }
@@ -378,6 +381,7 @@ struct LiveTemplateWire {
     text: String,
     enabled: bool,
     key: Option<ExpansionKey>,
+    reformat: bool,
     variables: Vec<LiveTemplateVariable>,
 }
 impl Default for LiveTemplateWire {
@@ -391,6 +395,7 @@ impl Default for LiveTemplateWire {
             text: String::new(),
             enabled: true,
             key: None,
+            reformat: false,
             variables: Vec::new(),
         }
     }
@@ -415,26 +420,26 @@ fn normalize_contexts(contexts: impl IntoIterator<Item = String>) -> Vec<String>
 impl<'de> Deserialize<'de> for LiveTemplate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = LiveTemplateWire::deserialize(deserializer)?;
-        let group = wire.group.unwrap_or_default();
         let legacy_language = wire.language.clone();
         let contexts = match (wire.contexts, wire.language) {
             (Some(contexts), _) => normalize_contexts(contexts),
             (None, Some(language)) => normalize_contexts([language]),
             (None, None) => Vec::new(),
         };
-        let group = if group.is_empty() {
-            let primary = legacy_language
-                .as_deref()
-                .or_else(|| {
-                    contexts
-                        .iter()
-                        .map(String::as_str)
-                        .find(|context| *context != EVERYWHERE_CONTEXT)
-                })
-                .unwrap_or("");
-            default_group_name(primary)
-        } else {
-            group
+        let group = match wire.group {
+            Some(group) => group,
+            None => {
+                let primary = legacy_language
+                    .as_deref()
+                    .or_else(|| {
+                        contexts
+                            .iter()
+                            .map(String::as_str)
+                            .find(|context| *context != EVERYWHERE_CONTEXT)
+                    })
+                    .unwrap_or("");
+                default_group_name(primary)
+            }
         };
         Ok(Self {
             group,
@@ -444,6 +449,7 @@ impl<'de> Deserialize<'de> for LiveTemplate {
             text: wire.text,
             enabled: wire.enabled,
             key: wire.key,
+            reformat: wire.reformat,
             variables: wire.variables,
         })
     }
@@ -816,6 +822,29 @@ mod tests {
         assert_eq!(restored, templates);
         assert_eq!(restored.items[2].group, "Logging");
         assert_eq!(restored.items[2].contexts, ["arkts"]);
+    }
+
+    #[test]
+    fn live_template_reformat_defaults_off_for_legacy_and_roundtrips() {
+        let legacy: LiveTemplate =
+            serde_json::from_str(r#"{"abbreviation":"logd","text":"console.debug($END$)"}"#)
+                .unwrap();
+        assert!(!legacy.reformat);
+        let enabled = LiveTemplate {
+            reformat: true,
+            abbreviation: "row".into(),
+            text: "Row(){\n$END$\n}".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&enabled).unwrap();
+        let restored: LiveTemplate = serde_json::from_str(&json).unwrap();
+        assert!(restored.reformat);
+        assert_eq!(restored, enabled);
+        let legacy_items: LiveTemplates = serde_json::from_str(
+            r#"{"items":[{"language":"arkts","abbreviation":"a","text":"a($END$)"}]}"#,
+        )
+        .unwrap();
+        assert!(!legacy_items.items[0].reformat);
     }
 
     #[test]

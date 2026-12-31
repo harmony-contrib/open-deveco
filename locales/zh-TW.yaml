@@ -6178,6 +6178,7 @@ customization:
   preview: "預覽"
   project_rules: "使用專案模式"
   reformat: "依程式碼樣式重新格式化"
+  reformat_style: "依程式碼樣式重新格式化"
   remove: "移除"
   restore: "還原預設範本"
   restore_hint: "僅還原缺少的預設範本，保留自訂範本、分組、變數、適用情境以及對現有範本的修改。"

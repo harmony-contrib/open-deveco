@@ -180,6 +180,33 @@ fn live_templates_and_file_headers_share_the_settings_transaction() -> Result<()
 }
 
 #[test]
+fn live_template_reformat_option_toggles_and_applies() -> Result<(), String> {
+    let checked = |ui: &Headless| -> Result<bool, String> {
+        Ok(ui
+            .screen()
+            .accessibility_state("id:customization.reformat")?
+            .checked
+            == Some(nsh_core::Checked::True))
+    };
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.wait_for("Reformat according to style")?;
+    ui.wait_for("id:customization.reformat")?;
+    assert!(!checked(&ui)?);
+    ui.press("id:customization.reformat")?;
+    ui.wait_for("Unsaved")?;
+    assert!(checked(&ui)?);
+    ui.press("Apply edits")?;
+    ui.wait_for("Saved")?;
+    assert!(checked(&ui)?);
+    ui.press("Close settings")?;
+    ui.press("View live")?;
+    ui.wait_for("id:customization.reformat")?;
+    assert!(checked(&ui)?);
+    Ok(())
+}
+
+#[test]
 fn live_template_contexts_multiselect_escape_and_no_contexts() -> Result<(), String> {
     let mut ui = fixture();
     ui.wait_for("id:template-add")?;

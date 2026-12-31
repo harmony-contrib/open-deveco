@@ -770,12 +770,446 @@ pub(crate) fn activate_snippet_session(
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FormatEdit {
+    old_start: usize,
+    old_end: usize,
+    replacement: String,
+}
+
+#[derive(Clone, Copy)]
+struct CharSource<'a>(&'a str);
+
+impl Iterator for CharSource<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.0.chars().next()?;
+        self.0 = &self.0[ch.len_utf8()..];
+        Some(ch)
+    }
+}
+
+impl<'a> imara_diff::TokenSource for CharSource<'a> {
+    type Token = char;
+    type Tokenizer = CharSource<'a>;
+
+    fn tokenize(&self) -> Self::Tokenizer {
+        *self
+    }
+
+    fn estimate_tokens(&self) -> u32 {
+        self.0.chars().count().min(u32::MAX as usize) as u32
+    }
+}
+
+fn char_boundaries(text: &str) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    offsets.push(0);
+    offsets.extend(text.char_indices().map(|(index, ch)| index + ch.len_utf8()));
+    offsets
+}
+
+fn utf16_to_byte_offset(text: &str, units: usize) -> usize {
+    let mut seen = 0usize;
+    for (index, ch) in text.char_indices() {
+        if seen >= units {
+            return index;
+        }
+        if seen + ch.len_utf16() > units {
+            return index;
+        }
+        seen += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn byte_to_utf16_offset(text: &str, bytes: usize) -> usize {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].encode_utf16().count()
+}
+
+fn common_prefix_bytes(old: &str, new: &str) -> usize {
+    let mut prefix = 0usize;
+    for (a, b) in old.chars().zip(new.chars()) {
+        if a != b {
+            break;
+        }
+        prefix += a.len_utf8();
+    }
+    prefix
+}
+
+fn common_suffix_bytes(old: &str, new: &str, max: usize) -> usize {
+    let mut suffix = 0usize;
+    for (a, b) in old.chars().rev().zip(new.chars().rev()) {
+        if a != b || suffix + a.len_utf8() > max {
+            break;
+        }
+        suffix += a.len_utf8();
+    }
+    suffix
+}
+
+/// Format changes wholly inside `range_start..range_end` of `candidate`, where
+/// `range_start..range_start + expanded_len` is the inserted template text.
+fn formatted_range_edits(
+    candidate: &str,
+    formatted: &str,
+    range_start: usize,
+    range_end: usize,
+) -> Vec<FormatEdit> {
+    if candidate == formatted || range_start > range_end || range_end > candidate.len() {
+        return Vec::new();
+    }
+    let prefix = common_prefix_bytes(candidate, formatted);
+    let max_suffix = candidate.len().min(formatted.len()).saturating_sub(prefix);
+    let suffix = common_suffix_bytes(&candidate[prefix..], &formatted[prefix..], max_suffix);
+    let old_mid = &candidate[prefix..candidate.len() - suffix];
+    let new_mid = &formatted[prefix..formatted.len() - suffix];
+    if old_mid.is_empty() && new_mid.is_empty() {
+        return Vec::new();
+    }
+    let old_bounds = char_boundaries(old_mid);
+    let new_bounds = char_boundaries(new_mid);
+    let input = imara_diff::InternedInput::new(CharSource(old_mid), CharSource(new_mid));
+    let diff = imara_diff::Diff::compute(imara_diff::Algorithm::Histogram, &input);
+    let mut edits = Vec::new();
+    for hunk in diff.hunks() {
+        let old_start = prefix + old_bounds[hunk.before.start as usize];
+        let old_end = prefix + old_bounds[hunk.before.end as usize];
+        let new_start = prefix + new_bounds[hunk.after.start as usize];
+        let new_end = prefix + new_bounds[hunk.after.end as usize];
+        if old_start < range_start || old_end > range_end {
+            continue;
+        }
+        let Some(replacement) = formatted.get(new_start..new_end) else {
+            continue;
+        };
+        edits.push(FormatEdit {
+            old_start: old_start - range_start,
+            old_end: old_end - range_start,
+            replacement: replacement.to_owned(),
+        });
+    }
+    edits.sort_by_key(|edit| (edit.old_start, edit.old_end));
+    edits
+}
+
+fn apply_format_edits(old: &str, edits: &[FormatEdit]) -> String {
+    let mut out = String::with_capacity(old.len());
+    let mut cursor = 0usize;
+    for edit in edits {
+        if edit.old_start < cursor || edit.old_end > old.len() {
+            continue;
+        }
+        if old.is_char_boundary(edit.old_start) && old.is_char_boundary(edit.old_end) {
+            out.push_str(&old[cursor..edit.old_start]);
+            out.push_str(&edit.replacement);
+            cursor = edit.old_end;
+        }
+    }
+    out.push_str(&old[cursor..]);
+    out
+}
+
+fn map_format_offset(offset: usize, edits: &[FormatEdit]) -> usize {
+    let mut delta = 0isize;
+    for edit in edits {
+        let start = edit.old_start;
+        let end = edit.old_end;
+        if offset < start {
+            break;
+        }
+        if start == end {
+            if offset == start {
+                // Formatter-inserted indentation precedes the token (and its
+                // tabstop) instead of becoming part of the placeholder.
+                let after = edit.replacement.chars().all(char::is_whitespace);
+                let shift = if after { edit.replacement.len() } else { 0 };
+                return (offset as isize + delta).max(0) as usize + shift;
+            }
+            delta += edit.replacement.len() as isize;
+            continue;
+        }
+        if offset <= end {
+            if offset == start {
+                return (start as isize + delta).max(0) as usize;
+            }
+            if offset == end {
+                return (start as isize + delta).max(0) as usize + edit.replacement.len();
+            }
+            let inside = (offset - start).min(edit.replacement.len());
+            return (start as isize + delta).max(0) as usize + inside;
+        }
+        delta += edit.replacement.len() as isize - (end - start) as isize;
+    }
+    (offset as isize + delta).max(0) as usize
+}
+
+fn map_after_markers(byte: usize, insertions: &[(usize, usize)]) -> usize {
+    byte + insertions
+        .iter()
+        .filter(|(position, _)| *position < byte)
+        .map(|(_, len)| *len)
+        .sum::<usize>()
+}
+
+fn needs_marker(text: &str, position: usize) -> bool {
+    if position > text.len() || !text.is_char_boundary(position) {
+        return false;
+    }
+    let line_start = text[..position].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = text[position..]
+        .find('\n')
+        .map_or(text.len(), |index| position + index);
+    if text[line_start..line_end].trim().is_empty() {
+        return true;
+    }
+    let before = text[..position].trim_end().chars().next_back();
+    let after = text[position..].trim_start().chars().next();
+    before == Some('{') && after == Some('}')
+}
+
+fn strip_markers(text: &str, markers: &[String]) -> Option<(String, Vec<(usize, usize)>)> {
+    let mut spans = Vec::with_capacity(markers.len());
+    for marker in markers {
+        let mut found = text.match_indices(marker);
+        let (start, _) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        spans.push((start, start + marker.len()));
+    }
+    spans.sort_unstable();
+    if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for &(start, end) in &spans {
+        out.push_str(&text[cursor..start]);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Some((out, spans))
+}
+
+fn map_without_markers(offset: usize, spans: &[(usize, usize)]) -> usize {
+    let mut removed = 0usize;
+    for &(start, end) in spans {
+        if offset <= start {
+            break;
+        }
+        if offset < end {
+            return start - removed;
+        }
+        removed += end - start;
+    }
+    offset.saturating_sub(removed)
+}
+
+struct ReformatInput<'a> {
+    document: &'a str,
+    start_byte: usize,
+    end_byte: usize,
+    expanded: &'a ExpandedTemplate,
+    source_text: &'a str,
+    insertions: &'a [(usize, usize)],
+    markers: &'a [String],
+}
+
+fn try_reformat(
+    format: &mut impl FnMut(&str) -> Option<String>,
+    input: ReformatInput<'_>,
+) -> Option<ExpandedTemplate> {
+    let ReformatInput {
+        document,
+        start_byte,
+        end_byte,
+        expanded,
+        source_text,
+        insertions,
+        markers,
+    } = input;
+    let range_end = start_byte + source_text.len();
+    let mut candidate =
+        String::with_capacity(document.len() - (end_byte - start_byte) + source_text.len());
+    candidate.push_str(&document[..start_byte]);
+    candidate.push_str(source_text);
+    candidate.push_str(&document[end_byte..]);
+    let formatted = format(&candidate)?;
+    let edits = formatted_range_edits(&candidate, &formatted, start_byte, range_end);
+    let new_marked = if edits.is_empty() {
+        source_text.to_owned()
+    } else {
+        apply_format_edits(source_text, &edits)
+    };
+    let new_marked_len = new_marked.len();
+    let (new_text, removed_spans) = if markers.is_empty() {
+        (new_marked, Vec::new())
+    } else {
+        strip_markers(&new_marked, markers)?
+    };
+    let map_units = |units: usize| {
+        let byte = utf16_to_byte_offset(&expanded.text, units);
+        let marked = map_after_markers(byte, insertions);
+        let mapped = if edits.is_empty() {
+            marked
+        } else {
+            map_format_offset(marked, &edits)
+        };
+        let final_byte =
+            map_without_markers(mapped.min(new_marked_len), &removed_spans).min(new_text.len());
+        byte_to_utf16_offset(&new_text, final_byte)
+    };
+    let tabstops = expanded
+        .tabstops
+        .iter()
+        .map(|stop| {
+            let start = map_units(stop.start);
+            let end = map_units(stop.end).max(start);
+            TemplateTabstop {
+                index: stop.index,
+                start,
+                end,
+            }
+        })
+        .collect();
+    let end = map_units(expanded.end).min(new_text.encode_utf16().count());
+    Some(ExpandedTemplate {
+        text: new_text,
+        tabstops,
+        end,
+    })
+}
+
+fn reformat_expanded_with(
+    expanded: ExpandedTemplate,
+    document: &str,
+    start_byte: usize,
+    end_byte: usize,
+    allow_markers: bool,
+    mut format: impl FnMut(&str) -> Option<String>,
+) -> ExpandedTemplate {
+    if start_byte > end_byte
+        || end_byte > document.len()
+        || !document.is_char_boundary(start_byte)
+        || !document.is_char_boundary(end_byte)
+    {
+        return expanded;
+    }
+    let mut marker_positions: Vec<usize> = Vec::new();
+    if allow_markers {
+        let mut consider = |units: usize| {
+            let byte = utf16_to_byte_offset(&expanded.text, units);
+            if needs_marker(&expanded.text, byte) {
+                marker_positions.push(byte);
+            }
+        };
+        for stop in &expanded.tabstops {
+            if stop.start == stop.end {
+                consider(stop.start);
+            }
+        }
+        consider(expanded.end);
+        marker_positions.sort_unstable();
+        marker_positions.dedup();
+    }
+    let mut markers: Vec<String> = marker_positions
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("/*__opendeveco_live_template_marker_{index}__*/"))
+        .collect();
+    if markers
+        .iter()
+        .any(|marker| expanded.text.contains(marker.as_str()))
+    {
+        marker_positions.clear();
+        markers.clear();
+    }
+    if !marker_positions.is_empty() {
+        let mut source_text = String::with_capacity(
+            expanded.text.len() + markers.iter().map(String::len).sum::<usize>(),
+        );
+        let insertions: Vec<(usize, usize)> = marker_positions
+            .iter()
+            .zip(&markers)
+            .map(|(position, marker)| (*position, marker.len()))
+            .collect();
+        let mut cursor = 0usize;
+        for ((position, _), marker) in insertions.iter().zip(&markers) {
+            source_text.push_str(&expanded.text[cursor..*position]);
+            source_text.push_str(marker);
+            cursor = *position;
+        }
+        source_text.push_str(&expanded.text[cursor..]);
+        if let Some(result) = try_reformat(
+            &mut format,
+            ReformatInput {
+                document,
+                start_byte,
+                end_byte,
+                expanded: &expanded,
+                source_text: &source_text,
+                insertions: &insertions,
+                markers: &markers,
+            },
+        ) {
+            return result;
+        }
+    }
+    try_reformat(
+        &mut format,
+        ReformatInput {
+            document,
+            start_byte,
+            end_byte,
+            expanded: &expanded,
+            source_text: &expanded.text,
+            insertions: &[],
+            markers: &[],
+        },
+    )
+    .unwrap_or(expanded)
+}
+
+fn reformat_expanded(
+    path: &Path,
+    document: &str,
+    start_byte: usize,
+    end_byte: usize,
+    expanded: ExpandedTemplate,
+) -> ExpandedTemplate {
+    let options = store::formatting_options(path);
+    let style = store::formatting_style(path);
+    let services = app_services();
+    let markers = is_script(path);
+    reformat_expanded_with(
+        expanded,
+        document,
+        start_byte,
+        end_byte,
+        markers,
+        |candidate| {
+            services
+                .lsp
+                .format_with_style(path, candidate, &options, style, false)
+                .ok()
+        },
+    )
+}
+
 /// Apply a rendered expansion at `range` and select its first tabstop.
 fn apply_expanded(
     target: EditorTarget,
     path: &Path,
     range: EditorRange,
-    mut expanded: ExpandedTemplate,
+    expanded: ExpandedTemplate,
+    reformat: bool,
 ) -> bool {
     let Some((_, api)) = target.api() else {
         return false;
@@ -786,7 +1220,15 @@ fn apply_expanded(
     }
     let base_utf16 = utf16_offset_at(&text, range.start);
     let indent = line_indent(&text, range.start.line);
-    expanded = indent_expanded(expanded, &indent);
+    let mut expanded = indent_expanded(expanded, &indent);
+    if reformat
+        && let (Some(start), Some(end)) = (
+            byte_offset(&text, range.start),
+            byte_offset(&text, range.end),
+        )
+    {
+        expanded = reformat_expanded(path, &text, start, end, expanded);
+    }
     api.edit(vec![EditorEdit::new(range, expanded.text.clone())]);
     activate_snippet_session(target, path, base_utf16, expanded, &[])
 }
@@ -975,7 +1417,7 @@ fn try_postfix(target: EditorTarget, api: &EditorApi, key: &str, apply: bool) ->
         EditorPosition::new(expansion.range.start.line, expansion.range.start.column),
         EditorPosition::new(expansion.range.end.line, expansion.range.end.column),
     );
-    apply_expanded(target, &path, range, expansion.expanded)
+    apply_expanded(target, &path, range, expansion.expanded, false)
 }
 
 fn resolve(target: EditorTarget, key: &str, apply: bool) -> bool {
@@ -1035,6 +1477,7 @@ fn resolve(target: EditorTarget, key: &str, apply: bool) -> bool {
         &path,
         EditorRange::new(start, selection.head),
         expanded,
+        item.reformat,
     )
 }
 
@@ -1270,7 +1713,7 @@ fn apply_item(item: LiveTemplateItem, surround: bool) {
         .lsp
         .expand_live_template_with_variables(&item.body, &vars, &item.variables)
         .unwrap_or_else(|_| local_fallback(&item.body, &path, &vars, &item.variables));
-    apply_expanded(target, &path, range, expanded);
+    apply_expanded(target, &path, range, expanded, item.reformat);
 }
 
 #[cfg(test)]
@@ -1479,6 +1922,105 @@ mod tests {
     }
 
     #[test]
+    fn reformat_formats_only_inserted_range_and_maps_tabstops_and_caret() {
+        let document = "struct P {\n  build() {\n    slot\n    keep=1\n  }\n}\n";
+        let start = document.find("slot").unwrap();
+        let end = start + "slot".len();
+        let expanded_text = "Row(){\n    body\n    }";
+        let expanded_text_len = expanded_text.len();
+        let body_start = expanded_text.find("body").unwrap();
+        let expanded = ExpandedTemplate {
+            text: expanded_text.into(),
+            tabstops: vec![TemplateTabstop {
+                index: 1,
+                start: body_start,
+                end: body_start + "body".len(),
+            }],
+            end: body_start + "body".len(),
+        };
+        let formatted =
+            reformat_expanded_with(expanded, document, start, end, false, |candidate| {
+                Some(
+                    candidate
+                        .replace("Row(){", "Row() {")
+                        .replace("\n    body\n    }", "\n      body;\n    }")
+                        .replace("keep=1", "keep = 1"),
+                )
+            });
+        assert_eq!(formatted.text, "Row() {\n      body;\n    }");
+        let body = &formatted.text[formatted.tabstops[0].start..formatted.tabstops[0].end];
+        assert_eq!(body, "body");
+        assert_eq!(&formatted.text[..formatted.end], "Row() {\n      body");
+        assert_eq!(&formatted.text[formatted.end..], ";\n    }");
+
+        let candidate = format!(
+            "{}Row(){{\n    body\n    }}{}",
+            &document[..start],
+            &document[end..]
+        );
+        let formatted_doc = candidate
+            .replace("Row(){", "Row() {")
+            .replace("\n    body\n    }", "\n      body;\n    }")
+            .replace("keep=1", "keep = 1");
+        let edits =
+            formatted_range_edits(&candidate, &formatted_doc, start, start + expanded_text_len);
+        let applied = apply_format_edits("Row(){\n    body\n    }", &edits);
+        assert_eq!(applied, "Row() {\n      body;\n    }");
+    }
+
+    #[test]
+    fn reformat_keeps_empty_caret_line_through_formatter_marker() {
+        let document = "struct P {\n  build() {\n    slot\n  }\n}\n";
+        let start = document.find("slot").unwrap();
+        let end = start + "slot".len();
+        let expanded_text = "Row() {\n    \n    }";
+        let caret = expanded_text.find("\n    }").unwrap();
+        let marker = "/*__opendeveco_live_template_marker_0__*/";
+        let formatted = reformat_expanded_with(
+            ExpandedTemplate {
+                text: expanded_text.into(),
+                tabstops: Vec::new(),
+                end: caret,
+            },
+            document,
+            start,
+            end,
+            true,
+            |candidate| {
+                assert!(candidate.contains(marker), "{candidate}");
+                Some(candidate.replace(&format!("    {marker}"), &format!("      {marker}")))
+            },
+        );
+        assert_eq!(formatted.text, "Row() {\n      \n    }");
+        assert_eq!(formatted.end, "Row() {\n      ".encode_utf16().count());
+    }
+
+    #[test]
+    fn reformat_maps_empty_caret_when_formatter_collapses_block() {
+        let document = "struct P {\n  build() {\n    slot\n  }\n}\n";
+        let start = document.find("slot").unwrap();
+        let end = start + "slot".len();
+        let expanded_text = "Row(){\n    \n    }";
+        let caret = expanded_text.find("\n    }").unwrap() + 5;
+        let formatted = reformat_expanded_with(
+            ExpandedTemplate {
+                text: expanded_text.into(),
+                tabstops: Vec::new(),
+                end: caret,
+            },
+            document,
+            start,
+            end,
+            false,
+            |candidate| Some(candidate.replace("Row(){\n    \n    }", "Row() {}")),
+        );
+        assert_eq!(formatted.text, "Row() {}");
+        let before = &formatted.text[..formatted.end];
+        assert!(before.ends_with('{'), "{before:?}");
+        assert!(formatted.text[formatted.end..].starts_with('}'));
+    }
+
+    #[test]
     fn single_edit_sync_tracks_live_placeholder_replacements() {
         let mut session = TabSession {
             target: Some(EditorTarget::Primary),
@@ -1558,6 +2100,148 @@ mod integration {
                     .on_selection_change(move |s: &Vec<EditorSelection>| active.changed(Some(s))),
             )
     }
+    struct ReformatDouble;
+
+    impl open_deveco_core::LspService for ReformatDouble {
+        fn name(&self) -> &'static str {
+            "reformat-double"
+        }
+        fn open_document(
+            &self,
+            _: &Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, content: &str) -> open_deveco_core::CoreResult<String> {
+            Ok(content.to_owned())
+        }
+        fn lint_document(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_with_style(
+            &self,
+            _: &Path,
+            content: &str,
+            _: &open_deveco_core::EditorConfigOptions,
+            _: Option<open_deveco_core::model::LanguageStyle>,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<String> {
+            Ok(content
+                .replace("Row(){", "Row() {")
+                .replace("\n    Text()", "\n      Text();")
+                .replace("outside=1", "outside = 1"))
+        }
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn ReformatFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts(
+            "struct Page {\n  build() {\n    row\n    outside=1\n  }\n}\n",
+        );
+        store::set_language(Some(open_deveco_core::LanguageId::ArkTs));
+        let active = EditorTarget::Primary;
+        let handle = active.mount();
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Prepare template", move || {
+                store::quick_preference(|p| {
+                    p.customization.live_templates.items = vec![LiveTemplate {
+                        group: "ArkTS".into(),
+                        contexts: vec!["arkts".into()],
+                        abbreviation: "row".into(),
+                        text: "Row(){\nText($END$)\n}".into(),
+                        enabled: true,
+                        key: None,
+                        reformat: true,
+                        ..Default::default()
+                    }];
+                });
+            }))
+            .child(secondary_button("Expand template", move || {
+                let api = active.api().unwrap().1;
+                api.set_selections(vec![EditorSelection::caret(EditorPosition::new(2, 7))]);
+                assert!(expand(active, "tab"));
+            }))
+            .child(secondary_button("Check formatted expansion", move || {
+                let api = active.api().unwrap().1;
+                let content = api.value();
+                assert_eq!(
+                    content.as_str(),
+                    "struct Page {\n  build() {\n    Row() {\n      Text();\n    }\n    outside=1\n  }\n}\n"
+                );
+                assert_eq!(
+                    api.selections()[0].head,
+                    EditorPosition::new(3, 11),
+                    "caret after formatting"
+                );
+            }))
+            .child(secondary_button("Undo expansion", move || {
+                let api = active.api().unwrap().1;
+                api.run(EditorCommand::Undo);
+            }))
+            .child(secondary_button("Check undo", move || {
+                let api = active.api().unwrap().1;
+                assert_eq!(
+                    api.value().as_str(),
+                    "struct Page {\n  build() {\n    row\n    outside=1\n  }\n}\n"
+                );
+            }))
+            .child(text(|| format!("content {}", store::active_content())))
+            .child(
+                nsh_base::editor()
+                    .component_ref(&handle)
+                    .w_full()
+                    .h(px(250.))
+                    .value(|| Some(store::active_content()))
+                    .on_change(move |s: &SharedString| {
+                        active.changed(None);
+                        store::update_active_content(s.clone());
+                    })
+                    .on_selection_change(move |s: &Vec<EditorSelection>| active.changed(Some(s))),
+            )
+    }
+
+    #[test]
+    fn editor_reformats_only_inserted_template_and_undo_restores_once() -> Result<(), String> {
+        let original = crate::services::default_services();
+        let _restore = RestoreServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            lsp: std::sync::Arc::new(ReformatDouble),
+            ..original
+        });
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ReformatFixture,
+        >()))
+        .expect("Live template reformat editor");
+        ui.wait_for("Prepare template")?;
+        ui.press("Prepare template")?;
+        ui.press("Expand template")?;
+        ui.wait_for("Check formatted expansion")?;
+        ui.press("Check formatted expansion")?;
+        ui.press("Undo expansion")?;
+        ui.wait_for("Check undo")?;
+        ui.press("Check undo")?;
+        Ok(())
+    }
+
     #[test]
     fn editor_expansion_moves_caret_and_undo_preserves_indentation() -> Result<(), String> {
         let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
