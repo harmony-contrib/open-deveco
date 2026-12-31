@@ -771,6 +771,10 @@ fn project_label() -> SharedString {
     crate::controls::project_label(store::project_name(), &store::current_project_root())
 }
 
+fn project_root() -> SharedString {
+    store::current_project_root().display().to_string().into()
+}
+
 fn project_menu(max_width: Memo<f32>) -> impl IntoElement {
     crate::controls::popup_menu()
         .trigger(
@@ -794,7 +798,7 @@ fn project_menu(max_width: Memo<f32>) -> impl IntoElement {
                 .tooltip(hint_tooltip(|| {
                     SharedString::from(store::current_project_root().display().to_string())
                 }))
-                .child(crate::controls::project_badge(project_label))
+                .child(crate::controls::project_badge(project_label, project_root))
                 .child(
                     text(project_label)
                         .min_w(px(0.))

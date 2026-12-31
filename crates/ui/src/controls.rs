@@ -170,20 +170,57 @@ fn project_initials(name: &str) -> String {
         .collect()
 }
 
-pub(crate) fn project_badge(name: impl IntoReactive<SharedString>) -> View {
+fn project_badge_slot(identity: &str) -> usize {
+    // Stable FNV-1a hash with a final avalanche so paths sharing a prefix or
+    // directory name still spread across the palette.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in identity.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(0xff51afd7ed558ccd);
+    hash ^= hash >> 33;
+    hash as usize % crate::theme::PROJECT_BADGE_ROLES.len()
+}
+
+pub(crate) fn project_badge_role(identity: &str) -> &'static str {
+    crate::theme::PROJECT_BADGE_ROLES[project_badge_slot(identity)]
+}
+
+fn badge_background(identity: &str) -> AdaptiveColor {
+    theme()
+        .color(project_badge_role(identity))
+        .unwrap_or(theme().primary)
+}
+
+fn readable_badge_ink(background: AdaptiveColor) -> AdaptiveColor {
+    AdaptiveColor::new(
+        background.light.readable_text(),
+        background.dark.readable_text(),
+    )
+}
+
+pub(crate) fn project_badge(
+    name: impl IntoReactive<SharedString>,
+    identity: impl IntoReactive<SharedString>,
+) -> View {
     let name = name.into_reactive();
+    let identity = identity.into_reactive();
+    let ink_identity = identity.clone();
     view()
+        .test_id("project-badge")
         .size(px(20.))
         .rounded(px(4.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .bg(|| theme().color("project-badge").unwrap_or(theme().primary))
+        .bg(move || badge_background(&identity.get()))
         .child(
             text(move || project_initials(&name.get()))
                 .text_size(px(10.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().primary_foreground),
+                .text_color(move || readable_badge_ink(badge_background(&ink_identity.get()))),
         )
 }
 
@@ -3143,6 +3180,34 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    #[test]
+    fn project_badge_roles_are_stable_and_spread_across_identities() {
+        let mut seen = std::collections::BTreeSet::new();
+        for path in [
+            "/workspace/alpha/DemoApp",
+            "/workspace/beta/DemoApp",
+            "/workspace/gamma/DemoApp",
+        ] {
+            let role = project_badge_role(path);
+            assert_eq!(role, project_badge_role(path));
+            assert!(crate::theme::PROJECT_BADGE_ROLES.contains(&role));
+            seen.insert(role);
+        }
+        assert!(
+            seen.len() > 1,
+            "same-named projects in different directories should not share a badge role"
+        );
+        assert_ne!(
+            project_badge_role("/workspace/alpha/DemoApp"),
+            project_badge_role("/workspace/beta/DemoApp")
+        );
+        let mut all = std::collections::BTreeSet::new();
+        for index in 0..64 {
+            all.insert(project_badge_role(&format!("/workspace/{index}/DemoApp")));
+        }
+        assert_eq!(all.len(), crate::theme::PROJECT_BADGE_ROLES.len());
+    }
 
     #[test]
     fn badge_initials_handle_project_names_without_byte_slicing() {

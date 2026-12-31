@@ -53,6 +53,23 @@ pub(crate) const GIT_LANES: [&str; 6] = [
     "icon-code",
 ];
 
+/// Background roles for project badges. A project keeps the same role across
+/// restarts, reordering, themes and high contrast.
+pub(crate) const PROJECT_BADGE_ROLES: [&str; 12] = [
+    "project-badge",
+    "project-badge-1",
+    "project-badge-2",
+    "project-badge-3",
+    "project-badge-4",
+    "project-badge-5",
+    "project-badge-6",
+    "project-badge-7",
+    "project-badge-8",
+    "project-badge-9",
+    "project-badge-10",
+    "project-badge-11",
+];
+
 /// Keep the label fully opaque when hovering or pressing a filled button.
 pub(crate) fn action_fill(
     background: AdaptiveColor,
@@ -80,6 +97,15 @@ pub(crate) fn modal_overlay() -> AdaptiveColor {
 #[cfg(test)]
 pub fn apply_ide_theme() {
     set_tokens(palette::compose(&Default::default(), None, None));
+}
+
+#[cfg(test)]
+pub(crate) fn apply_test_theme(mode: open_deveco_core::ThemeMode) {
+    let prefs = open_deveco_core::ThemeSettings {
+        mode,
+        ..Default::default()
+    };
+    set_tokens(palette::compose(&prefs, None, None));
 }
 
 pub(crate) fn active_plugin_theme(

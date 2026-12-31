@@ -765,7 +765,7 @@ fn recent_project_row(
                 .gap_3()
                 .active(|s| s.opacity(0.85))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(crate::controls::project_badge(name.clone()).self_start())
+                .child(crate::controls::project_badge(name.clone(), path.clone()).self_start())
                 .child(
                     view()
                         .flex_1()
@@ -1188,11 +1188,133 @@ mod tests {
     use nsh_core::platform::{ColorScheme, Os};
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
     use super::*;
 
     const PROJECT_PATH: &str =
         "/projects/HarmonyOS/samples/application/feature/示例工程/HarmonyDemo";
+    const DEMO_ALPHA: &str = "/workspace/alpha/DemoApp";
+    const DEMO_BETA: &str = "/workspace/beta/DemoApp";
+
+    static BADGE_MODE: AtomicU8 = AtomicU8::new(0);
+    static BADGE_REVERSED: AtomicBool = AtomicBool::new(false);
+
+    #[component]
+    fn RecentProjectBadgesHarness() -> impl IntoElement {
+        let mode = match BADGE_MODE.load(Ordering::Relaxed) {
+            1 => open_deveco_core::ThemeMode::Dark,
+            2 => open_deveco_core::ThemeMode::HighContrast,
+            _ => open_deveco_core::ThemeMode::Light,
+        };
+        crate::theme::apply_test_theme(mode);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let (first, second) = if BADGE_REVERSED.load(Ordering::Relaxed) {
+            (DEMO_BETA, DEMO_ALPHA)
+        } else {
+            (DEMO_ALPHA, DEMO_BETA)
+        };
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .flex_col()
+            .gap_3()
+            .bg(move || theme().background)
+            .child(recent_project_row(
+                "DemoApp",
+                first.into(),
+                || project_icon(None),
+                || {},
+                || {},
+            ))
+            .child(recent_project_row(
+                "DemoApp",
+                second.into(),
+                || project_icon(None),
+                || {},
+                || {},
+            ))
+    }
+
+    fn start_badge_harness(
+        mode: u8,
+        scheme: ColorScheme,
+        reversed: bool,
+    ) -> Result<Headless, String> {
+        BADGE_MODE.store(mode, Ordering::Relaxed);
+        BADGE_REVERSED.store(reversed, Ordering::Relaxed);
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<RecentProjectBadgesHarness>());
+        config.viewport = Size::new(Points(720.0), Points(360.0));
+        config.environment.os = Os::MacOs;
+        config.environment.color_scheme = scheme;
+        let mut app = Headless::start(config).expect("headless recent badge harness should start");
+        app.wait_for("id:project-badge")?;
+        app.wait_for(DEMO_ALPHA)?;
+        app.wait_for(DEMO_BETA)?;
+        Ok(app)
+    }
+
+    fn badge_background(app: &Headless, index: usize) -> Result<Option<u32>, String> {
+        Ok(app
+            .screen()
+            .view_style(&format!("id:project-badge >> nth={index}"))?
+            .and_then(|style| style.background_color))
+    }
+
+    #[test]
+    fn recent_project_badges_keep_stable_path_colors_across_order_restart_and_themes()
+    -> Result<(), String> {
+        for (mode, scheme, label) in [
+            (0u8, ColorScheme::Light, "light"),
+            (1, ColorScheme::Dark, "dark"),
+            (2, ColorScheme::Dark, "high contrast"),
+        ] {
+            let app = start_badge_harness(mode, scheme, false)?;
+            let alpha = badge_background(&app, 0)?;
+            let beta = badge_background(&app, 1)?;
+            assert!(
+                alpha.is_some(),
+                "{label}: badge should have a visible background"
+            );
+            assert!(
+                beta.is_some(),
+                "{label}: badge should have a visible background"
+            );
+            assert_ne!(
+                alpha, beta,
+                "{label}: same-named projects need distinct badge colors"
+            );
+            assert!(app.screen().shows(DEMO_ALPHA));
+            assert!(app.screen().shows(DEMO_BETA));
+
+            let reversed = start_badge_harness(mode, scheme, true)?;
+            assert_eq!(
+                badge_background(&reversed, 1)?,
+                alpha,
+                "{label}: reordering changed the first project's color"
+            );
+            assert_eq!(
+                badge_background(&reversed, 0)?,
+                beta,
+                "{label}: reordering changed the second project's color"
+            );
+
+            let restarted = start_badge_harness(mode, scheme, false)?;
+            assert_eq!(
+                badge_background(&restarted, 0)?,
+                alpha,
+                "{label}: restarting changed the first project's color"
+            );
+            assert_eq!(
+                badge_background(&restarted, 1)?,
+                beta,
+                "{label}: restarting changed the second project's color"
+            );
+        }
+        Ok(())
+    }
 
     #[component]
     fn RecentProjectRowHarness() -> impl IntoElement {
