@@ -220,6 +220,12 @@ impl TabPosition {
     pub fn is_hidden(self) -> bool {
         matches!(self, Self::None)
     }
+
+    /// Top and Bottom place a visible horizontal tab strip. Left, Right and
+    /// the hidden `None` placement do not support horizontal-only features.
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
 }
 /// Where an editor tab renders its close button. `None` hides the button while
 /// keeping tab closure available from the context menu and shortcuts.
@@ -258,6 +264,9 @@ pub struct EditorTabs {
     pub full_path: bool,
     pub alphabetical: bool,
     pub preview: bool,
+    /// Show pinned tabs in their own row above regular tabs. Legacy settings
+    /// missing this field keep the shared-row behavior.
+    pub pinned_separate_row: bool,
 }
 impl EditorTabs {
     /// Whether tab-bar-only appearance choices (layout, icons, titles and
@@ -283,6 +292,12 @@ impl EditorTabs {
             self.layout
         }
     }
+
+    /// Whether pinned tabs render in their own horizontal row. The stored
+    /// preference survives temporary vertical or hidden placements.
+    pub fn pinned_row_enabled(self) -> bool {
+        self.pinned_separate_row && self.position.is_horizontal()
+    }
 }
 impl Default for EditorTabs {
     fn default() -> Self {
@@ -299,6 +314,7 @@ impl Default for EditorTabs {
             full_path: true,
             alphabetical: false,
             preview: true,
+            pinned_separate_row: false,
         }
     }
 }
@@ -627,6 +643,8 @@ mod tests {
             let decoded: CloseButtonPosition = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, value);
         }
+        assert!(!options.editor_tabs.pinned_separate_row);
+        assert!(!options.editor_tabs.pinned_row_enabled());
         assert!(options.valid());
         assert!(options.editorconfig);
         assert!(options.detect_indent);
@@ -669,6 +687,24 @@ mod tests {
         assert!(tabs.appearance_enabled());
         assert!(tabs.layout_enabled());
         assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
+        let legacy_tabs: EditorTabs = serde_json::from_str(r#"{"position":"Top"}"#).unwrap();
+        assert!(!legacy_tabs.pinned_separate_row);
+        assert!(!legacy_tabs.pinned_row_enabled());
+        tabs.pinned_separate_row = true;
+        for position in [TabPosition::Top, TabPosition::Bottom] {
+            tabs.position = position;
+            assert!(position.is_horizontal());
+            assert!(tabs.pinned_row_enabled());
+        }
+        for position in [TabPosition::Left, TabPosition::Right, TabPosition::None] {
+            tabs.position = position;
+            assert!(!position.is_horizontal());
+            assert!(!tabs.pinned_row_enabled());
+            assert!(tabs.pinned_separate_row, "stored preference must survive");
+        }
+        let json = serde_json::to_string(&tabs).unwrap();
+        let restored: EditorTabs = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, tabs);
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.close_left",
             "editor_options.close_right",
             "editor_options.close_none",
+            "editor_options.pinned_separate_row",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -512,6 +513,26 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                     })
                 },
             ))
+            .child(
+                option_checkbox_with_state(
+                    "editor_options.pinned_separate_row",
+                    || {
+                        !store::draft_pref(|p| {
+                            p.editor_options.editor_tabs.position.is_horizontal()
+                        })
+                    },
+                    || store::draft_pref(|p| p.editor_options.editor_tabs.pinned_separate_row),
+                    |value| {
+                        store::edit_pref(|p| {
+                            let tabs = &mut p.editor_options.editor_tabs;
+                            if tabs.position.is_horizontal() {
+                                tabs.pinned_separate_row = value;
+                            }
+                        })
+                    },
+                )
+                .test_id("editor_options.pinned_separate_row"),
+            )
             .child(when(
                 || store::draft_pref(|p| p.editor_options.editor_tabs.position.is_hidden()),
                 || {
@@ -1390,6 +1411,17 @@ mod tests {
                     .child(text(|| {
                         let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
                         format!("close draft {:?}", tabs.close_button_position)
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "pinned row {}{}",
+                            store::editor_pref(|prefs| {
+                                prefs.editor_options.editor_tabs.pinned_separate_row as u8
+                            }),
+                            store::draft_pref(|prefs| {
+                                prefs.editor_options.editor_tabs.pinned_separate_row as u8
+                            })
+                        )
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -1495,6 +1527,74 @@ mod tests {
             );
             ui.wait_for("Multiple rows")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_row_option_is_disabled_for_vertical_and_hidden_tab_positions() -> Result<(), String> {
+        let checked = |ui: &Headless| -> Result<bool, String> {
+            Ok(ui
+                .screen()
+                .accessibility_state("id:editor_options.pinned_separate_row")?
+                .checked
+                == Some(nsh_core::Checked::True))
+        };
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("pinned row 00")?;
+        assert!(
+            ui.screen()
+                .enabled("id:editor_options.pinned_separate_row")?
+        );
+        assert!(!checked(&ui)?);
+
+        ui.press("id:editor_options.pinned_separate_row")?;
+        ui.wait_for("pinned row 01")?;
+        assert!(checked(&ui)?);
+
+        for position in ["Left", "Right", "None"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} Scroll"))?;
+            ui.wait_for("pinned row 01")?;
+            assert!(
+                !ui.screen()
+                    .enabled("id:editor_options.pinned_separate_row")?,
+                "{position} must disable the separate pinned row option"
+            );
+            assert!(
+                checked(&ui)?,
+                "{position} must preserve the stored pinned row preference"
+            );
+        }
+
+        for position in ["Top", "Bottom"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} Scroll"))?;
+            assert!(
+                ui.screen()
+                    .enabled("id:editor_options.pinned_separate_row")?,
+                "{position} must enable the separate pinned row option"
+            );
+            assert!(checked(&ui)?);
+        }
+
+        ui.press("Apply edits")?;
+        ui.wait_for("pinned row 11")?;
+        ui.wait_for("tabs saved Bottom Scroll")?;
+        ui.wait_for("Saved")?;
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "None")?;
+        ui.wait_for("tabs draft None Scroll")?;
+        assert!(
+            !ui.screen()
+                .enabled("id:editor_options.pinned_separate_row")?
+        );
+        assert!(checked(&ui)?);
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Bottom")?;
+        ui.wait_for("tabs draft Bottom Scroll")?;
+        assert!(
+            ui.screen()
+                .enabled("id:editor_options.pinned_separate_row")?
+        );
+        assert!(checked(&ui)?);
         Ok(())
     }
 

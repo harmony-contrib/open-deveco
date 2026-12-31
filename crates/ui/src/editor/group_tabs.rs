@@ -146,6 +146,82 @@ fn hidden_close_status(group: GroupId, dirty: Memo<bool>) -> impl IntoElement {
         .child(when(move || dirty.get(), move || unsaved_dot(group)))
 }
 
+fn horizontal_tab_row_height() -> f32 {
+    crate::theme::display::editor_tab_bar_height().max(tab_row_height())
+}
+
+fn tab_title_limit(layout: TabsLayout, room: f32, count: usize, vertical: bool) -> f32 {
+    let label = match layout {
+        TabsLayout::Scroll => {
+            if vertical {
+                128.
+            } else {
+                280.
+            }
+        }
+        TabsLayout::Squeeze => room / count.max(1) as f32 - 82.,
+        TabsLayout::MultipleRows => room - 82.,
+    };
+    label.clamp(24., 280.)
+}
+
+fn pinned_row_id(group: GroupId) -> String {
+    match group.index() {
+        0 => "editor-pinned-tabs".to_owned(),
+        1 => "split-editor-pinned-tabs".to_owned(),
+        other => format!("pane{other}-editor-pinned-tabs"),
+    }
+}
+
+fn group_has_overlay_tabs(group: GroupId) -> bool {
+    let split = group.legacy_split();
+    plugins::vcs::diff_tabs::has_tabs(split)
+        || crate::windows::resources::string_tabs::has_tabs(split)
+        || super::compare::has_tabs(split)
+}
+
+fn tab_list(
+    group: GroupId,
+    indices: Memo<Vec<usize>>,
+    overlays: bool,
+    max_title: Memo<f32>,
+    vertical: bool,
+    multiline: bool,
+    height: Signal<f32>,
+) -> impl IntoElement {
+    view()
+        .role(AccessibilityRole::Tablist)
+        .flex_row()
+        .items_center()
+        .when(multiline, |v| {
+            v.flex_wrap()
+                .w_full()
+                .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
+        })
+        .when(vertical, |v| v.flex_col().items_start().w_full())
+        .child(each(
+            move || indices.get(),
+            |idx| *idx,
+            move |item, _| {
+                tab_item(
+                    Tab {
+                        index: item.get_untracked(),
+                        group,
+                    },
+                    max_title,
+                    vertical,
+                )
+            },
+        ))
+        .when(overlays, |v| {
+            v.child(plugins::vcs::diff_tabs::strip(group.legacy_split()))
+                .child(crate::windows::resources::string_tabs::strip(
+                    group.legacy_split(),
+                ))
+                .child(super::compare::strip(group.legacy_split()))
+        })
+}
+
 fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement {
     let Tab { index, group } = tab;
     let active =
@@ -403,57 +479,144 @@ pub(super) fn tab_bar_side(group: impl Into<GroupId>, right: bool) -> impl IntoE
 
 fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElement {
     let tabs = computed(move || store::group_tabs(group));
+    let separated = computed(move || {
+        !vertical && store::editor_pref(|p| p.editor_options.editor_tabs.pinned_row_enabled())
+    });
+    let pinned_tabs = computed(move || {
+        if !separated.get() {
+            return Vec::new();
+        }
+        tabs.get()
+            .into_iter()
+            .filter(|&index| store::is_tab_pinned(index))
+            .collect::<Vec<_>>()
+    });
+    let unpinned_tabs = computed(move || {
+        if !separated.get() {
+            return tabs.get();
+        }
+        tabs.get()
+            .into_iter()
+            .filter(|&index| !store::is_tab_pinned(index))
+            .collect::<Vec<_>>()
+    });
+    let pinned_row_active =
+        computed(move || separated.get() && pinned_tabs.with(|pinned| !pinned.is_empty()));
+    let regular_row_active = computed(move || {
+        pinned_row_active.get()
+            && (unpinned_tabs.with(|unpinned| !unpinned.is_empty())
+                || group_has_overlay_tabs(group))
+    });
+    let regular_tabs = computed(move || {
+        if pinned_row_active.get() {
+            unpinned_tabs.get()
+        } else {
+            tabs.get()
+        }
+    });
     let layout = computed(move || {
         let layout = store::editor_pref(|p| p.editor_options.editor_tabs.effective_layout());
         if vertical { TabsLayout::Scroll } else { layout }
     });
     let room = signal(0f32);
     let height = signal(40f32);
-    let max_title = computed(move || {
-        let label = match layout.get() {
-            TabsLayout::Scroll => {
-                if vertical {
-                    128.
-                } else {
-                    280.
-                }
-            }
-            TabsLayout::Squeeze => room.get() / tabs.with(Vec::len).max(1) as f32 - 82.,
-            TabsLayout::MultipleRows => room.get() - 82.,
+    let regular_max_title = computed(move || {
+        tab_title_limit(
+            layout.get(),
+            room.get(),
+            regular_tabs.with(Vec::len),
+            vertical,
+        )
+    });
+    let pinned_max_title = computed(move || {
+        tab_title_limit(
+            layout.get(),
+            room.get(),
+            pinned_tabs.with(Vec::len),
+            vertical,
+        )
+    });
+    let bar_height = computed(move || {
+        let row = horizontal_tab_row_height();
+        let multiline = layout.get() == TabsLayout::MultipleRows;
+        let measured = if multiline {
+            height.get().clamp(row, row * 3.0)
+        } else {
+            row
         };
-        label.clamp(24., 280.)
+        if pinned_row_active.get() {
+            if regular_row_active.get() {
+                row + if multiline { measured } else { row }
+            } else {
+                row
+            }
+        } else {
+            measured
+        }
     });
     let strip = dynamic(move || {
         let multiline = layout.get() == TabsLayout::MultipleRows && !vertical;
-        let list = view()
-            .role(AccessibilityRole::Tablist)
-            .flex_row()
-            .items_center()
-            .when(multiline, |v| {
-                v.flex_wrap()
-                    .w_full()
-                    .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
-            })
-            .when(vertical, |v| v.flex_col().items_start().w_full())
-            .child(each(
-                move || tabs.get(),
-                |idx| *idx,
-                move |item, _| {
-                    tab_item(
-                        Tab {
-                            index: item.get_untracked(),
-                            group,
-                        },
-                        max_title,
-                        vertical,
-                    )
+        if pinned_row_active.get() {
+            let pinned_list = tab_list(
+                group,
+                pinned_tabs,
+                false,
+                pinned_max_title,
+                false,
+                false,
+                height,
+            );
+            let pinned_id = pinned_row_id(group);
+            let pinned_row = scroll()
+                .test_id(&pinned_id)
+                .horizontal()
+                .w_full()
+                .h(move || px(horizontal_tab_row_height()))
+                .flex_shrink_0()
+                .child(pinned_list);
+            let regular_row = when(
+                move || regular_row_active.get(),
+                move || {
+                    let list = tab_list(
+                        group,
+                        regular_tabs,
+                        true,
+                        regular_max_title,
+                        false,
+                        multiline,
+                        height,
+                    );
+                    let row = if multiline {
+                        scroll()
+                    } else {
+                        scroll().horizontal()
+                    };
+                    row.flex_1()
+                        .min_w(px(0.))
+                        .min_h(px(0.))
+                        .w_full()
+                        .child(list)
                 },
-            ))
-            .child(plugins::vcs::diff_tabs::strip(group.legacy_split()))
-            .child(crate::windows::resources::string_tabs::strip(
-                group.legacy_split(),
-            ))
-            .child(super::compare::strip(group.legacy_split()));
+            );
+            return view()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
+                .child(pinned_row)
+                .child(regular_row)
+                .into_element();
+        }
+        let list = tab_list(
+            group,
+            regular_tabs,
+            true,
+            regular_max_title,
+            vertical,
+            multiline,
+            height,
+        );
         let strip = if multiline {
             scroll()
         } else if vertical {
@@ -467,6 +630,7 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
             .h_full()
             .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
             .child(list)
+            .into_element()
     });
     let bar_id = match group.index() {
         0 => "editor-tabs".to_owned(),
@@ -485,14 +649,7 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
         })
         .when(!vertical, |v| {
             v.w_full()
-                .h(move || {
-                    let row = crate::theme::display::editor_tab_bar_height().max(tab_row_height());
-                    px(if layout.get() == TabsLayout::MultipleRows {
-                        height.get().clamp(row, row * 3.0)
-                    } else {
-                        row
-                    })
-                })
+                .h(move || px(bar_height.get()))
                 .flex_row()
                 .border_b_1()
         })
@@ -1716,6 +1873,458 @@ mod tests {
         app.wait_for("focus 1 active Some(2)")?;
         app.press_key("cmd+w")?;
         app.wait_for("close None tabs [0] []")?;
+        Ok(())
+    }
+
+    fn bounds_of(app: &Headless, selector: &str) -> Result<Bounds<Points>, String> {
+        app.screen()
+            .layout(selector)?
+            .map(|layout| layout.bounds)
+            .ok_or_else(|| format!("missing {selector}"))
+    }
+
+    #[component]
+    fn PinnedRowTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("alpha.ets", "a", false, false),
+            ("beta.ets", "b", false, false),
+            ("gamma.ets", "c", false, false),
+            ("delta.ets", "d", false, false),
+        ]);
+        store::select_file(0);
+        store::quick_preference(|p| {
+            p.editor_options.editor_tabs.pinned_separate_row = true;
+        });
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("Tabs {:?}", store::group_tabs(false))))
+    }
+
+    #[test]
+    fn separate_pinned_row_orders_pin_unpin_and_closes_pinned_tabs() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PinnedRowTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Tabs [0, 1, 2, 3]")?;
+        assert!(app.screen().layout("id:editor-pinned-tabs")?.is_none());
+
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Pin Tab")?;
+        app.press("Pin Tab")?;
+        app.wait_for("Tabs [1, 0, 2, 3]")?;
+        app.wait_for("id:editor-pinned-tabs")?;
+        let row = bounds_of(&app, "id:editor-pinned-tabs")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab2 = bounds_of(&app, "id:editor-tab-2")?;
+        let tab3 = bounds_of(&app, "id:editor-tab-3")?;
+        assert!(tab1.top() >= row.top() - px(1.0) && tab1.bottom() <= row.bottom() + px(1.0));
+        assert!(
+            tab1.bottom() <= tab0.top() + px(1.0),
+            "pinned row should sit above regular tabs: {tab1:?} {tab0:?}"
+        );
+        assert!((tab0.top().0 - tab2.top().0).abs() <= 1.0);
+        assert!((tab2.top().0 - tab3.top().0).abs() <= 1.0);
+        assert!(tab0.left() < tab2.left() && tab2.left() < tab3.left());
+
+        app.right_click("id:editor-tab-3")?;
+        app.wait_for("Pin Tab")?;
+        app.press("Pin Tab")?;
+        app.wait_for("Tabs [1, 3, 0, 2]")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab3 = bounds_of(&app, "id:editor-tab-3")?;
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab2 = bounds_of(&app, "id:editor-tab-2")?;
+        assert!((tab1.top().0 - tab3.top().0).abs() <= 1.0);
+        assert!(tab1.left() < tab3.left());
+        assert!(tab3.bottom() <= tab0.top() + px(1.0));
+        assert!((tab0.top().0 - tab2.top().0).abs() <= 1.0);
+        assert!(tab0.left() < tab2.left());
+
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Unpin Tab")?;
+        app.press("Unpin Tab")?;
+        app.wait_for("Tabs [3, 1, 0, 2]")?;
+        let tab3 = bounds_of(&app, "id:editor-tab-3")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab2 = bounds_of(&app, "id:editor-tab-2")?;
+        assert!(tab3.bottom() <= tab1.top() + px(1.0));
+        assert!((tab1.top().0 - tab0.top().0).abs() <= 1.0);
+        assert!((tab0.top().0 - tab2.top().0).abs() <= 1.0);
+        assert!(tab1.left() < tab0.left() && tab0.left() < tab2.left());
+
+        app.press("id:close-tab-3")?;
+        app.wait_for("Tabs [1, 0, 2]")?;
+        app.wait_for_gone("id:editor-tab-3", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:editor-pinned-tabs", std::time::Duration::from_secs(1))?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        assert!((tab1.top().0 - tab0.top().0).abs() <= 1.0);
+        assert!(tab1.left() < tab0.left());
+        Ok(())
+    }
+
+    #[component]
+    fn CloseAllPinnedTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("pinned.ets", "p", false, false),
+            ("one.ets", "1", false, false),
+            ("two.ets", "2", false, false),
+        ]);
+        store::select_file(0);
+        store::toggle_pin_tab(0);
+        store::quick_preference(|p| {
+            p.editor_options.editor_tabs.pinned_separate_row = true;
+        });
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("Tabs {:?}", store::group_tabs(false))))
+    }
+
+    #[test]
+    fn close_all_tabs_from_separate_pinned_row_keeps_pinned_then_closes_it() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CloseAllPinnedTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Tabs [0, 1, 2]")?;
+        app.wait_for("id:editor-pinned-tabs")?;
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Close All Tabs")?;
+        assert!(app.screen().enabled("Close All Tabs")?);
+        app.press("Close All Tabs")?;
+        app.wait_for("Tabs [0]")?;
+        app.wait_for_gone("id:editor-tab-1", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:editor-tab-2", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-pinned-tabs")?;
+
+        app.press("id:close-tab-0")?;
+        app.wait_for("Tabs []")?;
+        app.wait_for_gone("id:editor-tab-0", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:editor-pinned-tabs", std::time::Duration::from_secs(1))
+    }
+
+    #[component]
+    fn PinnedOverflowTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("pinned-long-file-name-one.ets", "a", false, false),
+            ("pinned-long-file-name-two.ets", "b", false, false),
+            ("pinned-long-file-name-three.ets", "c", false, false),
+            ("unpinned-file-four.ets", "d", false, false),
+            ("unpinned-file-five.ets", "e", false, false),
+            ("unpinned-file-six.ets", "f", false, false),
+            ("kept-unpinned-file-seven.ets", "g", false, false),
+            ("kept-unpinned-file-eight.ets", "h", false, false),
+        ]);
+        store::select_file(0);
+        for index in 0..3 {
+            store::toggle_pin_tab(index);
+        }
+        store::quick_preference(|p| {
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.pinned_separate_row = true;
+            tabs.limit = 5;
+        });
+        store::select_file(7);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("Tabs {:?}", store::group_tabs(false))))
+    }
+
+    #[test]
+    fn separate_pinned_row_scrolls_overflow_and_honors_tab_limit() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PinnedOverflowTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(520.), px(700.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Tabs [0, 1, 2, 6, 7]")?;
+        for gone in ["id:editor-tab-3", "id:editor-tab-4", "id:editor-tab-5"] {
+            assert!(
+                app.screen().layout(gone)?.is_none(),
+                "{gone} should be capped"
+            );
+        }
+        app.wait_for("id:editor-pinned-tabs")?;
+        let bar = bounds_of(&app, "id:editor-tabs")?;
+        let row = bounds_of(&app, "id:editor-pinned-tabs")?;
+        assert!(row.left() >= bar.left() - px(1.0));
+        assert!(row.right() <= bar.right() + px(1.0));
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab2 = bounds_of(&app, "id:editor-tab-2")?;
+        let tab6 = bounds_of(&app, "id:editor-tab-6")?;
+        let tab7 = bounds_of(&app, "id:editor-tab-7")?;
+        assert!((tab0.top().0 - tab1.top().0).abs() <= 1.0);
+        assert!((tab1.top().0 - tab2.top().0).abs() <= 1.0);
+        assert!(tab0.left() < tab1.left() && tab1.left() < tab2.left());
+        assert!(tab2.bottom() <= tab6.top() + px(1.0));
+        assert!((tab6.top().0 - tab7.top().0).abs() <= 1.0);
+        assert!(tab6.left() < tab7.left());
+
+        let before = tab1;
+        app.scroll("id:editor-pinned-tabs", px(120.))?;
+        let after = bounds_of(&app, "id:editor-tab-1")?;
+        assert!(
+            after.left() < before.left() - px(60.),
+            "pinned row did not scroll horizontally: {before:?} {after:?}"
+        );
+        let regular = bounds_of(&app, "id:editor-tab-6")?;
+        assert!((regular.top().0 - tab6.top().0).abs() <= 1.0);
+        Ok(())
+    }
+
+    #[component]
+    fn PinnedRowSplitTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("A.ets", "a", false, false),
+            ("B.ets", "b", false, false),
+            ("C.ets", "c", false, false),
+            ("D.ets", "d", false, false),
+            ("E.ets", "e", false, false),
+            ("F.ets", "f", false, false),
+        ]);
+        store::select_file(0);
+        store::toggle_pin_tab(0);
+        store::toggle_pin_tab(2);
+        store::split_tab_in(3, GroupId::PRIMARY, SplitDirection::Right, true);
+        store::move_tab(4, GroupId::PRIMARY, GroupId::SPLIT, None);
+        store::move_tab(5, GroupId::PRIMARY, GroupId::SPLIT, None);
+        store::toggle_pin_tab(3);
+        store::toggle_pin_tab(4);
+        store::quick_preference(|p| {
+            p.editor_options.editor_tabs.pinned_separate_row = true;
+        });
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Split {:?} {:?}",
+                    store::group_tabs(GroupId::PRIMARY),
+                    store::group_tabs(GroupId::SPLIT)
+                )
+            }))
+            .child(
+                view()
+                    .flex_row()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex_col()
+                            .child(tab_bar(false)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex_col()
+                            .child(tab_bar(true)),
+                    ),
+            )
+    }
+
+    #[test]
+    fn separate_pinned_rows_render_independently_in_split_panes() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PinnedRowSplitTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1200.), px(700.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Split [0, 2, 1] [3, 4, 5]")?;
+        app.wait_for("id:editor-pinned-tabs")?;
+        app.wait_for("id:split-editor-pinned-tabs")?;
+        let primary_bar = bounds_of(&app, "id:editor-tabs")?;
+        let split_bar = bounds_of(&app, "id:split-editor-tabs")?;
+        let primary_row = bounds_of(&app, "id:editor-pinned-tabs")?;
+        let split_row = bounds_of(&app, "id:split-editor-pinned-tabs")?;
+        assert!(primary_row.right() <= split_row.left() + px(1.0));
+        assert!(split_bar.left() >= primary_bar.right() - px(1.0));
+
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab2 = bounds_of(&app, "id:editor-tab-2")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        let tab3 = bounds_of(&app, "id:split-editor-tab-3")?;
+        let tab4 = bounds_of(&app, "id:split-editor-tab-4")?;
+        let tab5 = bounds_of(&app, "id:split-editor-tab-5")?;
+        assert!((tab0.top().0 - tab2.top().0).abs() <= 1.0);
+        assert!(tab0.left() < tab2.left());
+        assert!(tab2.bottom() <= tab1.top() + px(1.0));
+        assert!((tab3.top().0 - tab4.top().0).abs() <= 1.0);
+        assert!(tab3.left() < tab4.left());
+        assert!(tab4.bottom() <= tab5.top() + px(1.0));
+        assert!(tab3.left() >= split_row.left() - px(1.0));
+        assert!(tab0.left() >= primary_row.left() - px(1.0));
+        assert!(tab0.right() <= split_row.left() + px(1.0));
+        Ok(())
+    }
+
+    #[component]
+    fn BottomPinnedRowTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        store::select_file(0);
+        store::toggle_pin_tab(0);
+        store::quick_preference(|p| {
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.position = open_deveco_core::model::TabPosition::Bottom;
+            tabs.pinned_separate_row = true;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn bottom_tab_bar_renders_pinned_row_above_regular_tabs() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BottomPinnedRowTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:editor-tabs")?;
+        app.wait_for("id:editor-pinned-tabs")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        let editor = bounds_of(&app, "id:workspace-editor")?;
+        let bar = bounds_of(&app, "id:editor-tabs")?;
+        let row = bounds_of(&app, "id:editor-pinned-tabs")?;
+        let tab0 = bounds_of(&app, "id:editor-tab-0")?;
+        let tab1 = bounds_of(&app, "id:editor-tab-1")?;
+        assert!(
+            editor.bottom() <= bar.top() + px(1.0),
+            "bottom tab bar should sit below the editor: {editor:?} {bar:?}"
+        );
+        assert!(row.top() >= bar.top() - px(1.0) && row.bottom() <= bar.bottom() + px(1.0));
+        assert!(tab0.bottom() <= tab1.top() + px(1.0));
+        Ok(())
+    }
+
+    fn disabled_pinned_row_fixture(
+        position: open_deveco_core::model::TabPosition,
+    ) -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        store::select_file(0);
+        store::toggle_pin_tab(0);
+        store::quick_preference(|p| {
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.position = position;
+            tabs.pinned_separate_row = true;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "stored {} enabled {}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.pinned_separate_row),
+                    store::editor_pref(|p| p.editor_options.editor_tabs.pinned_row_enabled())
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[component]
+    fn LeftDisabledPinnedRow() -> impl IntoElement {
+        disabled_pinned_row_fixture(open_deveco_core::model::TabPosition::Left)
+    }
+
+    #[component]
+    fn RightDisabledPinnedRow() -> impl IntoElement {
+        disabled_pinned_row_fixture(open_deveco_core::model::TabPosition::Right)
+    }
+
+    #[component]
+    fn HiddenDisabledPinnedRow() -> impl IntoElement {
+        disabled_pinned_row_fixture(open_deveco_core::model::TabPosition::None)
+    }
+
+    #[test]
+    fn pinned_row_is_disabled_for_vertical_and_hidden_positions() -> Result<(), String> {
+        for side in ["left", "right"] {
+            let mut config = if side == "left" {
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LeftDisabledPinnedRow>())
+            } else {
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RightDisabledPinnedRow>())
+            };
+            config.environment.os = Os::Linux;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("stored true enabled false")?;
+            assert_vertical_tab_column(&mut app, side)?;
+            assert!(
+                app.screen().layout("id:editor-pinned-tabs")?.is_none(),
+                "{side} tab strip must ignore the separate pinned row preference"
+            );
+        }
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HiddenDisabledPinnedRow>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("stored true enabled false")?;
+        app.wait_for("id:workspace-editor")?;
+        assert!(app.screen().layout("id:editor-tabs")?.is_none());
+        assert!(app.screen().layout("id:editor-pinned-tabs")?.is_none());
+        assert!(app.screen().layout("id:editor-tab-0")?.is_none());
         Ok(())
     }
 }

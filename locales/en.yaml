@@ -6142,6 +6142,7 @@ editor_options:
   close_left: "Left"
   close_right: "Right"
   close_none: "None"
+  pinned_separate_row: "Show pinned tabs in a separate row"
   icons: "Show file icon"
   extensions: "Show file extension"
   parent: "Show directory for non-unique file names"
