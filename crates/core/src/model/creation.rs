@@ -54,6 +54,7 @@ pub struct ProjectOptions {
     pub compatible_sdk: String,
     pub model: ProjectModel,
     pub device_types: Vec<ProjectDevice>,
+    /// C++ standard for Native C++ projects; zero selects the toolchain default.
     pub cpp_std: u8,
     pub node_version: Option<String>,
     pub cangjie_version: String,
@@ -74,11 +75,23 @@ impl Default for ProjectOptions {
             compatible_sdk: "5.0.0(12)".into(),
             model: ProjectModel::Stage,
             device_types: vec![ProjectDevice::Phone],
-            cpp_std: 17,
+            cpp_std: Self::CPP_STANDARD_DEFAULT,
             node_version: None,
             cangjie_version: "0.53.13".into(),
             greeting: None,
         }
+    }
+}
+
+impl ProjectOptions {
+    /// Toolchain default C++ standard: generation omits forced standard flags.
+    pub const CPP_STANDARD_DEFAULT: u8 = 0;
+    /// Standards offered by the Native C++ wizard, starting with the toolchain default.
+    pub const CPP_STANDARD_CHOICES: [u8; 6] = [Self::CPP_STANDARD_DEFAULT, 11, 14, 17, 20, 23];
+
+    /// Whether `standard` is the toolchain default or an explicit supported standard.
+    pub const fn is_supported_cpp_standard(standard: u8) -> bool {
+        matches!(standard, 0 | 11 | 14 | 17 | 20 | 23)
     }
 }
 
@@ -398,6 +411,22 @@ pub fn validate_module_target(target: &str) -> Result<(), ModuleTargetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_cpp_standard_defaults_to_the_toolchain_and_accepts_explicit_choices() {
+        let options = ProjectOptions::default();
+        assert_eq!(options.cpp_std, ProjectOptions::CPP_STANDARD_DEFAULT);
+        assert_eq!(
+            ProjectOptions::CPP_STANDARD_CHOICES,
+            [0, 11, 14, 17, 20, 23]
+        );
+        for standard in ProjectOptions::CPP_STANDARD_CHOICES {
+            assert!(ProjectOptions::is_supported_cpp_standard(standard));
+        }
+        for rejected in [1, 10, 15, 18, 24, 99, u8::MAX] {
+            assert!(!ProjectOptions::is_supported_cpp_standard(rejected));
+        }
+    }
 
     #[test]
     fn scaffold_identifier_rules_reject_invalid_formats_and_reserved_symbols() {

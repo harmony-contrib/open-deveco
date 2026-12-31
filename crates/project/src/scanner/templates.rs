@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use open_deveco_core::{
     CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectInputError, ProjectModel,
-    ProjectTemplateKind, TaskContext,
+    ProjectOptions, ProjectTemplateKind, TaskContext,
 };
 use serde_json::json;
 
@@ -437,7 +437,7 @@ pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputErro
         || (config.template == ProjectTemplateKind::CangjieInterop
             && !version(&opts.cangjie_version))
         || (config.template == ProjectTemplateKind::NativeCpp
-            && !matches!(opts.cpp_std, 11 | 14 | 17 | 20 | 23))
+            && !ProjectOptions::is_supported_cpp_standard(opts.cpp_std))
     {
         return Err(Version);
     }
@@ -593,7 +593,7 @@ fn scaffold_template_files(
     let mut deps = json!({});
     if cpp {
         build["externalNativeOptions"] = json!({"path":"./src/main/cpp/CMakeLists.txt","arguments":"",
-            "cppFlags":format!("-std=c++{}",opts.cpp_std),"abiFilters":["arm64-v8a"]});
+            "cppFlags":cpp_standard_flag(opts.cpp_std),"abiFilters":["arm64-v8a"]});
         deps[format!("lib{name}.so")] = json!(format!("file:./src/main/cpp/types/lib{name}"));
     }
     write_json(
@@ -845,6 +845,14 @@ pub(crate) fn native_page(name: &str) -> String {
     "import testNapi from 'libentry.so';\n\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Native C++ NAPI';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n        .onClick(() => {\n          this.message = `2 + 3 = ${testNapi.add(2, 3)}`;\n        })\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("libentry.so",&format!("lib{name}.so"))
 }
 
+fn cpp_standard_flag(standard: u8) -> String {
+    if standard == ProjectOptions::CPP_STANDARD_DEFAULT {
+        String::new()
+    } else {
+        format!("-std=c++{standard}")
+    }
+}
+
 pub(crate) fn native_sources(name: &str, standard: u8) -> Vec<(String, String)> {
     [
         ("src/main/cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\nproject(entry)\n\nset(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})\ninclude_directories(${NATIVERENDER_ROOT_PATH})\n\nadd_library(entry SHARED napi_init.cpp)\ntarget_link_libraries(entry PUBLIC libace_napi.z.so)\n"),
@@ -853,7 +861,7 @@ pub(crate) fn native_sources(name: &str, standard: u8) -> Vec<(String, String)> 
         ("src/main/cpp/types/libentry/oh-package.json5", "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n"),
     ].into_iter().map(|(path,text)| {
         let mut text=text.replace("entry", name);
-        if standard!=0 && path.ends_with("CMakeLists.txt") {
+        if standard != ProjectOptions::CPP_STANDARD_DEFAULT && path.ends_with("CMakeLists.txt") {
             text=text.replace("cmake_minimum_required(VERSION 3.16)",&format!("cmake_minimum_required(VERSION 3.16)\nset(CMAKE_CXX_STANDARD {standard})\nset(CMAKE_CXX_STANDARD_REQUIRED ON)"));
         }
         (path.replace("entry", name), text)
@@ -1152,6 +1160,61 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn native_cpp_toolchain_default_and_explicit_standards_match_generated_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let config = |name: &str, cpp_std: u8| NewProjectConfig {
+            parent_dir: parent.path().into(),
+            project_name: name.into(),
+            bundle_name: format!("org.example.{}", name.to_ascii_lowercase()),
+            template: ProjectTemplateKind::NativeCpp,
+            options: ProjectOptions {
+                cpp_std,
+                ..Default::default()
+            },
+        };
+        let read_json = |root: &Path, path: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap()
+        };
+
+        let default = config("ToolchainDefault", ProjectOptions::CPP_STANDARD_DEFAULT);
+        assert_eq!(validate(&default), Ok(()));
+        let project = create_project(&default).unwrap();
+        let profile = read_json(&project.root, "entry/build-profile.json5");
+        assert_eq!(
+            profile["buildOption"]["externalNativeOptions"]["cppFlags"],
+            ""
+        );
+        let cmake =
+            fs::read_to_string(project.root.join("entry/src/main/cpp/CMakeLists.txt")).unwrap();
+        assert!(!cmake.contains("CMAKE_CXX_STANDARD"));
+        assert!(!cmake.contains("-std=c++"));
+        let reopened = detect_project(&project.root).unwrap();
+        assert_eq!(reopened.modules[0].name, "entry");
+
+        for standard in [11u8, 14, 17, 20, 23] {
+            let explicit = config(&format!("Explicit{standard}"), standard);
+            assert_eq!(validate(&explicit), Ok(()));
+            let project = create_project(&explicit).unwrap();
+            let profile = read_json(&project.root, "entry/build-profile.json5");
+            assert_eq!(
+                profile["buildOption"]["externalNativeOptions"]["cppFlags"],
+                format!("-std=c++{standard}")
+            );
+            let cmake =
+                fs::read_to_string(project.root.join("entry/src/main/cpp/CMakeLists.txt")).unwrap();
+            assert!(cmake.contains(&format!("set(CMAKE_CXX_STANDARD {standard})")));
+            assert!(cmake.contains("set(CMAKE_CXX_STANDARD_REQUIRED ON)"));
+            let reopened = detect_project(&project.root).unwrap();
+            assert_eq!(reopened.modules[0].name, "entry");
+        }
+
+        let invalid = config("InvalidStandard", 99);
+        assert_eq!(validate(&invalid), Err(ProjectInputError::Version));
+        assert!(create_project(&invalid).is_err());
+        assert!(!parent.path().join("InvalidStandard").exists());
     }
 
     #[test]

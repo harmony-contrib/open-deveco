@@ -1937,6 +1937,155 @@ mod tests {
         Ok(())
     }
 
+    fn open_native_cpp_wizard(app: &mut Headless) -> Result<(), String> {
+        app.press("__open_new_project")?;
+        app.wait_for("id:native_cpp")?;
+        app.press("id:native_cpp")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-cpp-std")?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_cpp_wizard_defaults_to_toolchain_standard_and_keeps_it_on_reopen()
+    -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState::default()));
+        let _restore = install_mock_services(state.clone());
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("open_deveco_native_default_{uniq}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1150.), Points(800.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_new_project")?;
+        open_native_cpp_wizard(&mut app)?;
+        app.wait_until(
+            "toolchain default selected",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility(Some("id:wizard-cpp-std"))
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.label)
+                    .as_deref()
+                    == Some("工具链默认值")
+            },
+        )?;
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:wizard-cpp-std", Duration::from_secs(1))?;
+        open_native_cpp_wizard(&mut app)?;
+        app.wait_until(
+            "toolchain default restored",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility(Some("id:wizard-cpp-std"))
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.label)
+                    .as_deref()
+                    == Some("工具链默认值")
+            },
+        )?;
+
+        app.on_pick_paths(vec![dir.clone()])?;
+        app.press("浏览…")?;
+        app.press("完成")?;
+        let state_clone = state.clone();
+        app.wait_until("project created", Duration::from_secs(2), |_| {
+            !state_clone.lock().unwrap().created.is_empty()
+        })?;
+        {
+            let created = state.lock().unwrap();
+            assert_eq!(created.created.len(), 1);
+            assert_eq!(created.created[0].template, ProjectTemplateKind::NativeCpp);
+            assert_eq!(
+                created.created[0].options.cpp_std,
+                open_deveco_core::ProjectOptions::CPP_STANDARD_DEFAULT
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn native_cpp_wizard_keeps_explicit_standard_across_steps() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState::default()));
+        let _restore = install_mock_services(state.clone());
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("open_deveco_native_explicit_{uniq}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1150.), Points(800.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .unwrap();
+        app.wait_for("__open_new_project")?;
+        open_native_cpp_wizard(&mut app)?;
+        app.press("id:wizard-cpp-std")?;
+        app.wait_for("C++20")?;
+        app.press("C++20")?;
+        app.wait_until(
+            "explicit standard selected",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility(Some("id:wizard-cpp-std"))
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.label)
+                    .as_deref()
+                    == Some("C++20")
+            },
+        )?;
+
+        app.press("上一步")?;
+        app.wait_for("选择项目模板")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-cpp-std")?;
+        app.wait_until(
+            "explicit standard preserved",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .accessibility(Some("id:wizard-cpp-std"))
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.label)
+                    .as_deref()
+                    == Some("C++20")
+            },
+        )?;
+
+        app.on_pick_paths(vec![dir.clone()])?;
+        app.press("浏览…")?;
+        app.press("完成")?;
+        let state_clone = state.clone();
+        app.wait_until("project created", Duration::from_secs(2), |_| {
+            !state_clone.lock().unwrap().created.is_empty()
+        })?;
+        {
+            let created = state.lock().unwrap();
+            assert_eq!(created.created.len(), 1);
+            assert_eq!(created.created[0].template, ProjectTemplateKind::NativeCpp);
+            assert_eq!(created.created[0].options.cpp_std, 20);
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     #[test]
     fn native_cpp_standard_sits_by_devices_and_advanced_stays_collapsible() -> Result<(), String> {
         let _lock = MODAL_TEST_LOCK.lock().unwrap();
@@ -1949,7 +2098,7 @@ mod tests {
         )?;
         wizard.app.wait_for("id:wizard-cpp-std")?;
         assert!(wizard.app.screen().shows("C++ 标准"));
-        assert!(wizard.app.screen().shows("C++17"));
+        assert!(wizard.app.screen().shows("工具链默认值"));
         let device = wizard
             .app
             .screen()
