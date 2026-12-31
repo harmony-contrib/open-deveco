@@ -846,6 +846,8 @@ editor:
   split_move_down: "Разделить и переместить вниз"
   close_split: "Закрыть разделение"
   close_group: "Закрыть группу"
+  maximize: "Развернуть редактор"
+  normalize_splits: "Выровнять разделение"
   no_open_file: "Нет открытых файлов"
   no_open_file_hint: "Выберите файл .ets или .json5 в дереве проекта слева"
   code_editor: "Редактор кода"

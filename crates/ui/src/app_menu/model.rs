@@ -5933,4 +5933,148 @@ mod tests {
         app.wait_for("PowerSaveMenu")?;
         Ok(())
     }
+
+    #[component]
+    fn EditorMaximizeMenuHarness() -> impl IntoElement {
+        use store::SplitDirection;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let probe = signal(0u32);
+        let summary = move || {
+            let _ = probe.get();
+            let items = menus(false)();
+            let window = items
+                .iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let main = window
+                .children
+                .iter()
+                .find(|item| item.key == Some("editor.maximize"))
+                .expect("Window maximize item");
+            let tabs = window
+                .children
+                .iter()
+                .find(|item| item.key == Some("settings.editor_tabs"))
+                .and_then(|menu| {
+                    menu.children
+                        .iter()
+                        .find(|item| item.key == Some("editor.maximize"))
+                })
+                .expect("Editor Tabs maximize item");
+            let editor = items
+                .iter()
+                .find(|item| item.key == Some("menu.view"))
+                .and_then(|menu| {
+                    menu.children
+                        .iter()
+                        .find(|item| item.key == Some("menu.active_editor"))
+                })
+                .and_then(|menu| {
+                    menu.children
+                        .iter()
+                        .find(|item| item.key == Some("editor.maximize"))
+                })
+                .expect("Active Editor maximize item");
+            assert_eq!(main.label, tabs.label);
+            assert_eq!(main.label, editor.label);
+            assert_eq!(main.disabled, tabs.disabled);
+            assert_eq!(main.disabled, editor.disabled);
+            assert_eq!(main.disabled, main.run.is_none());
+            assert_eq!(
+                main.label,
+                crate::workbench::action_label("editor.maximize")
+            );
+            format!(
+                "MaxEditorMenu:{}:{}:{}:{}",
+                main.label,
+                main.disabled,
+                main.run.is_some(),
+                store::editor_group_maximized()
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Split Right",
+                move || {
+                    if let Some(index) = store::active_file_index() {
+                        store::split_tab(index, SplitDirection::Right);
+                    }
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Toggle Maximize",
+                move || {
+                    (crate::workbench::action("editor.maximize").run)();
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Close Group",
+                move || {
+                    store::close_editor_group(store::focused_group());
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn editor_maximize_menu_toggles_label_enabled_state_and_all_locales() -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<EditorMaximizeMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("editor maximize menu");
+
+        app.wait_for("MaxEditorMenu:Maximize Editor:true:false:false")?;
+
+        app.press("Split Right")?;
+        for (language, label) in [
+            ("Lang En", "Maximize Editor"),
+            ("Lang ZhCn", "最大化编辑器"),
+            ("Lang ZhTw", "最大化編輯器"),
+            ("Lang Ru", "Развернуть редактор"),
+        ] {
+            app.press(language)?;
+            app.wait_for(&format!("MaxEditorMenu:{label}:false:true:false"))?;
+        }
+
+        app.press("Toggle Maximize")?;
+        for (language, label) in [
+            ("Lang ZhCn", "恢复均分"),
+            ("Lang ZhTw", "恢復均分"),
+            ("Lang Ru", "Выровнять разделение"),
+            ("Lang En", "Normalize Splits"),
+        ] {
+            app.press(language)?;
+            app.wait_for(&format!("MaxEditorMenu:{label}:false:true:true"))?;
+        }
+
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxEditorMenu:Maximize Editor:false:true:false")?;
+        app.press("Close Group")?;
+        app.wait_for("MaxEditorMenu:Maximize Editor:true:false:false")
+    }
 }

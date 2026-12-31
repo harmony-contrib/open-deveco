@@ -846,6 +846,8 @@ editor:
   split_move_down: "Split and Move Down"
   close_split: "Close Split"
   close_group: "Close Group"
+  maximize: "Maximize Editor"
+  normalize_splits: "Normalize Splits"
   no_open_file: "No file open"
   no_open_file_hint: "Select an .ets or .json5 file from Project Explorer to start editing"
   code_editor: "Code Editor"

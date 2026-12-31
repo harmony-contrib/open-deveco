@@ -185,6 +185,19 @@ fn registered_action(id: &'static str) -> Item {
     with_shortcut(command(tr_string(id)(), (action.enabled)(), action.run), id)
 }
 
+fn editor_maximize_item() -> Item {
+    let action = crate::workbench::action("editor.maximize");
+    let label = if store::editor_group_maximized() {
+        "editor.normalize_splits"
+    } else {
+        "editor.maximize"
+    };
+    with_shortcut(
+        command(tr_string(label)(), (action.enabled)(), action.run).keyed("editor.maximize"),
+        "editor.maximize",
+    )
+}
+
 fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
     action_if(true, key, run)
 }
@@ -666,6 +679,8 @@ fn view_menu() -> Item {
                 registered_action("editor.increase_font_size"),
                 registered_action("editor.decrease_font_size"),
                 registered_action("editor.reset_font_size"),
+                Item::separator(),
+                editor_maximize_item(),
             ],
         ));
     }
@@ -1641,6 +1656,7 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
             ));
         }
         items.push(action_if(split, "editor.close_split", store::close_split));
+        items.push(editor_maximize_item());
     }
     if workspace {
         let has_active_tab = document || crate::editor::covered_active();
@@ -1664,6 +1680,7 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
                 },
             ),
             action_if(split, "editor.close_split", store::close_split),
+            editor_maximize_item(),
             Item::separator(),
             action_if(has_active_tab, "editor.close_tab", store::close_active_tab),
             action_if(
