@@ -301,21 +301,31 @@ pub(crate) fn search_entries() -> Vec<SettingsSearchEntry> {
     entries
 }
 
-// An exact alias (e.g. "font size") wins over a substring in another
-// page's controls (e.g. "UI font size"). Both remain in the results.
+// An exact page name (e.g. "hvigor", case-insensitive and in the active
+// locale) wins over an exact option label in another page (e.g. the Hvigor
+// heap control in Memory Settings). An exact option label or alias (e.g.
+// "font size") then wins over a substring in another page's controls (e.g.
+// "UI font size"). Every matching page stays in the tree in PAGES order.
 fn first_match(term: &str, modified_only: bool) -> Option<SettingsPage> {
+    let term = term.trim().to_lowercase();
     let eligible = |page: &SettingsPage| {
-        (!modified_only || store::settings_page_modified(*page)) && matches_page(*page, term)
+        (!modified_only || store::settings_page_modified(*page)) && matches_page(*page, &term)
     };
-    if !term.is_empty()
-        && let Some(page) = PAGES.into_iter().find(|page| {
+    if !term.is_empty() {
+        if let Some(page) = PAGES
+            .into_iter()
+            .find(|page| nsh_core::t!(label(*page)).to_lowercase() == term && eligible(page))
+        {
+            return Some(page);
+        }
+        if let Some(page) = PAGES.into_iter().find(|page| {
             super::options::labels(*page).iter().any(|key| {
                 nsh_core::t!(*key).to_lowercase() == term
                     || (*key == "prefs.size" && term == "font size")
             }) && eligible(page)
-        })
-    {
-        return Some(page);
+        }) {
+            return Some(page);
+        }
     }
     PAGES.into_iter().find(eligible)
 }
@@ -834,6 +844,189 @@ mod tests {
         ui.press("id:settings-modified-filter")?;
         ui.wait_for("id:settings.logging")?;
         assert!(!ui.screen().selected("id:settings.logging")?);
+        Ok(())
+    }
+
+    fn search_sidebar() -> Result<nsh_testing::Headless, String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SidebarHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(450.), px(900.));
+        nsh_testing::Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    fn wait_selected(ui: &mut nsh_testing::Headless, selector: &str) -> Result<(), String> {
+        ui.wait_until(
+            &format!("`{selector}` selected"),
+            std::time::Duration::from_secs(2),
+            |screen| screen.selected(selector).is_ok_and(|selected| selected),
+        )
+    }
+
+    fn sidebar_top(ui: &nsh_testing::Headless, selector: &str) -> Result<f32, String> {
+        ui.screen()
+            .layout(selector)?
+            .map(|layout| layout.bounds.origin.y.0)
+            .ok_or_else(|| format!("missing layout for {selector}"))
+    }
+
+    #[test]
+    fn search_prefers_exact_page_names_over_other_page_matches() -> Result<(), String> {
+        let mut ui = search_sidebar()?;
+        ui.wait_for("id:settings-search")?;
+        for query in ["hvigor", "Hvigor", "HVIGOR"] {
+            ui.clear("id:settings-search")?;
+            ui.type_text("id:settings-search", query)?;
+            ui.wait_for("id:settings.memory_settings")?;
+            ui.wait_for("id:settings_categories.hvigor")?;
+            ui.wait_for("id:welcome.toolchain_title")?;
+            wait_selected(&mut ui, "id:settings_categories.hvigor")?;
+            assert!(!ui.screen().selected("id:settings.memory_settings")?);
+            let memory = sidebar_top(&ui, "id:settings.memory_settings")?;
+            let hvigor = sidebar_top(&ui, "id:settings_categories.hvigor")?;
+            let toolchains = sidebar_top(&ui, "id:welcome.toolchain_title")?;
+            assert!(
+                memory < hvigor && hvigor < toolchains,
+                "matching pages should keep tree order for {query:?}: {memory}, {hvigor}, {toolchains}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn search_falls_back_to_tree_order_within_the_same_priority() -> Result<(), String> {
+        let mut ui = search_sidebar()?;
+        ui.wait_for("id:settings-search")?;
+        ui.type_text("id:settings-search", "hvig")?;
+        ui.wait_for("id:settings.memory_settings")?;
+        ui.wait_for("id:settings_categories.hvigor")?;
+        wait_selected(&mut ui, "id:settings.memory_settings")?;
+        Ok(())
+    }
+
+    #[test]
+    fn search_preserves_exact_option_label_priority() -> Result<(), String> {
+        let mut ui = search_sidebar()?;
+        ui.wait_for("id:settings-search")?;
+        ui.type_text("id:settings-search", "font size")?;
+        ui.wait_for("id:settings.appearance")?;
+        ui.wait_for("id:prefs.font")?;
+        wait_selected(&mut ui, "id:prefs.font")?;
+        assert!(!ui.screen().selected("id:settings.appearance")?);
+
+        ui.clear("id:settings-search")?;
+        ui.type_text("id:settings-search", "Zoom IDE")?;
+        wait_selected(&mut ui, "id:settings.appearance")?;
+        Ok(())
+    }
+
+    #[test]
+    fn search_keyboard_navigation_cycles_filtered_candidates() -> Result<(), String> {
+        let mut ui = search_sidebar()?;
+        ui.wait_for("id:settings-search")?;
+        ui.type_text("id:settings-search", "hvigor")?;
+        ui.wait_for("id:settings.memory_settings")?;
+        wait_selected(&mut ui, "id:settings_categories.hvigor")?;
+
+        // Tab order after the focused search field: clear, modified filter,
+        // Build disclosure and page, then the matching candidate pages.
+        for _ in 0..5 {
+            ui.press_key("tab")?;
+        }
+        ui.press_key("return")?;
+        wait_selected(&mut ui, "id:settings.memory_settings")?;
+
+        ui.press_key("tab")?;
+        ui.press_key("return")?;
+        wait_selected(&mut ui, "id:settings_categories.hvigor")?;
+
+        ui.press_key("tab")?;
+        ui.press_key("return")?;
+        wait_selected(&mut ui, "id:welcome.toolchain_title")?;
+        Ok(())
+    }
+
+    fn locale_button(
+        id: &'static str,
+        label: &'static str,
+        lang: crate::i18n::LanguageOption,
+    ) -> impl IntoElement {
+        button()
+            .test_id(id)
+            .on_press(move || crate::i18n::apply_locale(lang))
+            .child(text(label))
+    }
+
+    #[component]
+    fn LocalizedSidebarHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::open_preferences();
+        let query = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(locale_button(
+                        "locale.en",
+                        "English",
+                        crate::i18n::LanguageOption::En,
+                    ))
+                    .child(locale_button(
+                        "locale.zh-cn",
+                        "zh-CN",
+                        crate::i18n::LanguageOption::ZhCn,
+                    ))
+                    .child(locale_button(
+                        "locale.zh-tw",
+                        "zh-TW",
+                        crate::i18n::LanguageOption::ZhTw,
+                    ))
+                    .child(locale_button(
+                        "locale.ru",
+                        "ru",
+                        crate::i18n::LanguageOption::Ru,
+                    )),
+            )
+            .child(view().flex_1().min_h(px(0.)).w_full().child(sidebar(query)))
+    }
+
+    #[test]
+    fn search_matches_localized_exact_page_names() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LocalizedSidebarHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(450.), px(900.));
+        let mut ui = nsh_testing::Headless::start(config).map_err(|error| error.to_string())?;
+        ui.wait_for("id:settings-search")?;
+        for (locale_id, appearance_label, query) in [
+            ("locale.zh-cn", "外观与行为", "字体"),
+            ("locale.zh-tw", "外觀與行為", "字型"),
+            ("locale.ru", "Внешний вид", "шрифт"),
+        ] {
+            ui.clear("id:settings-search")?;
+            ui.press(&format!("id:{locale_id}"))?;
+            ui.wait_for(appearance_label)?;
+            ui.type_text("id:settings-search", query)?;
+            ui.wait_for("id:settings.appearance")?;
+            ui.wait_for("id:prefs.font")?;
+            wait_selected(&mut ui, "id:prefs.font")?;
+            assert!(!ui.screen().selected("id:settings.appearance")?);
+            let appearance = sidebar_top(&ui, "id:settings.appearance")?;
+            let font = sidebar_top(&ui, "id:prefs.font")?;
+            assert!(
+                appearance < font,
+                "Font should still follow Appearance in tree order for {locale_id}"
+            );
+        }
+        ui.press("id:locale.en")?;
+        ui.clear("id:settings-search")?;
+        ui.wait_for("Appearance & Behavior")?;
         Ok(())
     }
 }
