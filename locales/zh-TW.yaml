@@ -1151,6 +1151,17 @@ wizard:
   watch: "建立包含時鐘頁面的穿戴裝置錶盤小工具。"
   ability_hint: "Ability 範本示範 Web 與跨裝置 Ability 能力。"
   widget_hint: "服務卡片提供桌面與錶盤卡片。"
+  card_language_arkts: "ArkTS"
+  card_language_cpp: "C++"
+  card_language_rust: "Rust"
+  card_language_cangjie: "倉頡"
+  card_badge_app: "App"
+  card_badge_atomic: "Atomic"
+  card_badge_ability: "Ability"
+  card_badge_widget: "卡片"
+  card_badge_cloud: "雲"
+  card_badge_cross: "跨端"
+  card_badge_extension: "擴充"
 
 modals:
   history_before_restore: "還原本機歷程記錄前"

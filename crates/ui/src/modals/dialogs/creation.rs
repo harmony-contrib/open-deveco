@@ -427,6 +427,35 @@ fn template_matches(
             || meta.id.to_lowercase().contains(term))
 }
 
+/// Templates available to the gallery for the draft's category, device filter
+/// and a lower-cased search term. Kept separate so headless gallery tests use
+/// the same catalog assembly as the wizard.
+fn gallery_templates(state: &Draft, term: &str) -> Vec<ProjectTemplateMeta> {
+    let wearable = ProjectTemplateMeta {
+        id: "wearable_watch_face".into(),
+        name: nsh_core::t!("wizard.tpl_watch"),
+        description: nsh_core::t!("wizard.watch"),
+        template: ProjectTemplateKind::ServiceWidget,
+        devices: vec![ProjectDevice::Wearable],
+        source: "builtin:wearable".into(),
+        greeting: None,
+    };
+    ProjectTemplateKind::ALL
+        .into_iter()
+        .map(builtin)
+        .chain(std::iter::once(wearable))
+        .chain(cross::templates())
+        .chain(
+            crate::plugins::catalog()
+                .extensions
+                .iter()
+                .filter_map(plugin_preset),
+        )
+        .chain(state.additional.iter().cloned())
+        .filter(|meta| template_matches(meta, state.category, &state.device_filter, term))
+        .collect()
+}
+
 fn draft() -> Signal<Draft> {
     crate::projects::local::<Draft>()
 }
@@ -642,31 +671,7 @@ fn content() -> impl IntoElement {
     let query = signal(String::new());
     let matches = computed(move || {
         let term = query.get().trim().to_lowercase();
-        state.with(|s| {
-            let wearable = ProjectTemplateMeta {
-                id: "wearable_watch_face".into(),
-                name: nsh_core::t!("wizard.tpl_watch"),
-                description: nsh_core::t!("wizard.watch"),
-                template: ProjectTemplateKind::ServiceWidget,
-                devices: vec![ProjectDevice::Wearable],
-                source: "builtin:wearable".into(),
-                greeting: None,
-            };
-            ProjectTemplateKind::ALL
-                .into_iter()
-                .map(builtin)
-                .chain(std::iter::once(wearable))
-                .chain(cross::templates())
-                .chain(
-                    crate::plugins::catalog()
-                        .extensions
-                        .iter()
-                        .filter_map(plugin_preset),
-                )
-                .chain(s.additional.iter().cloned())
-                .filter(|meta| template_matches(meta, s.category, &s.device_filter, &term))
-                .collect::<Vec<_>>()
-        })
+        state.with(|s| gallery_templates(s, &term))
     });
     let creating = move || state.with(|s| s.creating);
     let invalid =

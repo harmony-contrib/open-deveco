@@ -1151,6 +1151,17 @@ wizard:
   watch: "Create a wearable watch face widget with a clock page."
   ability_hint: "Ability templates demonstrate Web and cross-device abilities."
   widget_hint: "Service widgets provide home screen and watch face cards."
+  card_language_arkts: "ArkTS"
+  card_language_cpp: "C++"
+  card_language_rust: "Rust"
+  card_language_cangjie: "Cangjie"
+  card_badge_app: "App"
+  card_badge_atomic: "Atomic"
+  card_badge_ability: "Ability"
+  card_badge_widget: "Widget"
+  card_badge_cloud: "Cloud"
+  card_badge_cross: "Cross"
+  card_badge_extension: "Extension"
 
 modals:
   history_before_restore: "Before restoring local history"

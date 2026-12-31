@@ -1151,6 +1151,17 @@ wizard:
   watch: "Создать виджет циферблата для носимого устройства."
   ability_hint: "Шаблоны Ability демонстрируют Web и кроссплатформенные возможности."
   widget_hint: "Сервисные виджеты добавляют карточки на главный экран и циферблат."
+  card_language_arkts: "ArkTS"
+  card_language_cpp: "C++"
+  card_language_rust: "Rust"
+  card_language_cangjie: "Cangjie"
+  card_badge_app: "App"
+  card_badge_atomic: "Atomic"
+  card_badge_ability: "Ability"
+  card_badge_widget: "Виджет"
+  card_badge_cloud: "Облако"
+  card_badge_cross: "Крос"
+  card_badge_extension: "Расширение"
 
 modals:
   history_before_restore: "До восстановления из локальной истории"

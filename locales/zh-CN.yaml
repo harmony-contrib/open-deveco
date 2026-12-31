@@ -1151,6 +1151,17 @@ wizard:
   watch: "创建包含时钟页面的穿戴设备表盘小组件。"
   ability_hint: "Ability 模板演示 Web 与跨设备 Ability 能力。"
   widget_hint: "服务卡片提供桌面与表盘卡片。"
+  card_language_arkts: "ArkTS"
+  card_language_cpp: "C++"
+  card_language_rust: "Rust"
+  card_language_cangjie: "仓颉"
+  card_badge_app: "App"
+  card_badge_atomic: "Atomic"
+  card_badge_ability: "Ability"
+  card_badge_widget: "卡片"
+  card_badge_cloud: "云"
+  card_badge_cross: "跨端"
+  card_badge_extension: "扩展"
 
 modals:
   history_before_restore: "还原本地历史前"
