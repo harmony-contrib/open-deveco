@@ -5252,4 +5252,550 @@ mod tests {
         set_keymap_layout_locale(crate::i18n::LanguageOption::ZhCn);
         Ok(())
     }
+
+    const UPDATES_LOCALE_STRIP_HEIGHT: f32 = 36.0;
+
+    #[derive(Clone, Copy)]
+    struct UpdatesLocaleCase {
+        lang: crate::i18n::LanguageOption,
+        button_id: &'static str,
+        automatic: &'static str,
+        stable: &'static str,
+        preview: &'static str,
+    }
+
+    const UPDATES_LOCALES: [UpdatesLocaleCase; 4] = [
+        UpdatesLocaleCase {
+            lang: crate::i18n::LanguageOption::En,
+            button_id: "updates.locale.en",
+            automatic: "Automatically check updates for",
+            stable: "Release Channel",
+            preview: "Beta Channel",
+        },
+        UpdatesLocaleCase {
+            lang: crate::i18n::LanguageOption::ZhCn,
+            button_id: "updates.locale.zh-cn",
+            automatic: "自动检查更新",
+            stable: "正式版通道",
+            preview: "预览版通道",
+        },
+        UpdatesLocaleCase {
+            lang: crate::i18n::LanguageOption::ZhTw,
+            button_id: "updates.locale.zh-tw",
+            automatic: "自動檢查更新",
+            stable: "正式版通道",
+            preview: "預覽版通道",
+        },
+        UpdatesLocaleCase {
+            lang: crate::i18n::LanguageOption::Ru,
+            button_id: "updates.locale.ru",
+            automatic: "Проверять обновления автоматически",
+            stable: "Стабильный канал",
+            preview: "Бета-канал",
+        },
+    ];
+
+    fn updates_locale_strip() -> View {
+        let mut strip = view()
+            .test_id("updates.locales")
+            .h(px(UPDATES_LOCALE_STRIP_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2();
+        for (id, lang) in [
+            ("updates.locale.en", crate::i18n::LanguageOption::En),
+            ("updates.locale.zh-cn", crate::i18n::LanguageOption::ZhCn),
+            ("updates.locale.zh-tw", crate::i18n::LanguageOption::ZhTw),
+            ("updates.locale.ru", crate::i18n::LanguageOption::Ru),
+        ] {
+            strip = strip.child(
+                secondary_button(lang.tag(), move || crate::i18n::apply_locale(lang)).test_id(id),
+            );
+        }
+        strip
+    }
+
+    #[component]
+    fn UpdatesSettingsFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::quick_preference(|p| {
+            p.maintenance.automatic = false;
+            p.maintenance.channel = open_deveco_core::UpdateChannel::Stable;
+            p.maintenance.ignored_version = None;
+        });
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Updates);
+        store::edit_pref(|p| {
+            p.maintenance.automatic = false;
+            p.maintenance.channel = open_deveco_core::UpdateChannel::Stable;
+            p.maintenance.ignored_version = None;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(updates_locale_strip())
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    #[component]
+    fn UpdatesFocusFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::quick_preference(|p| {
+            p.maintenance.automatic = false;
+            p.maintenance.channel = open_deveco_core::UpdateChannel::Stable;
+            p.maintenance.ignored_version = None;
+        });
+        store::edit_pref(|p| {
+            p.maintenance.automatic = false;
+            p.maintenance.channel = open_deveco_core::UpdateChannel::Stable;
+            p.maintenance.ignored_version = None;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(updates_locale_strip())
+            .child(
+                scroll()
+                    .test_id("updates.focus-viewport")
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .min_w(px(0.))
+                    .child(
+                        view()
+                            .w_full()
+                            .min_w(px(0.))
+                            .flex_col()
+                            .flex_shrink_0()
+                            .px_5()
+                            .pb_4()
+                            .child(
+                                view().py_2().child(
+                                    text_field()
+                                        .auto_focus(true)
+                                        .w(px(120.))
+                                        .test_id("updates.focus-anchor"),
+                                ),
+                            )
+                            .child(crate::maintenance::update_settings()),
+                    ),
+            )
+    }
+
+    struct UpdatesLayoutService;
+
+    impl open_deveco_core::AppMaintenanceService for UpdatesLayoutService {
+        fn check_update(
+            &self,
+            _: open_deveco_core::UpdateChannel,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::AppUpdateInfo>> {
+            Ok(None)
+        }
+
+        fn export_bundle(
+            &self,
+            _: &[(String, String)],
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DiagnosticBundle> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "diagnostic bundle",
+            ))
+        }
+
+        fn take_crash_report(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    fn bounds_within(
+        inner: nsh_core::geometry::Bounds<Points>,
+        outer: nsh_core::geometry::Bounds<Points>,
+    ) -> bool {
+        inner.left() + px(0.5) >= outer.left()
+            && inner.right() - px(0.5) <= outer.right()
+            && inner.top() + px(0.5) >= outer.top()
+            && inner.bottom() - px(0.5) <= outer.bottom()
+    }
+
+    fn bounds_overlap(
+        first: nsh_core::geometry::Bounds<Points>,
+        second: nsh_core::geometry::Bounds<Points>,
+    ) -> bool {
+        first.left() < second.right()
+            && second.left() < first.right()
+            && first.top() < second.bottom()
+            && second.top() < first.bottom()
+    }
+
+    fn layout_node_is_descendant(
+        nodes: &[nsh_testing::LayoutNode],
+        node: &nsh_testing::LayoutNode,
+        root: nsh_core::NodeId,
+    ) -> bool {
+        let mut parent = node.parent;
+        for _ in 0..64 {
+            if parent == root {
+                return true;
+            }
+            if parent == nsh_core::ROOT_ID {
+                return false;
+            }
+            let Some(ancestor) = nodes.iter().find(|candidate| candidate.id == parent) else {
+                return false;
+            };
+            parent = ancestor.parent;
+        }
+        false
+    }
+
+    fn assert_updates_checkbox(
+        app: &Headless,
+        viewport_id: &str,
+        expected_label: &str,
+    ) -> Result<nsh_core::geometry::Bounds<Points>, String> {
+        let viewport = app
+            .screen()
+            .layout(viewport_id)?
+            .ok_or_else(|| format!("missing content viewport {viewport_id}"))?;
+        let checkbox = app
+            .screen()
+            .layout("id:maintenance.automatic")?
+            .ok_or_else(|| "missing automatic updates checkbox".to_owned())?;
+        assert!(!checkbox.hidden, "automatic updates checkbox hidden");
+        assert!(
+            !checkbox.clipped,
+            "automatic updates checkbox clipped: {:?}",
+            checkbox.bounds
+        );
+        assert!(
+            bounds_within(checkbox.bounds, viewport.bounds),
+            "automatic updates checkbox leaves content viewport: {:?} in {:?}",
+            checkbox.bounds,
+            viewport.bounds
+        );
+        let bounds = bounds_containing_text(app, "maintenance.automatic")?;
+        let nodes = app.screen().layout_nodes();
+        let root = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("maintenance.automatic"))
+            .ok_or_else(|| "missing automatic updates layout node".to_owned())?;
+        let label_found = nodes
+            .iter()
+            .filter(|node| layout_node_is_descendant(&nodes, node, root.id))
+            .filter_map(|node| node.text.as_ref())
+            .any(|text| text.text.text == expected_label);
+        assert!(
+            label_found,
+            "automatic updates checkbox should show {expected_label:?}"
+        );
+        Ok(bounds)
+    }
+
+    fn assert_updates_channel_selector(
+        app: &Headless,
+        viewport_id: &str,
+        expected_label: &str,
+    ) -> Result<nsh_core::geometry::Bounds<Points>, String> {
+        let viewport = app
+            .screen()
+            .layout(viewport_id)?
+            .ok_or_else(|| format!("missing content viewport {viewport_id}"))?;
+        let selector = app
+            .screen()
+            .layout("id:maintenance.channel")?
+            .ok_or_else(|| "missing update channel selector".to_owned())?;
+        assert!(!selector.hidden, "update channel selector hidden");
+        assert!(
+            !selector.clipped,
+            "update channel selector clipped: {:?}",
+            selector.bounds
+        );
+        assert!(
+            bounds_within(selector.bounds, viewport.bounds),
+            "update channel selector leaves content viewport: {:?} in {:?}",
+            selector.bounds,
+            viewport.bounds
+        );
+        // The 2pt keyboard focus outline must stay inside the content viewport.
+        assert!(
+            selector.bounds.left() - px(2.) >= viewport.bounds.left() - px(0.5)
+                && selector.bounds.right() + px(2.) <= viewport.bounds.right() + px(0.5),
+            "update channel focus outline leaves content viewport: {:?} in {:?}",
+            selector.bounds,
+            viewport.bounds
+        );
+
+        let bounds = bounds_containing_text(app, "maintenance.channel")?;
+        let nodes = app.screen().layout_nodes();
+        let root = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("maintenance.channel"))
+            .ok_or_else(|| "missing update channel layout node".to_owned())?;
+        let mut label_found = false;
+        let mut icons = 0;
+        for node in nodes
+            .iter()
+            .filter(|node| layout_node_is_descendant(&nodes, node, root.id))
+        {
+            if let Some(text) = &node.text {
+                if text.text.text == expected_label {
+                    label_found = true;
+                }
+                assert!(
+                    bounds_within(node.bounds, bounds),
+                    "update channel text {:?} escapes selector: {:?} in {bounds:?}",
+                    text.text.text,
+                    node.bounds
+                );
+            }
+            if matches!(node.kind, nsh_core::ViewKind::Canvas) {
+                icons += 1;
+                assert!(
+                    bounds_within(node.bounds, bounds)
+                        && bounds_within(node.bounds, viewport.bounds),
+                    "update channel icon leaves selector or viewport: {:?} in {bounds:?} / {:?}",
+                    node.bounds,
+                    viewport.bounds
+                );
+            }
+        }
+        assert!(
+            label_found,
+            "update channel selector should show current channel {expected_label:?}"
+        );
+        assert!(
+            icons >= 2,
+            "update channel selector should keep its leading icon and dropdown arrow, saw {icons}"
+        );
+        Ok(selector.bounds)
+    }
+
+    fn wait_for_channel_label(app: &mut Headless, expected: &'static str) -> Result<(), String> {
+        app.wait_until(
+            "update channel label",
+            std::time::Duration::from_secs(2),
+            move |screen| {
+                screen
+                    .accessibility(Some("id:maintenance.channel"))
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.label)
+                    .as_deref()
+                    == Some(expected)
+            },
+        )
+    }
+
+    #[test]
+    fn updates_settings_row_stays_inside_content_viewport_across_locales_and_widths()
+    -> Result<(), String> {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service =
+            crate::maintenance::set_test_service(Some(std::sync::Arc::new(UpdatesLayoutService)));
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UpdatesSettingsFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = Size::new(px(720.), px(560. + UPDATES_LOCALE_STRIP_HEIGHT));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("id:settings-page-scroll")?;
+        app.wait_for("id:maintenance.channel")?;
+
+        for locale in UPDATES_LOCALES {
+            app.press(locale.button_id)?;
+            app.wait_for(locale.automatic)?;
+            for (width, height) in [(720.0_f32, 560.0_f32), (980.0, 750.0)] {
+                app.set_viewport(Size::new(
+                    px(width),
+                    px(height + UPDATES_LOCALE_STRIP_HEIGHT),
+                ))?;
+                app.wait_for("id:maintenance.channel")?;
+                let checkbox =
+                    assert_updates_checkbox(&app, "id:settings-page-scroll", locale.automatic)?;
+                let selector = assert_updates_channel_selector(
+                    &app,
+                    "id:settings-page-scroll",
+                    locale.stable,
+                )?;
+                assert!(
+                    !bounds_overlap(checkbox, selector),
+                    "channel selector overlaps checkbox in {} at {width}x{height}: {checkbox:?} vs {selector:?}",
+                    locale.lang.tag()
+                );
+                if width <= 720.0
+                    && matches!(
+                        locale.lang,
+                        crate::i18n::LanguageOption::En | crate::i18n::LanguageOption::Ru
+                    )
+                {
+                    assert!(
+                        selector.top() >= checkbox.bottom() - px(0.5),
+                        "long updates row should move the selector to the next line in {} at {width}x{height}: {checkbox:?} vs {selector:?}",
+                        locale.lang.tag()
+                    );
+                }
+                if width <= 720.0 {
+                    app.press("id:maintenance.channel")?;
+                    app.wait_for(locale.preview)?;
+                    app.press(locale.preview)?;
+                    wait_for_channel_label(&mut app, locale.preview)?;
+                    assert_updates_channel_selector(
+                        &app,
+                        "id:settings-page-scroll",
+                        locale.preview,
+                    )?;
+
+                    app.press("id:maintenance.channel")?;
+                    app.wait_for(locale.stable)?;
+                    app.press(locale.stable)?;
+                    wait_for_channel_label(&mut app, locale.stable)?;
+                    assert_updates_channel_selector(
+                        &app,
+                        "id:settings-page-scroll",
+                        locale.stable,
+                    )?;
+                }
+            }
+        }
+
+        app.press("updates.locale.en")?;
+        app.wait_for("Automatically check updates for")?;
+        Ok(())
+    }
+
+    #[test]
+    fn updates_channel_selector_keeps_keyboard_focus_inside_content_viewport_across_locales()
+    -> Result<(), String> {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service =
+            crate::maintenance::set_test_service(Some(std::sync::Arc::new(UpdatesLayoutService)));
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UpdatesFocusFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = Size::new(px(429.), px(560.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("id:updates.focus-viewport")?;
+        app.wait_for("id:maintenance.channel")?;
+
+        let mut current = open_deveco_core::UpdateChannel::Stable;
+        for locale in UPDATES_LOCALES {
+            app.press(locale.button_id)?;
+            app.wait_for(locale.automatic)?;
+            app.type_text("id:updates.focus-anchor", "x")?;
+            app.press_key("tab")?;
+            app.press_key("tab")?;
+            let current_label = if current == open_deveco_core::UpdateChannel::Stable {
+                locale.stable
+            } else {
+                locale.preview
+            };
+            assert_updates_channel_selector(&app, "id:updates.focus-viewport", current_label)?;
+
+            let target = if current == open_deveco_core::UpdateChannel::Stable {
+                open_deveco_core::UpdateChannel::Preview
+            } else {
+                open_deveco_core::UpdateChannel::Stable
+            };
+            app.press_key("down")?;
+            app.wait_for(locale.preview)?;
+            app.wait_for(locale.stable)?;
+            if target == open_deveco_core::UpdateChannel::Stable {
+                app.press_key("down")?;
+            }
+            app.press_key("enter")?;
+            let target_label = if target == open_deveco_core::UpdateChannel::Stable {
+                locale.stable
+            } else {
+                locale.preview
+            };
+            wait_for_channel_label(&mut app, target_label)?;
+            assert_updates_channel_selector(&app, "id:updates.focus-viewport", target_label)?;
+            current = target;
+        }
+
+        app.press("updates.locale.en")?;
+        app.wait_for("Automatically check updates for")?;
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_updates_channel_selector_stays_inside_content_viewport_and_ignores_input()
+    -> Result<(), String> {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service = crate::maintenance::set_test_service(None);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UpdatesFocusFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = Size::new(px(429.), px(560.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("id:updates.focus-viewport")?;
+        app.wait_for("id:maintenance.channel")?;
+
+        for locale in UPDATES_LOCALES {
+            app.press(locale.button_id)?;
+            app.wait_for(locale.automatic)?;
+            assert_updates_checkbox(&app, "id:updates.focus-viewport", locale.automatic)?;
+            assert_updates_channel_selector(&app, "id:updates.focus-viewport", locale.stable)?;
+            assert!(!app.screen().enabled("id:maintenance.channel")?);
+            let accessibility = app
+                .screen()
+                .accessibility(Some("id:maintenance.channel"))?
+                .ok_or_else(|| "channel selector should expose accessibility".to_owned())?;
+            assert!(accessibility.disabled);
+            let style = app
+                .screen()
+                .view_style("id:maintenance.channel")?
+                .ok_or_else(|| "channel selector should expose style".to_owned())?;
+            assert!((style.opacity - 0.45).abs() < 1e-6);
+
+            app.type_text("id:updates.focus-anchor", "x")?;
+            app.press_key("tab")?;
+            app.press_key("down")?;
+            assert!(app.screen().layout(locale.preview)?.is_none());
+            wait_for_channel_label(&mut app, locale.stable)?;
+        }
+
+        app.press("updates.locale.en")?;
+        app.wait_for("Automatically check updates for")?;
+        let press = app.press("id:maintenance.channel");
+        assert!(
+            press.is_err(),
+            "disabled channel selector should reject presses"
+        );
+        assert!(app.screen().layout("Beta Channel")?.is_none());
+        wait_for_channel_label(&mut app, "Release Channel")?;
+        Ok(())
+    }
 }
