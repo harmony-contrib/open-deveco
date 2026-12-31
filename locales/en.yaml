@@ -2257,6 +2257,8 @@ status:
   ready: "Ready"
   detected_toolchain: "Local SDK and toolchain auto-detection finished"
   saved_toolchain: "Saved SDK and toolchain settings to SQLite"
+  saved_settings: "Saved settings to SQLite"
+  saved_settings_and_toolchain: "Saved settings and SDK/toolchain settings to SQLite"
   save_failed: "Failed to save settings"
   language_switched: "Interface language switched to English"
   log_level_switched: "Log level updated and saved to SQLite"

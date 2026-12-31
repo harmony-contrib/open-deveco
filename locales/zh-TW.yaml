@@ -2257,6 +2257,8 @@ status:
   ready: "就緒"
   detected_toolchain: "已完成本機 SDK 與工具鏈自動偵測"
   saved_toolchain: "已將 SDK 與工具鏈設定儲存至 SQLite"
+  saved_settings: "已儲存設定至 SQLite"
+  saved_settings_and_toolchain: "已儲存設定以及 SDK 與工具鏈設定至 SQLite"
   save_failed: "儲存設定失敗"
   language_switched: "介面語言已切換為 繁體中文"
   log_level_switched: "日誌記錄等級已更新並儲存至 SQLite"

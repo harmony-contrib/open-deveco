@@ -2494,6 +2494,17 @@ fn report_toolchain_error(context: &str, err: &dyn std::fmt::Display) {
     });
 }
 
+/// Pick the Settings Apply/OK status that matches the domains this save wrote.
+/// Toolchain/SDK writes are reported only when those settings were actually
+/// persisted, so an editor-only change never claims SDK changes.
+fn saved_settings_status_key(toolchain_saved: bool, settings_saved: bool) -> &'static str {
+    match (toolchain_saved, settings_saved) {
+        (true, true) => "status.saved_settings_and_toolchain",
+        (true, false) => "status.saved_toolchain",
+        _ => "status.saved_settings",
+    }
+}
+
 fn persist_toolchain(close: bool) {
     let services = app_services();
     let (raw_draft, saved_tools, persisted_tools, base_tools) = state().with_untracked(|s| {
@@ -2546,6 +2557,13 @@ fn persist_toolchain(close: bool) {
             return;
         }
     };
+    let quality_changed = [
+        SettingsPage::Editor,
+        SettingsPage::Inspections,
+        SettingsPage::Terminal,
+    ]
+    .into_iter()
+    .any(quality_settings::changed);
     quality_settings::stage_terminal();
     quality_settings::stage_inspections();
     let mut prefs = draft_pref(Clone::clone);
@@ -2565,6 +2583,20 @@ fn persist_toolchain(close: bool) {
     let sdk_changed = super::sdk::sdk_location_changed() || saved_tools.sdk_path != draft.sdk_path;
     let sdk_cfg_changed =
         super::sdk::sdk_config_changed() || sdk_changed || prefs.http_proxy != previous.http_proxy;
+    let saved_toolchain = tools_changed || sdk_cfg_changed;
+    let saved_settings = save_prefs
+        || update_agc
+        || quality_changed
+        || mcp::changed()
+        || assistant_draft::changed()
+        || changes.ohpm_registry.is_some()
+        || changes.retry_agc
+        || changes.theme.is_some()
+        || changes.appearance.is_some()
+        || changes.language.is_some()
+        || changes.log.is_some()
+        || changes.keys.is_some();
+    let saved_status = saved_settings_status_key(saved_toolchain, saved_settings);
     let ai_failed = std::cell::Cell::new(false);
     let persist = || -> open_deveco_core::CoreResult<()> {
         // Finish validating every draft before making changes to any page.
@@ -2679,7 +2711,7 @@ fn persist_toolchain(close: bool) {
                 s.toolchain_base = draft.clone();
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
-                s.status_message = StatusText::Key("status.saved_toolchain");
+                s.status_message = StatusText::Key(saved_status);
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
             if previous_power_save != power_save_mode {
@@ -4223,6 +4255,8 @@ mod tests {
 
     struct SharedPrefsProject {
         prefs: std::sync::Arc<std::sync::Mutex<IdePreferences>>,
+        tools: std::sync::Arc<std::sync::Mutex<ToolchainSettings>>,
+        saves: std::sync::Arc<std::sync::Mutex<(usize, usize)>>,
     }
 
     impl ProjectService for SharedPrefsProject {
@@ -4276,9 +4310,11 @@ mod tests {
             Ok(Vec::new())
         }
         fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-            Ok(ToolchainSettings::default())
+            Ok(self.tools.lock().unwrap().clone())
         }
-        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+        fn save_toolchain_settings(&self, tools: &ToolchainSettings) -> CoreResult<()> {
+            *self.tools.lock().unwrap() = tools.clone();
+            self.saves.lock().unwrap().1 += 1;
             Ok(())
         }
         fn load_ui_locale(&self) -> CoreResult<Option<String>> {
@@ -4310,6 +4346,7 @@ mod tests {
         }
         fn save_preferences(&self, prefs: &IdePreferences) -> CoreResult<()> {
             *self.prefs.lock().unwrap() = prefs.clone();
+            self.saves.lock().unwrap().0 += 1;
             Ok(())
         }
     }
@@ -4406,6 +4443,8 @@ mod tests {
         crate::services::set_app_services(AppServices {
             project: std::sync::Arc::new(SharedPrefsProject {
                 prefs: shared_prefs().clone(),
+                tools: std::sync::Arc::new(std::sync::Mutex::new(ToolchainSettings::default())),
+                saves: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
             }),
             ..original
         });
@@ -4414,6 +4453,134 @@ mod tests {
         ))
         .unwrap();
         app.wait_for("Shared navigation checks")
+    }
+
+    #[test]
+    fn saved_status_key_matches_saved_domains() {
+        assert_eq!(
+            saved_settings_status_key(false, false),
+            "status.saved_settings"
+        );
+        assert_eq!(
+            saved_settings_status_key(false, true),
+            "status.saved_settings"
+        );
+        assert_eq!(
+            saved_settings_status_key(true, false),
+            "status.saved_toolchain"
+        );
+        assert_eq!(
+            saved_settings_status_key(true, true),
+            "status.saved_settings_and_toolchain"
+        );
+    }
+
+    #[component]
+    fn SavedSettingsStatusChecks() -> impl IntoElement {
+        use open_deveco_core::model::TabPosition;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+
+        close_settings_modal();
+        state().update(|s| {
+            s.preferences = IdePreferences::default();
+            s.pref_draft = IdePreferences::default();
+            s.pref_persisted = IdePreferences::default();
+            s.show_settings_modal = false;
+            s.preference_error = None;
+        });
+        test_seed_toolchain(ToolchainSettings::default());
+
+        // Editor-only changes report generic settings status, not SDK/toolchain.
+        open_preferences();
+        edit_pref(|p| p.editor_options.editor_tabs.position = TabPosition::Left);
+        assert!(settings_changed());
+        assert!(!toolchain_changed());
+        apply_toolchain_draft();
+        assert_eq!(
+            status_message(),
+            nsh_core::t!("status.saved_settings").as_str()
+        );
+        assert_eq!(
+            preferences().editor_options.editor_tabs.position,
+            TabPosition::Left
+        );
+        assert_eq!(current_toolchain(), ToolchainSettings::default());
+        assert!(!settings_changed());
+
+        // Toolchain-only changes report the SDK and toolchain status.
+        close_settings_modal();
+        open_toolchain_settings();
+        set_draft_node_path("/bin/status-node".into());
+        assert!(toolchain_changed());
+        apply_toolchain_draft();
+        assert_eq!(
+            status_message(),
+            nsh_core::t!("status.saved_toolchain").as_str()
+        );
+        assert_eq!(
+            current_toolchain().node_path.as_deref(),
+            Some("/bin/status-node")
+        );
+        assert_eq!(
+            preferences().editor_options.editor_tabs.position,
+            TabPosition::Left
+        );
+        assert!(!settings_changed());
+
+        // Saving both domains reports both and OK still closes the window.
+        close_settings_modal();
+        open_preferences();
+        edit_pref(|p| p.editor_options.editor_tabs.position = TabPosition::Bottom);
+        set_build_jobs(3);
+        assert!(toolchain_changed());
+        save_toolchain_modal();
+        assert!(!show_settings_modal());
+        assert_eq!(
+            status_message(),
+            nsh_core::t!("status.saved_settings_and_toolchain").as_str()
+        );
+        assert_eq!(
+            preferences().editor_options.editor_tabs.position,
+            TabPosition::Bottom
+        );
+        assert_eq!(current_toolchain().build_jobs.map(|n| n.get()), Some(3));
+        assert!(!settings_changed());
+
+        text("Saved settings status checks")
+    }
+
+    #[test]
+    fn apply_and_ok_status_tracks_saved_settings_domains() -> Result<(), String> {
+        let prefs = std::sync::Arc::new(std::sync::Mutex::new(IdePreferences::default()));
+        let tools = std::sync::Arc::new(std::sync::Mutex::new(ToolchainSettings::default()));
+        let saves = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
+        let original = crate::services::app_services();
+        let _restore = RestoreAiServices(original.clone());
+        crate::services::set_app_services(AppServices {
+            project: std::sync::Arc::new(SharedPrefsProject {
+                prefs: prefs.clone(),
+                tools: tools.clone(),
+                saves: saves.clone(),
+            }),
+            ..original
+        });
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<SavedSettingsStatusChecks>(),
+        ))
+        .unwrap();
+        app.wait_for("Saved settings status checks")?;
+        assert_eq!(*saves.lock().unwrap(), (2, 2));
+        assert_eq!(
+            prefs.lock().unwrap().editor_options.editor_tabs.position,
+            open_deveco_core::model::TabPosition::Bottom
+        );
+        assert_eq!(
+            tools.lock().unwrap().node_path.as_deref(),
+            Some("/bin/status-node")
+        );
+        assert_eq!(tools.lock().unwrap().build_jobs.map(|n| n.get()), Some(3));
+        Ok(())
     }
 
     type KeymapTestProject = crate::services::test_support::KeymapProject;
