@@ -950,12 +950,14 @@ pub enum SettingsPage {
 }
 
 /// One entry in the settings window back/forward history, including the
-/// dynamic plugin settings target (plugin ID and optional Configurable section).
+/// dynamic plugin settings target (plugin ID and optional Configurable section)
+/// and the global search query active when the page was recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SettingsLocation {
     page: SettingsPage,
     plugin: Option<String>,
     section: Option<String>,
+    query: String,
 }
 
 impl SettingsLocation {
@@ -964,12 +966,33 @@ impl SettingsLocation {
             page,
             plugin: None,
             section: None,
+            query: String::new(),
         }
     }
 }
 
 pub fn settings_page() -> SettingsPage {
     state().with(|s| s.settings_page)
+}
+
+/// Current global search query of the Settings window. It lives in the store
+/// so back/forward entries can restore or discard it together with their page.
+pub fn settings_query() -> String {
+    state().with(|s| s.settings_query.clone())
+}
+
+/// Update the global search query. Clearing the field ends the active search
+/// session on the currently selected page.
+pub fn set_settings_query(query: String) {
+    state().update(|s| {
+        s.settings_query = query;
+        if s.settings_query.trim().is_empty() {
+            s.settings_search_active = false;
+            if let Some(entry) = s.settings_history.get_mut(s.settings_history_pos) {
+                entry.query.clear();
+            }
+        }
+    });
 }
 
 /// Whether the Font page's Typography Settings section is expanded. The state
@@ -992,18 +1015,22 @@ pub fn plugin_settings_target() -> (Option<String>, Option<String>) {
     })
 }
 
-fn current_location(s: &IdeState) -> SettingsLocation {
-    SettingsLocation {
-        page: s.settings_page,
-        plugin: s.plugin_settings_plugin.clone(),
-        section: s.plugin_settings_section.clone(),
-    }
+fn current_target_matches(s: &IdeState, location: &SettingsLocation) -> bool {
+    s.settings_page == location.page
+        && s.plugin_settings_plugin == location.plugin
+        && s.plugin_settings_section == location.section
+}
+
+fn apply_target(s: &mut IdeState, location: &SettingsLocation) {
+    s.settings_page = location.page;
+    s.plugin_settings_plugin = location.plugin.clone();
+    s.plugin_settings_section = location.section.clone();
 }
 
 fn apply_location(s: &mut IdeState, location: SettingsLocation) {
-    s.settings_page = location.page;
-    s.plugin_settings_plugin = location.plugin;
-    s.plugin_settings_section = location.section;
+    apply_target(s, &location);
+    s.settings_query = location.query;
+    s.settings_search_active = false;
 }
 
 pub fn select_settings_page(page: SettingsPage) {
@@ -1017,10 +1044,11 @@ pub fn select_plugin_settings(plugin: impl Into<String>, section: Option<String>
         page: SettingsPage::PluginConfig,
         plugin: Some(plugin.into()),
         section,
+        query: String::new(),
     });
 }
 
-fn select_location(location: SettingsLocation) {
+fn select_location(mut location: SettingsLocation) {
     let was_closed = !show_settings_modal();
     if was_closed {
         quality_settings::begin();
@@ -1029,27 +1057,83 @@ fn select_location(location: SettingsLocation) {
     }
     let page = location.page;
     state().update(|s| {
-        let next = location.clone();
         if was_closed {
             s.toolchain_draft = s.toolchain.clone();
             s.toolchain_base = s.toolchain.clone();
             s.pref_draft = s.preferences.clone();
             s.preference_error = None;
-            s.settings_history = vec![location];
+            location.query.clear();
+            s.settings_query.clear();
+            s.settings_search_active = false;
+            s.settings_history = vec![location.clone()];
             s.settings_history_pos = 0;
             s.font_typography_expanded = false;
-        } else if current_location(s) != location {
-            if s.settings_history_pos + 1 < s.settings_history.len() {
-                s.settings_history.truncate(s.settings_history_pos + 1);
+        } else {
+            location.query = s.settings_query.clone();
+            if !current_target_matches(s, &location) {
+                if s.settings_history_pos + 1 < s.settings_history.len() {
+                    s.settings_history.truncate(s.settings_history_pos + 1);
+                }
+                s.settings_history.push(location.clone());
+                s.settings_history_pos = s.settings_history.len() - 1;
             }
-            s.settings_history.push(location);
-            s.settings_history_pos = s.settings_history.len() - 1;
+            s.settings_search_active = false;
         }
-        apply_location(s, next);
+        apply_target(s, &location);
         s.show_settings_modal = true;
     });
     if page == SettingsPage::Sdk {
         super::sdk::load_sdk_config(was_closed);
+        super::sdk::refresh_sdk_installed();
+    }
+}
+
+/// Auto-select the page matched by the global search query. All automatic
+/// selections made while typing one query collapse into a single history entry
+/// instead of recording every intermediate match.
+pub fn select_settings_search_page(page: SettingsPage) {
+    if !show_settings_modal() {
+        select_location(SettingsLocation::page(page));
+        return;
+    }
+    state().update(|s| {
+        let same_page = s.settings_page == page
+            && s.plugin_settings_plugin.is_none()
+            && s.plugin_settings_section.is_none();
+        if same_page {
+            if s.settings_search_active
+                && let Some(entry) = s.settings_history.get_mut(s.settings_history_pos)
+            {
+                entry.query = s.settings_query.clone();
+            }
+            return;
+        }
+        if s.settings_search_active {
+            if let Some(entry) = s.settings_history.get_mut(s.settings_history_pos) {
+                entry.page = page;
+                entry.plugin = None;
+                entry.section = None;
+                entry.query = s.settings_query.clone();
+            }
+        } else {
+            if s.settings_history_pos + 1 < s.settings_history.len() {
+                s.settings_history.truncate(s.settings_history_pos + 1);
+            }
+            s.settings_history.push(SettingsLocation {
+                page,
+                plugin: None,
+                section: None,
+                query: s.settings_query.clone(),
+            });
+            s.settings_history_pos = s.settings_history.len() - 1;
+            s.settings_search_active = true;
+        }
+        s.settings_page = page;
+        s.plugin_settings_plugin = None;
+        s.plugin_settings_section = None;
+    });
+    if page == SettingsPage::Sdk {
+        super::sdk::load_sdk_config(false);
         super::sdk::refresh_sdk_installed();
     }
 }
@@ -1876,6 +1960,8 @@ pub fn close_settings_modal() {
         s.pref_draft = s.preferences.clone();
         s.toolchain_draft = s.toolchain.clone();
         s.toolchain_base = s.toolchain.clone();
+        s.settings_query.clear();
+        s.settings_search_active = false;
     });
     super::arkui_x::discard_draft();
     if sdk_changed {
@@ -2284,8 +2370,9 @@ fn persist_toolchain(close: bool) {
         Err(err) => {
             report_toolchain_error("Failed to save toolchain settings modal", &err);
             if ai_failed.get() {
-                state()
-                    .update(|s| apply_location(s, SettingsLocation::page(SettingsPage::Assistant)));
+                state().update(|s| {
+                    apply_target(s, &SettingsLocation::page(SettingsPage::Assistant));
+                });
             }
         }
     }

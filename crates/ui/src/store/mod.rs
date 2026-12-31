@@ -742,6 +742,8 @@ pub(super) struct IdeState {
     sdk_active_version: Option<String>,
     settings_history: Vec<settings::SettingsLocation>,
     settings_history_pos: usize,
+    settings_query: String,
+    settings_search_active: bool,
     preview_watched: bool,
 }
 
@@ -1138,6 +1140,8 @@ impl Default for IdeState {
             sdk_active_version: None,
             settings_history: vec![settings::SettingsLocation::page(SettingsPage::Appearance)],
             settings_history_pos: 0,
+            settings_query: String::new(),
+            settings_search_active: false,
             preview_watched: false,
         }
     }
