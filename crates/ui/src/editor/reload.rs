@@ -1,0 +1,399 @@
+//! Confirmation before reloading an edited buffer from disk with an encoding.
+use crate::{
+    controls::{modal_layer, modal_shell, popup_tabs, primary_button, secondary_button},
+    i18n::tr,
+    plugins::EditorTarget,
+    store::format,
+};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+pub(crate) fn is_open() -> bool {
+    format::encoding_reload_open()
+}
+
+fn restore_editor_focus() {
+    crate::projects::after_render(|| EditorTarget::active().focus_source());
+}
+
+fn cancel() {
+    format::cancel_encoding_reload();
+    restore_editor_focus();
+}
+
+fn finish(save: bool) {
+    format::resolve_encoding_reload(save);
+    if !is_open() {
+        restore_editor_focus();
+    }
+}
+
+pub(crate) fn dialog() -> AnyElement {
+    let Some(prompt) = format::encoding_reload_prompt() else {
+        return view().hidden().into_element();
+    };
+    let save = element_ref();
+    let discard = element_ref();
+    let cancel_button = element_ref();
+    popup_tabs(vec![save, discard, cancel_button]);
+    crate::modals::dismiss_on_escape(cancel);
+    crate::projects::after_render(move || save.focus());
+
+    let message = nsh_core::t!(
+        "editor.reload_encoding_message",
+        file = prompt.file,
+        encoding = prompt.target.label()
+    );
+    modal_layer(
+        tr("editor.reload_encoding_title"),
+        150,
+        modal_shell(500.)
+            .test_id("reload-encoding-dialog")
+            .child(
+                text(tr("editor.reload_encoding_title"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(SharedString::from(message))
+                    .test_id("reload-encoding-message")
+                    .text_size(px(13.))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(when(
+                || format::encoding_reload_prompt().is_some_and(|prompt| prompt.error.is_some()),
+                || {
+                    text(|| {
+                        format::encoding_reload_prompt()
+                            .and_then(|prompt| prompt.error)
+                            .unwrap_or_default()
+                    })
+                    .test_id("reload-encoding-error")
+                    .text_size(px(12.5))
+                    .text_color(|| theme().destructive)
+                },
+            ))
+            .child(
+                view()
+                    .w_full()
+                    .items_center()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        secondary_button(tr("editor.reload_encoding_discard"), || finish(false))
+                            .element_ref(&discard)
+                            .test_id("reload-encoding-discard"),
+                    )
+                    .child(view().flex_1())
+                    .child(
+                        secondary_button(tr("modals.cancel"), cancel)
+                            .element_ref(&cancel_button)
+                            .test_id("reload-encoding-cancel"),
+                    )
+                    .child(
+                        primary_button(tr("editor.reload_encoding_save"), || finish(true))
+                            .element_ref(&save)
+                            .test_id("reload-encoding-save"),
+                    ),
+            ),
+    )
+    .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+    use nsh_base::editor::EditorCommand;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct ReloadUiCtx {
+        root: std::path::PathBuf,
+        a: std::path::PathBuf,
+        b: std::path::PathBuf,
+    }
+
+    static UI_CTX: Mutex<Option<ReloadUiCtx>> = Mutex::new(None);
+
+    struct ClearCtx;
+    impl Drop for ClearCtx {
+        fn drop(&mut self) {
+            *UI_CTX.lock().unwrap() = None;
+        }
+    }
+
+    fn flags() -> String {
+        let mut flags = format!(
+            "D0={} D1={} E={} Open={}",
+            store::is_tab_dirty(0),
+            store::is_tab_dirty(1),
+            store::format::encoding().label(),
+            format::encoding_reload_open()
+        );
+        if let Some(prompt) = format::encoding_reload_prompt() {
+            flags.push_str(&format!(" Err={}", prompt.error.is_some()));
+        }
+        flags
+    }
+
+    fn pane_text(split: store::GroupId) -> String {
+        store::pane_content(split).replace('\n', "|")
+    }
+
+    #[component]
+    fn ReloadHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        let ctx = UI_CTX.lock().unwrap().clone().expect("reload ui ctx");
+        store::seed_project_root(ctx.root);
+        let a = ctx.a.to_string_lossy().into_owned();
+        let b = ctx.b.to_string_lossy().into_owned();
+        store::test_seed_language_files(&[
+            (a.as_str(), open_deveco_core::LanguageId::ArkTs, "disk\n"),
+            (b.as_str(), open_deveco_core::LanguageId::ArkTs, "staleB\n"),
+        ]);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(crate::controls::secondary_button("Edit A", || {
+                        if let Some((_, api)) = EditorTarget::Primary.api() {
+                            api.set_value("EDIT\n".into());
+                        }
+                    }))
+                    .child(crate::controls::secondary_button("Undo A", || {
+                        if let Some((_, api)) = EditorTarget::Primary.api() {
+                            api.run(EditorCommand::Undo);
+                        }
+                    }))
+                    .child(crate::controls::secondary_button("Split A", || {
+                        store::split_tab(0, store::SplitDirection::Right);
+                        store::focus_group(store::GroupId::PRIMARY);
+                    }))
+                    .child(crate::controls::secondary_button("Set UTF16LE", || {
+                        store::format::convert_to_encoding(open_deveco_core::FileEncoding::Utf16Le);
+                    }))
+                    .child(crate::controls::secondary_button("Delete Disk", || {
+                        if let Some(path) = store::active_file_path() {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }))
+                    .child(crate::controls::secondary_button("Write Disk GBK", || {
+                        if let Some(path) = store::active_file_path() {
+                            let _ = std::fs::write(
+                                path,
+                                store::format::encode_bytes(
+                                    "DISK\n",
+                                    open_deveco_core::FileEncoding::Gbk,
+                                )
+                                .unwrap(),
+                            );
+                        }
+                    }))
+                    .child(crate::controls::secondary_button("Reload GBK", || {
+                        store::format::reload_with_encoding(open_deveco_core::FileEncoding::Gbk);
+                    }))
+                    .child(crate::controls::secondary_button("Reload UTF8", || {
+                        store::format::reload_with_encoding(open_deveco_core::FileEncoding::Utf8);
+                    }))
+                    .child(crate::controls::secondary_button("Open A", || {
+                        store::select_file(0);
+                    }))
+                    .child(crate::controls::secondary_button("Open B", || {
+                        store::select_file(1);
+                    })),
+            )
+            .child(view().test_id("reload-p").child(text(move || {
+                format!("P=[{}]", pane_text(store::GroupId::PRIMARY))
+            })))
+            .child(view().test_id("reload-s").child(text(move || {
+                format!("S=[{}]", pane_text(store::GroupId::SPLIT))
+            })))
+            .child(
+                view()
+                    .test_id("reload-flags")
+                    .child(text(move || format!("Flags {}", flags()))),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
+            .child(crate::editor::status::controls())
+            .child(when(is_open, dialog))
+    }
+
+    struct ReloadUiTest {
+        app: nsh_testing::Headless,
+        ctx: ReloadUiCtx,
+        _dir: tempfile::TempDir,
+        _clear: ClearCtx,
+    }
+
+    fn start() -> ReloadUiTest {
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let a = root.join("A.ets");
+        let b = root.join("B.ets");
+        std::fs::write(&a, "disk\n").unwrap();
+        std::fs::write(
+            &b,
+            store::format::encode_bytes("磁盘B\n", open_deveco_core::FileEncoding::Gbk).unwrap(),
+        )
+        .unwrap();
+        let ctx = ReloadUiCtx { root, a, b };
+        *UI_CTX.lock().unwrap() = Some(ctx.clone());
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReloadHarness>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(1200.), px(820.));
+        let app = nsh_testing::Headless::start(config).unwrap();
+        ReloadUiTest {
+            app,
+            ctx,
+            _dir: dir,
+            _clear: ClearCtx,
+        }
+    }
+
+    #[test]
+    fn dirty_auto_reload_prompts_and_cancel_preserves_undo_and_dirty() -> Result<(), String> {
+        let ReloadUiTest {
+            mut app,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        let gone = Duration::from_secs(1);
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.press("Edit A")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+
+        app.press("id:status-encoding")?;
+        app.wait_for("File Encoding")?;
+        app.press("Detect from file name")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-encoding-save")?;
+        app.wait_for("id:reload-encoding-discard")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+
+        app.press("Undo A")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")
+    }
+
+    #[test]
+    fn discard_reload_failure_preserves_split_buffers_then_reloads_both_panes() -> Result<(), String>
+    {
+        let ReloadUiTest {
+            mut app,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        let gone = Duration::from_secs(1);
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split A")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+        app.wait_for("id:reload-s >> S=[disk|]")?;
+
+        app.press("Edit A")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-s >> S=[EDIT|]")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+
+        app.press("Delete Disk")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
+        app.press("id:reload-encoding-discard")?;
+        app.wait_for("id:reload-encoding-error")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=true")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-s >> S=[EDIT|]")?;
+
+        app.press("id:reload-encoding-cancel")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-s >> S=[EDIT|]")?;
+
+        app.press("Write Disk GBK")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
+        app.press("id:reload-encoding-discard")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")?;
+        app.wait_for("id:reload-s >> S=[DISK|]")
+    }
+
+    #[test]
+    fn save_and_reload_uses_current_encoding_and_clean_detect_still_reloads() -> Result<(), String>
+    {
+        let ReloadUiTest {
+            mut app,
+            ctx,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        let gone = Duration::from_secs(1);
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+
+        app.press("Set UTF16LE")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-16 LE Open=false")?;
+        app.press("Edit A")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-16 LE Open=false")?;
+
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-encoding-save")?;
+        app.press("id:reload-encoding-save")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        assert_eq!(
+            std::fs::read(&ctx.a).unwrap(),
+            store::format::encode_bytes("EDIT\n", open_deveco_core::FileEncoding::Utf16Le).unwrap()
+        );
+
+        // The other tab stays clean; clean auto detection reloads without a prompt.
+        app.press("Open B")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[staleB|]")?;
+        app.press("id:status-encoding")?;
+        app.wait_for("File Encoding")?;
+        app.press("Detect from file name")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GB18030 Open=false")?;
+
+        app.press("Open A")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")
+    }
+}

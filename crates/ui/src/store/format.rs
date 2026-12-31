@@ -402,51 +402,185 @@ pub(crate) fn disk_encoding_for(s: &IdeState, path: &std::path::Path) -> FileEnc
         .and_then(|o| o.persisted_encoding)
         .unwrap_or_else(|| encoding_for(s, path))
 }
-pub(crate) fn reload_auto_encoding() {
-    let Some(path) =
-        state().with_untracked(|s| file(s, s.groups.focused).map(|f| f.full_path.clone()))
-    else {
-        return;
-    };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return;
-    };
-    let detected = detect_encoding(&bytes);
-    reload_with_encoding(detected);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EncodingReloadTarget {
+    Encoding(FileEncoding),
+    Auto,
 }
+
+impl EncodingReloadTarget {
+    fn resolve(self, bytes: &[u8]) -> FileEncoding {
+        match self {
+            Self::Encoding(encoding) => encoding,
+            Self::Auto => detect_encoding(bytes),
+        }
+    }
+
+    pub(crate) fn label(self) -> SharedString {
+        match self {
+            Self::Encoding(encoding) => encoding.label().into(),
+            Self::Auto => nsh_core::t!("inline.auto").into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncodingReloadPrompt {
+    pub(crate) path: PathBuf,
+    pub(crate) file: String,
+    pub(crate) target: EncodingReloadTarget,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct EncodingReloadState(Option<EncodingReloadPrompt>);
+
+fn reload_prompt() -> Signal<EncodingReloadState> {
+    crate::projects::local::<EncodingReloadState>()
+}
+
+pub(crate) fn encoding_reload_open() -> bool {
+    reload_prompt().with(|state| state.0.is_some())
+}
+
+pub(crate) fn encoding_reload_prompt() -> Option<EncodingReloadPrompt> {
+    reload_prompt().with(|state| state.0.clone())
+}
+
+pub(crate) fn cancel_encoding_reload() {
+    reload_prompt().set(EncodingReloadState(None));
+}
+
+fn fail_encoding_reload(error: String) {
+    reload_prompt().update(|state| {
+        if let Some(prompt) = state.0.as_mut() {
+            prompt.error = Some(error);
+        }
+    });
+}
+
+fn reload_failed(error: impl std::fmt::Display) -> String {
+    nsh_core::t!("editor.reload_encoding_failed", error = error).to_string()
+}
+
+fn request_encoding_reload(target: EncodingReloadTarget) {
+    if reload_prompt().with_untracked(|state| state.0.is_some()) {
+        return;
+    }
+    let Some((path, file, dirty)) = state().with_untracked(|s| {
+        let focused = file(s, s.groups.focused)?;
+        let path = focused.full_path.clone();
+        let dirty = focused.dirty
+            || s.files
+                .iter()
+                .any(|entry| entry.full_path == path && entry.dirty);
+        Some((path, focused.path.to_string(), dirty))
+    }) else {
+        return;
+    };
+    if dirty {
+        reload_prompt().set(EncodingReloadState(Some(EncodingReloadPrompt {
+            path,
+            file,
+            target,
+            error: None,
+        })));
+    } else {
+        let _ = apply_encoding_reload(&path, target);
+    }
+}
+
+pub(crate) fn reload_auto_encoding() {
+    request_encoding_reload(EncodingReloadTarget::Auto);
+}
+
 pub(crate) fn reload_with_encoding(target: FileEncoding) {
-    let Some(path) =
-        state().with_untracked(|s| file(s, s.groups.focused).map(|f| f.full_path.clone()))
+    request_encoding_reload(EncodingReloadTarget::Encoding(target));
+}
+
+/// Resolve the confirmation for a dirty buffer. `save` persists the current
+/// buffer with its current encoding before reading the file back with the
+/// requested encoding; otherwise the buffer is replaced by the disk contents.
+pub(crate) fn resolve_encoding_reload(save: bool) {
+    let Some(prompt) = reload_prompt().with_untracked(|state| state.0.clone()) else {
+        return;
+    };
+    let Some(index) = state().with_untracked(|s| {
+        s.files
+            .iter()
+            .position(|entry| entry.full_path == prompt.path)
+    }) else {
+        fail_encoding_reload(nsh_core::t!("editor.reload_encoding_missing").to_string());
+        return;
+    };
+    if save {
+        // Keep an unreadable file from clearing the dirty marker: the reload
+        // cannot proceed without reading the file back.
+        if let Err(error) = std::fs::read(&prompt.path) {
+            fail_encoding_reload(reload_failed(error));
+            return;
+        }
+        if !super::editor::save_for_encoding_reload(index) {
+            if super::editor::disk_conflict_open() {
+                cancel_encoding_reload();
+                return;
+            }
+            let message = super::status_message().to_string();
+            fail_encoding_reload(if message.is_empty() {
+                nsh_core::t!("editor.reload_encoding_save_failed").to_string()
+            } else {
+                message
+            });
+            return;
+        }
+    }
+    match apply_encoding_reload(&prompt.path, prompt.target) {
+        Ok(()) => cancel_encoding_reload(),
+        Err(error) => fail_encoding_reload(reload_failed(error)),
+    }
+}
+
+fn apply_encoding_reload(
+    path: &std::path::Path,
+    target: EncodingReloadTarget,
+) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let resolved = target.resolve(&bytes);
+    let decoded = decode_bytes(&bytes, resolved);
+    let Some(index) =
+        state().with_untracked(|s| s.files.iter().position(|entry| entry.full_path == path))
     else {
-        return;
+        return Ok(());
     };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return;
-    };
-    let decoded = decode_bytes(&bytes, target);
+    let services = crate::services::app_services();
+    let mut disk_ops = Vec::new();
     let mut bp_sync = None;
     state().update(|s| {
-        let opts = s.formats.entry(path.clone()).or_default();
-        opts.encoding = Some(target);
-        opts.bom = Some(target == FileEncoding::Utf8Bom);
+        let opts = s.formats.entry(path.to_path_buf()).or_default();
+        opts.encoding = Some(resolved);
+        opts.bom = Some(resolved == FileEncoding::Utf8Bom);
         opts.persisted_encoding = None;
         opts.encoding_only_dirty = false;
-        let prev = if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == path) {
-            let prev = entry.content.clone();
-            entry.content = Some(decoded.clone().into());
-            entry.dirty = false;
-            prev
-        } else {
-            None
-        };
-        bp_sync = prev.and_then(|old| {
-            super::debug::migrate_breakpoints_on_edit(s, &path, &old, &decoded, false)
-        });
+        bp_sync =
+            super::editor::apply_disk_reload(s, &services, index, decoded.clone(), &mut disk_ops);
+        for (other, entry) in s.files.iter_mut().enumerate() {
+            if other != index && entry.full_path == path {
+                entry.content = Some(decoded.clone().into());
+                entry.dirty = false;
+            }
+        }
         s.status_message = super::StatusText::DebugNotice(
-            format!("{} → {}", nsh_core::t!("navigation.reload"), target.label()).into(),
+            format!(
+                "{} → {}",
+                nsh_core::t!("navigation.reload"),
+                resolved.label()
+            )
+            .into(),
         );
     });
+    super::editor::apply_disk_sync_ops(disk_ops);
     super::debug::apply_breakpoint_edit_sync(bp_sync);
+    Ok(())
 }
 pub(crate) fn convert_to_encoding(target: FileEncoding) {
     if locked(focused_group()) {
@@ -1300,5 +1434,257 @@ mod indent_resolution_tests {
         let fallback = resolve_indent(&prefs, LanguageId::ArkTs, Some(four_space), None, plain);
         assert_eq!(fallback.source, IndentSource::Default);
         assert_eq!((fallback.width, fallback.spaces), (2, true));
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    use crate::store::AppScreen;
+    use std::sync::Mutex;
+
+    static RELOAD_TEST_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    struct ClearRoot;
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            *RELOAD_TEST_ROOT.lock().unwrap() = None;
+        }
+    }
+
+    fn seed(
+        root: &std::path::Path,
+        files: Vec<(PathBuf, &'static str, bool)>,
+        active: usize,
+        formats: Vec<(PathBuf, FileEncoding)>,
+    ) {
+        super::super::editor::clear_disk_sync();
+        state().update(|s| {
+            s.screen = AppScreen::Workspace;
+            s.project.root = root.to_path_buf();
+            s.files = files
+                .iter()
+                .map(|(path, content, dirty)| {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    FileEntry {
+                        full_path: path.clone(),
+                        path: name.clone().into(),
+                        display_name: name.into(),
+                        language: LanguageId::ArkTs,
+                        content: Some((*content).to_owned().into()),
+                        dirty: *dirty,
+                        pinned: false,
+                    }
+                })
+                .collect();
+            s.open_tabs = (0..s.files.len()).collect();
+            s.active_file_index = (!s.files.is_empty()).then_some(active);
+            s.groups = Default::default();
+            s.formats.clear();
+            for (path, encoding) in &formats {
+                s.formats.entry(path.clone()).or_default().encoding = Some(*encoding);
+            }
+        });
+        cancel_encoding_reload();
+    }
+
+    fn run_store_checks() {
+        let root = RELOAD_TEST_ROOT
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("reload store test root");
+        let a_path = root.join("A.ets");
+        let b_path = root.join("B.ets");
+
+        // Dirty reload prompts; cancel and read failures preserve content,
+        // dirty state and encoding options.
+        std::fs::write(&a_path, "disk\n").unwrap();
+        seed(
+            &root,
+            vec![(a_path.clone(), "unsaved\n", true)],
+            0,
+            Vec::new(),
+        );
+        reload_with_encoding(FileEncoding::Gbk);
+        let prompt = encoding_reload_prompt().expect("dirty reload must prompt");
+        assert_eq!(
+            prompt.target,
+            EncodingReloadTarget::Encoding(FileEncoding::Gbk)
+        );
+        assert_eq!(prompt.file, "A.ets");
+        assert!(encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
+            assert!(s.files[0].dirty);
+            assert!(!s.formats.contains_key(&a_path));
+        });
+        cancel_encoding_reload();
+        assert!(!encoding_reload_open());
+
+        std::fs::remove_file(&a_path).unwrap();
+        reload_auto_encoding();
+        assert_eq!(
+            encoding_reload_prompt().unwrap().target,
+            EncodingReloadTarget::Auto
+        );
+        resolve_encoding_reload(false);
+        let prompt = encoding_reload_prompt().expect("read failure keeps prompt");
+        assert!(prompt.error.is_some());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
+            assert!(s.files[0].dirty);
+            assert!(!s.formats.contains_key(&a_path));
+        });
+        cancel_encoding_reload();
+
+        reload_auto_encoding();
+        resolve_encoding_reload(true);
+        let prompt = encoding_reload_prompt().expect("failed pre-read keeps prompt");
+        assert!(prompt.error.is_some());
+        assert!(!a_path.exists());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("unsaved\n"));
+            assert!(s.files[0].dirty);
+            assert!(!s.formats.contains_key(&a_path));
+        });
+        cancel_encoding_reload();
+
+        // Clean reloads still apply the chosen encoding and auto detection.
+        std::fs::write(&a_path, encode_bytes("中文A\n", FileEncoding::Gbk).unwrap()).unwrap();
+        seed(
+            &root,
+            vec![(a_path.clone(), "stale\n", false)],
+            0,
+            Vec::new(),
+        );
+        reload_with_encoding(FileEncoding::Gbk);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("中文A\n"));
+            assert!(!s.files[0].dirty);
+            let options = s.formats.get(&a_path).unwrap();
+            assert_eq!(options.encoding, Some(FileEncoding::Gbk));
+            assert_eq!(options.bom, Some(false));
+        });
+        std::fs::write(
+            &a_path,
+            encode_bytes("中文B\n", FileEncoding::Utf16Le).unwrap(),
+        )
+        .unwrap();
+        reload_auto_encoding();
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("中文B\n"));
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf16Le)
+            );
+        });
+
+        // Save and Reload writes with the current encoding, then reloads the
+        // requested target without touching another tab.
+        std::fs::write(&a_path, "oldA\n").unwrap();
+        std::fs::write(&b_path, "B\n").unwrap();
+        seed(
+            &root,
+            vec![
+                (a_path.clone(), "EDIT\n", true),
+                (b_path.clone(), "B\n", false),
+            ],
+            0,
+            vec![(a_path.clone(), FileEncoding::Utf16Le)],
+        );
+        reload_with_encoding(FileEncoding::Utf8);
+        assert_eq!(
+            encoding_reload_prompt().unwrap().target,
+            EncodingReloadTarget::Encoding(FileEncoding::Utf8)
+        );
+        resolve_encoding_reload(true);
+        assert!(!encoding_reload_open());
+        assert_eq!(
+            std::fs::read(&a_path).unwrap(),
+            encode_bytes("EDIT\n", FileEncoding::Utf16Le).unwrap()
+        );
+        assert_eq!(std::fs::read(&b_path).unwrap(), b"B\n");
+        state().with_untracked(|s| {
+            assert!(!s.files[0].dirty);
+            assert!(s.files[0].content.as_deref().unwrap().contains('\0'));
+            assert_eq!(s.files[1].content.as_deref(), Some("B\n"));
+            assert!(!s.files[1].dirty);
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Utf8)
+            );
+            assert!(!s.formats.contains_key(&b_path));
+        });
+
+        // Discarding reloads every buffer entry showing the focused path.
+        std::fs::write(
+            &a_path,
+            encode_bytes("discard\n", FileEncoding::Gbk).unwrap(),
+        )
+        .unwrap();
+        seed(
+            &root,
+            vec![
+                (a_path.clone(), "EDIT\n", true),
+                (a_path.clone(), "EDIT\n", true),
+            ],
+            0,
+            Vec::new(),
+        );
+        reload_with_encoding(FileEncoding::Gbk);
+        resolve_encoding_reload(false);
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            for file in &s.files {
+                assert_eq!(file.content.as_deref(), Some("discard\n"));
+                assert!(!file.dirty);
+            }
+            assert_eq!(
+                s.formats.get(&a_path).unwrap().encoding,
+                Some(FileEncoding::Gbk)
+            );
+        });
+    }
+
+    #[component]
+    fn StoreReloadHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let done = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Run Reload Checks",
+                move || {
+                    run_store_checks();
+                    done.set(true);
+                },
+            ))
+            .child(when(move || done.get(), || text("store-reload-ok")))
+    }
+
+    #[test]
+    fn encoding_reload_protects_dirty_buffers_and_preserves_encoding_semantics()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        *RELOAD_TEST_ROOT.lock().unwrap() = Some(root);
+        let _clear = ClearRoot;
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StoreReloadHarness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Reload Checks")?;
+        app.press("Run Reload Checks")?;
+        app.wait_for("store-reload-ok")
     }
 }

@@ -63,6 +63,7 @@ pub(crate) fn is_open() -> bool {
         || crate::store::navigation::recent_locations_open()
         || crate::store::navigation::recent_files_open()
         || crate::editor::close::is_open()
+        || crate::store::format::encoding_reload_open()
         || crate::editor::pane::condition_open()
         || folders::is_open()
         || crate::store::migration::settings_open()
