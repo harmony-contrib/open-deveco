@@ -148,6 +148,9 @@ pub(crate) fn format_styled(
             formatted =
                 open_deveco_core::normalize_blank_lines(&formatted, &style.blank_line_rules());
         }
+        if language == LanguageId::ArkTs {
+            formatted = super::arkts_spacing::apply(path, &formatted, style);
+        }
         return Ok(formatted);
     }
     if path
@@ -333,6 +336,210 @@ mod tests {
         )
         .unwrap();
         assert!(json5.contains("'abc'") && json5.contains("/* note */"));
+    }
+
+    #[test]
+    fn arkts_spacing_rules_are_independent_by_syntax_position() {
+        let source = concat!(
+            "@Component\n",
+            "struct Panel {\n",
+            "  build() {\n",
+            "    Column() {\n",
+            "      Text('Hi')\n",
+            "    }\n",
+            "    if (this.ready) {\n",
+            "      foo(1 + 2)\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+            "function foo(value: number) {\n",
+            "  let box = { name: 'HarmonyOS' };\n",
+            "  return value > 0 ? box : { name: 'Other' };\n",
+            "}\n",
+        );
+        let format = |style| {
+            format_styled(Path::new("Index.ets"), LanguageId::ArkTs, source, style).unwrap()
+        };
+        let base = LanguageStyle::default();
+        let output = format(base);
+        for expected in [
+            "function foo(value: number) {",
+            "build() {",
+            "Column() {",
+            "foo(1 + 2)",
+            "if (this.ready) {",
+            "let box = { name: 'HarmonyOS' };",
+            "value > 0",
+        ] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
+
+        let declaration = format(LanguageStyle {
+            space_before_declaration_parentheses: true,
+            ..base
+        });
+        assert!(
+            declaration.contains("function foo (value: number) {"),
+            "{declaration}"
+        );
+        assert!(declaration.contains("build () {"), "{declaration}");
+        assert!(declaration.contains("Column() {"), "{declaration}");
+        assert!(declaration.contains("foo(1 + 2)"), "{declaration}");
+        assert!(declaration.contains("if (this.ready) {"), "{declaration}");
+
+        let call = format(LanguageStyle {
+            space_before_call_parentheses: true,
+            ..base
+        });
+        assert!(call.contains("Column () {"), "{call}");
+        assert!(call.contains("foo (1 + 2)"), "{call}");
+        assert!(call.contains("Text ('Hi')"), "{call}");
+        assert!(call.contains("function foo(value: number) {"), "{call}");
+        assert!(call.contains("build() {"), "{call}");
+        assert!(call.contains("if (this.ready) {"), "{call}");
+
+        let control = format(LanguageStyle {
+            space_before_control_parentheses: false,
+            ..base
+        });
+        assert!(control.contains("if(this.ready) {"), "{control}");
+        assert!(
+            control.contains("function foo(value: number) {"),
+            "{control}"
+        );
+        assert!(control.contains("foo(1 + 2)"), "{control}");
+        assert!(control.contains("Column() {"), "{control}");
+
+        let operators = format(LanguageStyle {
+            space_around_operators: false,
+            ..base
+        });
+        assert!(operators.contains("foo(1+2)"), "{operators}");
+        assert!(
+            operators.contains("let box={ name: 'HarmonyOS' };"),
+            "{operators}"
+        );
+        assert!(operators.contains("value>0"), "{operators}");
+        assert!(operators.contains("if (this.ready) {"), "{operators}");
+        assert!(
+            operators.contains("function foo(value: number) {"),
+            "{operators}"
+        );
+        assert!(operators.contains("Column() {"), "{operators}");
+
+        let brace = format(LanguageStyle {
+            space_before_left_brace: false,
+            ..base
+        });
+        assert!(brace.contains("function foo(value: number){"), "{brace}");
+        assert!(brace.contains("build(){"), "{brace}");
+        assert!(brace.contains("Column(){"), "{brace}");
+        assert!(brace.contains("if (this.ready){"), "{brace}");
+        assert!(brace.contains("struct Panel{"), "{brace}");
+        assert!(
+            brace.contains("let box = { name: 'HarmonyOS' };"),
+            "{brace}"
+        );
+
+        let object_literal = format(LanguageStyle {
+            bracket_spacing: false,
+            ..base
+        });
+        assert!(
+            object_literal.contains("let box = {name: 'HarmonyOS'};"),
+            "{object_literal}"
+        );
+        assert!(object_literal.contains("Column() {"), "{object_literal}");
+        assert!(
+            object_literal.contains("function foo(value: number) {"),
+            "{object_literal}"
+        );
+
+        for style in [
+            LanguageStyle {
+                space_before_declaration_parentheses: true,
+                ..base
+            },
+            LanguageStyle {
+                space_before_call_parentheses: true,
+                ..base
+            },
+            LanguageStyle {
+                space_before_control_parentheses: false,
+                ..base
+            },
+            LanguageStyle {
+                space_around_operators: false,
+                ..base
+            },
+            LanguageStyle {
+                space_before_left_brace: false,
+                ..base
+            },
+        ] {
+            let once = format(style);
+            let twice =
+                format_styled(Path::new("Index.ets"), LanguageId::ArkTs, &once, style).unwrap();
+            assert_eq!(once, twice);
+        }
+    }
+
+    #[test]
+    fn arkts_spacing_leaves_other_languages_strings_and_comments_unchanged() {
+        let base = LanguageStyle::default();
+        let changed = LanguageStyle {
+            space_before_declaration_parentheses: true,
+            space_before_call_parentheses: true,
+            space_before_control_parentheses: false,
+            space_around_operators: false,
+            space_before_left_brace: false,
+            ..base
+        };
+        let typescript = concat!(
+            "function helper(value: number) {\n",
+            "  if (value > 0) {\n",
+            "    return helper(value + 1);\n",
+            "  }\n",
+            "}\n",
+        );
+        assert_eq!(
+            format_styled(
+                Path::new("helper.ts"),
+                LanguageId::TypeScript,
+                typescript,
+                base
+            )
+            .unwrap(),
+            format_styled(
+                Path::new("helper.ts"),
+                LanguageId::TypeScript,
+                typescript,
+                changed
+            )
+            .unwrap()
+        );
+
+        let arkts = concat!(
+            "function helper() {\n",
+            "  // keep if (x) and a + b and {\n",
+            "  return 'if (x) a + b { }';\n",
+            "}\n",
+            "function clamp(a: number, b: number) {\n",
+            "  return a - -b;\n",
+            "}\n",
+        );
+        let output =
+            format_styled(Path::new("helper.ets"), LanguageId::ArkTs, arkts, changed).unwrap();
+        assert!(
+            output.contains("// keep if (x) and a + b and {"),
+            "{output}"
+        );
+        assert!(output.contains("'if (x) a + b { }'"), "{output}");
+        assert!(output.contains("function helper (){"), "{output}");
+        assert!(output.contains("a- -b"), "{output}");
+        let again =
+            format_styled(Path::new("helper.ets"), LanguageId::ArkTs, &output, changed).unwrap();
+        assert_eq!(output, again);
     }
 
     #[test]
