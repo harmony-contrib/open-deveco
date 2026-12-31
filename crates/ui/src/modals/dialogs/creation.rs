@@ -873,6 +873,40 @@ mod tests {
     }
 
     #[component]
+    fn NativeCppStandardRefresh() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut editing = Draft {
+            sdk: vec![sdk(26, "26.0.0", true), sdk(24, "6.1.1(24)", true)],
+            ..Default::default()
+        };
+        editing.config.template = ProjectTemplateKind::NativeCpp;
+        editing.config.options.cpp_std = 14;
+        editing.config.options.compile_sdk = "26.0.0".into();
+        editing.config.options.compatible_sdk = "26.0.0".into();
+        let mut fresh = Draft {
+            sdk: vec![sdk(26, "26.0.0", true), sdk(24, "6.1.1(24)", true)],
+            ..Default::default()
+        };
+        fresh.config.options.compile_sdk = "26.0.0".into();
+        fresh.config.options.compatible_sdk = "26.0.0".into();
+        editing.refresh_sdk_choices(fresh);
+        assert_eq!(editing.config.options.cpp_std, 14);
+        editing.select(builtin(ProjectTemplateKind::NativeCpp));
+        assert_eq!(editing.config.options.cpp_std, 14);
+        text("native cpp standard preserved")
+    }
+
+    #[test]
+    fn sdk_refresh_preserves_native_cpp_standard() -> Result<(), String> {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                NativeCppStandardRefresh,
+            >()))
+            .unwrap();
+        app.wait_for("native cpp standard preserved")
+    }
+
+    #[component]
     fn RefreshSdk() -> impl IntoElement {
         crate::i18n::init_i18n(crate::LanguageOption::En);
         assert_eq!(api_level(&[], "4.0.0(8)"), 8);

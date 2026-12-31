@@ -42,6 +42,43 @@ fn devices() -> impl IntoElement {
     row
 }
 
+fn cpp_std_field() -> impl IntoElement {
+    let items = [11, 14, 17, 20, 23]
+        .into_iter()
+        .map(|level| {
+            menu_action(format!("C++{level}"), move || {
+                edit(|c| c.options.cpp_std = level)
+            })
+            .into_element()
+        })
+        .collect();
+    crate::controls::config_menu_with_test_id(
+        Lucide::Code,
+        move || {
+            draft()
+                .with(|s| format!("C++{}", s.config.options.cpp_std))
+                .into()
+        },
+        || px(220.),
+        Some("wizard-cpp-std"),
+        items,
+    )
+}
+
+fn cpp_std_input(cross: bool) -> impl IntoElement {
+    let mut input = view().w_full();
+    if cross {
+        input = input.child(
+            crate::controls::field_frame()
+                .w_full()
+                .child(text(tr("cross_wizard.cpp_default")).text_size(px(13.))),
+        );
+    } else {
+        input = input.child(cpp_std_field());
+    }
+    input
+}
+
 fn format_percent(value: f64) -> String {
     let rounded = (value * 10.0).round() / 10.0;
     if (rounded - rounded.round()).abs() < 0.05 {
@@ -576,39 +613,16 @@ fn advanced() -> impl IntoElement {
                 "wizard.default_version",
             ),
         ));
-    match draft().with_untracked(|s| s.config.template) {
-        ProjectTemplateKind::NativeCpp => {
-            let items = [11, 14, 17, 20, 23]
-                .into_iter()
-                .map(|level| {
-                    menu_action(format!("C++{level}"), move || {
-                        edit(|c| c.options.cpp_std = level)
-                    })
-                    .into_element()
-                })
-                .collect();
-            fields = fields.child(form_row(
-                "wizard.cpp_std",
-                config_menu(
-                    Lucide::Code,
-                    || draft().with(|s| format!("C++{}", s.config.options.cpp_std).into()),
-                    || px(220.),
-                    items,
-                ),
-            ));
-        }
-        ProjectTemplateKind::CangjieInterop => {
-            fields = fields.child(form_row(
+    if draft().with_untracked(|s| s.config.template) == ProjectTemplateKind::CangjieInterop {
+        fields = fields.child(form_row(
+            "wizard.cj_version",
+            styled_modal_input(
+                || draft().with(|s| s.config.options.cangjie_version.clone()),
+                |v| edit(|c| c.options.cangjie_version = v.to_owned()),
+                |_| submit(),
                 "wizard.cj_version",
-                styled_modal_input(
-                    || draft().with(|s| s.config.options.cangjie_version.clone()),
-                    |v| edit(|c| c.options.cangjie_version = v.to_owned()),
-                    |_| submit(),
-                    "wizard.cj_version",
-                ),
-            ));
-        }
-        _ => {}
+            ),
+        ));
     }
     fields
 }
@@ -744,7 +758,7 @@ pub(super) fn form() -> impl IntoElement {
         "wizard.module",
     );
 
-    let fields = view()
+    let mut fields = view()
         .w_full()
         .flex_col()
         .gap_3()
@@ -761,24 +775,18 @@ pub(super) fn form() -> impl IntoElement {
         ))
         .child(form_row("wizard.compatible", compatible_field()))
         .child(form_row("wizard.module", module))
-        .child(form_row("wizard.device", devices()))
-        .child(template_fields());
+        .child(form_row("wizard.device", devices()).test_id("wizard-device"));
+    if summary.config.template == ProjectTemplateKind::NativeCpp {
+        fields = fields.child(form_row("wizard.cpp_std", cpp_std_input(cross)));
+    }
+    let fields = fields.child(template_fields());
     let fields = if cross {
-        let fields = if summary.config.template == ProjectTemplateKind::NativeCpp {
-            fields.child(form_row(
-                "wizard.cpp_std",
-                crate::controls::field_frame()
-                    .w_full()
-                    .child(text(tr("cross_wizard.cpp_default")).text_size(px(13.))),
-            ))
-        } else {
-            fields
-        };
         fields.child(cross::platforms())
     } else {
         fields
             .child(
                 button()
+                    .test_id("wizard-advanced")
                     .h(px(26.))
                     .px_1p5()
                     .rounded(px(4.))
