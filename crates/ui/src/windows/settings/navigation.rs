@@ -675,13 +675,15 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 .placeholder(tr_string("settings.search"))
                                 .value(move || query.get())
                                 .on_change(move |v: &str| {
-                                    query.set(v.to_owned());
+                                    let next = v.to_owned();
+                                    query.set(next.clone());
+                                    store::set_settings_query(next);
                                     let q = term();
                                     if !q.is_empty()
                                         && let Some(page) =
                                             first_match(&q, modified_only.get_untracked())
                                     {
-                                        store::select_settings_page(page);
+                                        store::select_settings_search_page(page);
                                     }
                                 }),
                         )
@@ -692,7 +694,10 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                     Lucide::X,
                                     tr("wizard.clear"),
                                     || false,
-                                    move || query.set(String::new()),
+                                    move || {
+                                        query.set(String::new());
+                                        store::set_settings_query(String::new());
+                                    },
                                 )
                             },
                         )),
@@ -719,7 +724,41 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
         .child(scroll().w_full().flex_1().min_h(px(0.)).child(tree))
 }
 
-pub(super) fn heading() -> impl IntoElement {
+fn page_visible_for_query(page: SettingsPage, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    if page == PluginConfig {
+        let (plugin, _) = store::plugin_settings_target();
+        let Some(plugin) = plugin else {
+            return false;
+        };
+        return crate::plugins::settings_tree().iter().any(|node| {
+            node.plugin_id == plugin
+                && (node.title.to_lowercase().contains(q)
+                    || node
+                        .sections
+                        .iter()
+                        .any(|(_, label)| label.to_lowercase().contains(q)))
+        });
+    }
+    matches_page(page, q)
+        || PAGES
+            .iter()
+            .any(|child| parents(*child).any(|p| p == page) && matches_page(*child, q))
+}
+
+fn restore_history_query(query: Signal<String>) {
+    let restored = store::settings_query();
+    query.set(restored.clone());
+    let term = restored.trim().to_lowercase();
+    if !term.is_empty() && !page_visible_for_query(store::settings_page(), &term) {
+        query.set(String::new());
+        store::set_settings_query(String::new());
+    }
+}
+
+pub(super) fn heading(query: Signal<String>) -> impl IntoElement {
     view()
         .w_full()
         .min_h(px(44.))
@@ -777,7 +816,10 @@ pub(super) fn heading() -> impl IntoElement {
                         Lucide::ArrowLeft,
                         tr("settings.back"),
                         || false,
-                        store::settings_back,
+                        move || {
+                            store::settings_back();
+                            restore_history_query(query);
+                        },
                     )
                     .test_id("settings-back")
                     .disabled(|| !store::settings_can_back())
@@ -788,7 +830,10 @@ pub(super) fn heading() -> impl IntoElement {
                         Lucide::ArrowRight,
                         tr("settings.forward"),
                         || false,
-                        store::settings_forward,
+                        move || {
+                            store::settings_forward();
+                            restore_history_query(query);
+                        },
                     )
                     .test_id("settings-forward")
                     .disabled(|| !store::settings_can_forward())

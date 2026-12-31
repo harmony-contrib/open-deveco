@@ -177,7 +177,7 @@ pub fn settings_window() -> impl IntoElement {
 
 fn settings_window_content() -> impl IntoElement {
     crate::modals::provide_escape_scope();
-    let query = signal(String::new());
+    let query = signal(store::settings_query());
     let setup = signal(false);
     let layers = escape::EscapeLayers::new();
     provide_context(layers.clone());
@@ -188,6 +188,7 @@ fn settings_window_content() -> impl IntoElement {
         } else if !layers.clear_innermost() {
             if query.with_untracked(|term| !term.is_empty()) {
                 query.set(String::new());
+                store::set_settings_query(String::new());
             } else {
                 store::close_settings_modal()
             }
@@ -250,7 +251,7 @@ fn settings_window_content() -> impl IntoElement {
                                                 SettingsPage::Plugins | SettingsPage::PluginConfig
                                             )
                                         },
-                                        navigation::heading,
+                                        move || navigation::heading(query),
                                     ))
                                     .child(when(
                                         || store::settings_page() == SettingsPage::ArkUiX,
@@ -2839,6 +2840,148 @@ mod tests {
         config.context = config.context.clone().with(scale);
         config.viewport = Size::new(px(1120.), px(900.));
         Headless::start(config).expect("fallback font settings")
+    }
+
+    #[component]
+    fn SettingsHistoryFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::open_preferences();
+        view().size_full().flex_col().child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(settings_window_content()),
+        )
+    }
+
+    fn history_fixture() -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsHistoryFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1120.), px(900.));
+        Headless::start(config).expect("settings history fixture")
+    }
+
+    fn type_search_chars(app: &mut Headless, text: &str) -> Result<(), String> {
+        for ch in text.chars() {
+            app.type_text("id:settings-search", &ch.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn settings_search_history_collapses_matches_and_restores_query_on_back_forward()
+    -> Result<(), String> {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert!(!app.screen().enabled("id:settings-back")?);
+
+        type_search_chars(&mut app, "keymap")?;
+        app.wait_for("id:keymap.page")?;
+        app.wait_for_gone("id:settings.appearance", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("keymap")
+        );
+        assert!(app.screen().selected("id:workbench.keymap")?);
+        assert!(app.screen().enabled("id:settings-back")?);
+
+        app.press("id:settings-back")?;
+        app.wait_for("id:appearance.font_size")?;
+        app.wait_for("id:settings.appearance")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+        assert!(app.screen().enabled("id:settings-forward")?);
+
+        app.press("id:settings-forward")?;
+        app.wait_for("id:keymap.page")?;
+        app.wait_for_gone("id:settings.appearance", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("keymap")
+        );
+        assert!(app.screen().selected("id:workbench.keymap")?);
+        assert!(!app.screen().enabled("id:settings-forward")?);
+
+        app.press("id:settings-back")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn settings_search_history_hvigor_restores_appearance_and_multi_step_entries()
+    -> Result<(), String> {
+        let mut app = history_fixture();
+        app.wait_for("id:settings-search")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+
+        type_search_chars(&mut app, "hvigor")?;
+        let (detail, row) = ("Enable the Hvigor daemon", "id:settings_categories.hvigor");
+        app.wait_for(detail)?;
+        app.wait_for_gone("id:settings.appearance", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("hvigor")
+        );
+        assert!(app.screen().selected(row)?);
+
+        app.press("id:settings-back")?;
+        app.wait_for("id:appearance.font_size")?;
+        app.wait_for("id:settings.appearance")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+
+        app.press("id:settings-forward")?;
+        app.wait_for(detail)?;
+        app.wait_for_gone("id:settings.appearance", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("hvigor")
+        );
+        assert!(app.screen().selected(row)?);
+
+        // Starting a search after explicit navigation keeps both prior pages.
+        app.press("id:settings-back")?;
+        app.wait_for("id:appearance.font_size")?;
+        app.press("id:workbench.keymap")?;
+        app.wait_for("id:keymap.page")?;
+        assert!(app.screen().selected("id:workbench.keymap")?);
+        type_search_chars(&mut app, "hvigor")?;
+        app.wait_for(detail)?;
+        assert!(app.screen().selected(row)?);
+
+        app.press("id:settings-back")?;
+        app.wait_for("id:keymap.page")?;
+        assert!(app.screen().selected("id:workbench.keymap")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+
+        app.press("id:settings-back")?;
+        app.wait_for("id:appearance.font_size")?;
+        assert!(app.screen().selected("id:settings.appearance")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+
+        app.press("id:settings-forward")?;
+        app.wait_for("id:keymap.page")?;
+        assert!(app.screen().selected("id:workbench.keymap")?);
+        assert_eq!(app.screen().input_text("id:settings-search")?, Some(""));
+
+        app.press("id:settings-forward")?;
+        app.wait_for(detail)?;
+        app.wait_for_gone("id:settings.appearance", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().selected(row)?);
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("hvigor")
+        );
+        assert!(!app.screen().enabled("id:settings-forward")?);
+        Ok(())
     }
 
     #[test]
