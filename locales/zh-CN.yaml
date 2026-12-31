@@ -1418,6 +1418,7 @@ workbench:
   exported: "按键映射已导出"
   no_match: "没有操作使用该快捷键"
   saved: "按键映射已保存"
+  pending: "按键映射更改待应用，请点击应用或确定保存"
   show_system_conflicts: "显示与系统快捷键冲突的动作"
   conflict_title: "快捷键冲突"
   conflict_summary: "%{count} 个动作存在快捷键冲突"

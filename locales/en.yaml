@@ -1418,6 +1418,7 @@ workbench:
   exported: "Keymap exported"
   no_match: "No action uses this shortcut"
   saved: "Keymap saved"
+  pending: "Keymap changes are pending; use Apply or OK to save"
   show_system_conflicts: "Show conflicts with system shortcuts"
   conflict_title: "Shortcut conflicts"
   conflict_summary: "%{count} actions have shortcut conflicts"

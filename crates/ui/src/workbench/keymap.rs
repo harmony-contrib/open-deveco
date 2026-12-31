@@ -1,5 +1,5 @@
-//! Editable keymap with per-preset overrides. Persist first so the displayed
-//! bindings never disagree with what the next launch will load.
+//! Editable keymap with per-preset overrides. Edits stay in the Settings draft
+//! until Apply or OK persists them, so page status mirrors the settings footer.
 use std::collections::HashMap;
 
 use super::*;
@@ -320,9 +320,11 @@ fn recorded_stroke(event: &KeyEvent, apple: bool) -> Option<Keystroke> {
 fn settings() -> KeymapSettings {
     crate::store::draft_keymap()
 }
-fn save(prefs: KeymapSettings) -> Result<(), String> {
-    crate::store::choose_keymap(prefs);
-    Ok(())
+/// Stage a keymap edit in the Settings draft. Persistence happens only when
+/// Apply or OK succeeds, so this returns the exact draft status instead of
+/// reporting a save.
+fn stage_draft(prefs: KeymapSettings) -> crate::store::KeymapSaveStatus {
+    crate::store::choose_keymap(prefs)
 }
 
 fn protected_for(stroke: Keystroke, os: Os, apple: bool) -> bool {
@@ -798,14 +800,13 @@ impl Editor {
             None => self.clear_selection(),
         }
     }
-    fn result(self, result: Result<(), String>) {
+    fn result(self, result: Result<crate::store::KeymapSaveStatus, String>) {
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 self.reconcile();
                 if let Some(index) = self.selected.get() {
                     self.select(index);
                 }
-                self.notice.set(nsh_core::t!("workbench.saved"));
             }
             Err(error) => self.message.set(error),
         }
@@ -821,7 +822,7 @@ impl Editor {
         let result = target
             .ok_or_else(|| nsh_core::t!("workbench.invalid"))
             .and_then(|target| change_row(&target, key))
-            .and_then(save);
+            .map(stage_draft);
         self.result(result);
     }
     fn apply(self) {
@@ -1174,7 +1175,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
         secondary_button(tr(label), move || {
             let mut prefs = settings();
             prefs.preset = value;
-            editor.result(save(prefs));
+            editor.result(Ok(stage_draft(prefs)));
         })
         .test_id(id)
         .selected(selected)
@@ -1263,7 +1264,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                             secondary_button(tr("workbench.restore"), move || {
                                 let mut prefs = settings();
                                 prefs.overrides.remove(&prefs.preset);
-                                editor.result(save(prefs));
+                                editor.result(Ok(stage_draft(prefs)));
                             })
                             .test_id("keymap.restore"),
                         ),
@@ -1626,11 +1627,24 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 .text_color(|| theme().destructive),
         )
         .child(
-            text(move || SharedString::from(editor.notice.get()))
+            text(move || keymap_status_notice(editor))
                 .test_id("keymap.notice")
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground),
         )
+}
+
+fn keymap_status_notice(editor: Editor) -> SharedString {
+    let local = editor.notice.get();
+    match crate::store::keymap_save_status() {
+        crate::store::KeymapSaveStatus::Pending => tr("workbench.pending")(),
+        crate::store::KeymapSaveStatus::Saved
+            if local.is_empty() && !crate::store::settings_changed() =>
+        {
+            SharedString::from(nsh_core::t!("workbench.saved"))
+        }
+        _ => SharedString::from(local),
+    }
 }
 
 #[cfg(test)]

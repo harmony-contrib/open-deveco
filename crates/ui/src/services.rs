@@ -576,3 +576,151 @@ fn fallback_services() -> AppServices {
         cpp: Arc::new(FallbackLangStub(LanguageId::Cpp, "fallback-cpp")),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Wraps the fallback project service with in-memory keymap persistence and
+    /// an injectable save failure for settings draft tests.
+    pub(crate) struct KeymapProject {
+        inner: Arc<dyn ProjectService>,
+        keymap: std::sync::Mutex<open_deveco_core::KeymapSettings>,
+        fail_keymap_save: AtomicBool,
+        keymap_saves: AtomicUsize,
+    }
+
+    impl KeymapProject {
+        pub(crate) fn new(
+            inner: Arc<dyn ProjectService>,
+            initial: open_deveco_core::KeymapSettings,
+        ) -> Self {
+            Self {
+                inner,
+                keymap: std::sync::Mutex::new(initial),
+                fail_keymap_save: AtomicBool::new(false),
+                keymap_saves: AtomicUsize::new(0),
+            }
+        }
+
+        pub(crate) fn saved_keymap(&self) -> open_deveco_core::KeymapSettings {
+            self.keymap.lock().unwrap().clone()
+        }
+
+        pub(crate) fn keymap_saves(&self) -> usize {
+            self.keymap_saves.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn set_fail_keymap_save(&self, fail: bool) {
+            self.fail_keymap_save.store(fail, Ordering::SeqCst);
+        }
+    }
+
+    impl ProjectService for KeymapProject {
+        fn name(&self) -> &'static str {
+            "keymap-test-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            self.inner.detect_project(root)
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            self.inner.list_recent_projects()
+        }
+        fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
+            self.inner.save_recent_project(project)
+        }
+        fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            self.inner.list_project_files(root)
+        }
+        fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
+            self.inner.read_project_file(file_path)
+        }
+        fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
+            self.inner.write_project_file(file_path, content)
+        }
+        fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
+            self.inner.rename_project_file(old_path, new_path)
+        }
+        fn create_project_entry(
+            &self,
+            workspace_root: &Path,
+            relative_path: &Path,
+            is_dir: bool,
+        ) -> CoreResult<()> {
+            self.inner
+                .create_project_entry(workspace_root, relative_path, is_dir)
+        }
+        fn delete_project_entry(
+            &self,
+            workspace_root: &Path,
+            relative_path: &Path,
+        ) -> CoreResult<()> {
+            self.inner
+                .delete_project_entry(workspace_root, relative_path)
+        }
+        fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            self.inner.index_resources(workspace_root)
+        }
+        fn extract_outline(
+            &self,
+            file_path: &Path,
+            content: &str,
+        ) -> CoreResult<Vec<OutlineSymbol>> {
+            self.inner.extract_outline(file_path, content)
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            self.inner.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+            self.inner.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            self.inner.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+            self.inner.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            self.inner.load_log_level()
+        }
+        fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()> {
+            self.inner.save_log_level(level)
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            self.inner.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
+            self.inner.watch_workspace(workspace_root)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.inner.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            workspace_root: &Path,
+            resource_expr: &str,
+        ) -> CoreResult<Option<String>> {
+            self.inner.resolve_resource(workspace_root, resource_expr)
+        }
+        fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+            self.inner.load_preferences()
+        }
+        fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+            self.inner.save_preferences(prefs)
+        }
+        fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
+            Ok(self.saved_keymap())
+        }
+        fn save_keymap(&self, settings: &open_deveco_core::KeymapSettings) -> CoreResult<()> {
+            if self.fail_keymap_save.load(Ordering::SeqCst) {
+                return Err(CoreError::InvalidInput(
+                    "simulated keymap persistence failure".into(),
+                ));
+            }
+            *self.keymap.lock().unwrap() = settings.clone();
+            self.keymap_saves.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+}

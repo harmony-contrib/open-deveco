@@ -1418,6 +1418,7 @@ workbench:
   exported: "按鍵對應已匯出"
   no_match: "沒有動作使用此快速鍵"
   saved: "按鍵對應已儲存"
+  pending: "按鍵對應變更待套用，請點選套用或確定儲存"
   show_system_conflicts: "顯示與系統快速鍵衝突的動作"
   conflict_title: "快速鍵衝突"
   conflict_summary: "%{count} 個動作存在快速鍵衝突"
