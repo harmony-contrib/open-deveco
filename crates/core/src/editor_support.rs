@@ -60,6 +60,66 @@ impl EditorConfigOptions {
     }
 }
 
+/// Infer indentation width and spaces/tabs from the leading whitespace of
+/// non-empty lines. Returns `None` when the content lacks consistent evidence;
+/// tab-indented files keep `fallback_width` because tabs do not encode a width.
+pub fn detect_indent(text: &str, fallback_width: u32) -> Option<(u32, bool)> {
+    let fallback = fallback_width.clamp(1, 16);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut tab_lines = 0u32;
+    let mut space_lines = 0u32;
+    let mut widths = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let leading = bytes
+            .iter()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        if leading == 0 {
+            continue;
+        }
+        if bytes[0] == b'\t' {
+            // Tabs followed by alignment spaces still identify tab indentation.
+            tab_lines += 1;
+        } else if bytes[..leading].iter().all(|byte| *byte == b' ') {
+            space_lines += 1;
+            widths.push(leading as u32);
+        }
+    }
+    if tab_lines + space_lines < 2 {
+        return None;
+    }
+    if tab_lines > space_lines {
+        return Some((fallback, false));
+    }
+    if space_lines < 2 || tab_lines >= space_lines {
+        return None;
+    }
+    let mut unit = 0u32;
+    for width in &widths {
+        unit = gcd(unit, *width);
+    }
+    if unit == 0 {
+        return None;
+    }
+    let width = if unit == 1 {
+        widths.iter().copied().min().unwrap_or(1)
+    } else {
+        unit
+    };
+    (1..=16).contains(&width).then_some((width, true))
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 /// Per-project copyright header template. `{year}`, `{author}` and
 /// `{project}` expand when the header is inserted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,4 +178,31 @@ pub struct TodoMatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopyrightUpdate {
     pub updated: Vec<PathBuf>,
+}
+
+#[cfg(test)]
+mod indent_detection_tests {
+    use super::detect_indent;
+
+    #[test]
+    fn detect_indent_handles_spaces_tabs_and_insufficient_content() {
+        let spaced = "class A {\n    fun f() {\n        return;\n    }\n}\n";
+        assert_eq!(detect_indent(spaced, 2), Some((4, true)));
+        let spaced2 = "class A {\n  fun f() {\n    return;\n  }\n}\n";
+        assert_eq!(detect_indent(spaced2, 4), Some((2, true)));
+        let tabs = "class A {\n\tfun f() {\n\t\treturn;\n\t}\n}\n";
+        assert_eq!(detect_indent(tabs, 4), Some((4, false)));
+        let aligned_tabs = "call(\n\tfirst,\n\t    second\n);\n";
+        assert_eq!(detect_indent(aligned_tabs, 2), Some((2, false)));
+        assert_eq!(
+            detect_indent("\u{feff}a\r\n    b\r\n        c\r\n", 2),
+            Some((4, true))
+        );
+        assert_eq!(detect_indent("a\n    b\n     c\n", 2), Some((4, true)));
+        assert_eq!(detect_indent("a\n    b\n      c\n", 2), Some((2, true)));
+        assert_eq!(detect_indent("", 2), None);
+        assert_eq!(detect_indent("single line\n", 2), None);
+        assert_eq!(detect_indent("first\n  only one indented line\n", 2), None);
+        assert_eq!(detect_indent("a\n\tb\n  c\n", 2), None);
+    }
 }

@@ -150,7 +150,7 @@ pub use syntax::{LexicalRanges, NoSyntax, SyntaxRegion, SyntaxService, SyntaxStr
 #[cfg(feature = "ide")]
 pub use editor_support::{
     CopyrightSettings, CopyrightUpdate, EditorConfigOptions, EndOfLine, IndentStyle, TodoMatch,
-    TodoPattern,
+    TodoPattern, detect_indent,
 };
 #[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};

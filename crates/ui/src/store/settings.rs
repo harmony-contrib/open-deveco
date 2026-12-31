@@ -1258,6 +1258,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
             s.pref_draft.editor_options.code_style != s.preferences.editor_options.code_style
                 || s.pref_draft.editor_options.editorconfig
                     != s.preferences.editor_options.editorconfig
+                || s.pref_draft.editor_options.detect_indent
+                    != s.preferences.editor_options.detect_indent
                 || s.pref_draft.tab_width != s.preferences.tab_width
                 || s.pref_draft.spaces != s.preferences.spaces
                 || s.pref_draft.wrap != s.preferences.wrap
@@ -1481,6 +1483,7 @@ pub(crate) fn revert_settings_page(page: SettingsPage) {
             CodeStyle => {
                 s.pref_draft.editor_options.code_style = saved.editor_options.code_style;
                 s.pref_draft.editor_options.editorconfig = saved.editor_options.editorconfig;
+                s.pref_draft.editor_options.detect_indent = saved.editor_options.detect_indent;
                 s.pref_draft.tab_width = saved.tab_width;
                 s.pref_draft.spaces = saved.spaces;
                 s.pref_draft.wrap = saved.wrap;
@@ -2383,6 +2386,7 @@ pub(crate) fn merge_preferences(
         editor_tabs,
         code_style,
         editorconfig,
+        detect_indent,
         file_types,
         file_encodings,
         inlay_hint_languages
