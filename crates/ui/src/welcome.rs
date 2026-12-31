@@ -152,8 +152,19 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
         .child(sidebar_footer(compact))
 }
 
+fn brand_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    if cfg!(debug_assertions) {
+        nsh_core::t!("app.brand_version", version = version)
+    } else {
+        version.to_owned()
+    }
+}
+
 fn brand_header() -> impl IntoElement {
     view()
+        .w_full()
+        .min_w(px(0.))
         .px_6()
         .pt(px(26.))
         .pb_4()
@@ -163,27 +174,36 @@ fn brand_header() -> impl IntoElement {
         .child(app_icon(28.0))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.))
                 .flex_col()
                 .gap_0p5()
                 .child(
                     text(tr("app.brand_name"))
+                        .w_full()
+                        .min_w(px(0.))
+                        .whitespace_normal()
                         .text_size(px(14.0))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().sidebar_foreground),
                 )
                 .child(
-                    text(|| {
-                        let version = env!("CARGO_PKG_VERSION");
-                        if cfg!(debug_assertions) {
-                            nsh_core::t!("app.brand_version", version = version)
-                        } else {
-                            version.to_owned()
-                        }
-                    })
-                    .text_size(px(12.0))
-                    .line_height(LineHeight::Normal)
-                    .text_color(move || theme().muted_foreground),
+                    view()
+                        .w_full()
+                        .min_w(px(0.))
+                        .tooltip(hint_tooltip(brand_version))
+                        .child(
+                            text(brand_version)
+                                .test_id("welcome.brand_version")
+                                .label(brand_version)
+                                .w_full()
+                                .min_w(px(0.))
+                                .whitespace_normal()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
                 )
                 .child(copy_about_link()),
         )
@@ -194,6 +214,8 @@ fn copy_about_link() -> impl IntoElement {
         .test_id("welcome.copy_about")
         .accessibility_label(tr("welcome.copy_about"))
         .on_press(crate::maintenance::copy_about)
+        .max_w(relative(1.0))
+        .min_w(px(0.))
         .px(px(0.))
         .py(px(0.))
         .rounded(px(3.))
@@ -202,6 +224,9 @@ fn copy_about_link() -> impl IntoElement {
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(tr("welcome.copy_about"))
+                .w_full()
+                .min_w(px(0.))
+                .whitespace_normal()
                 .text_size(px(11.5))
                 .line_height(LineHeight::Normal)
                 .text_color(crate::theme::link),
@@ -1635,6 +1660,164 @@ mod tests {
             app.wait_for("id:emulator.local")?;
             app.wait_for("暂无本地模拟器")?;
         }
+        Ok(())
+    }
+
+    fn brand_version_text(lang: crate::LanguageOption) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        if cfg!(debug_assertions) {
+            crate::i18n::startup_message(lang, "app.brand_version").replace("%{version}", version)
+        } else {
+            version.to_owned()
+        }
+    }
+
+    fn brand_version_visible_count(screen: &nsh_testing::Screen, version: &str) -> usize {
+        screen
+            .texts()
+            .into_iter()
+            .filter(|text| text.trim() == version)
+            .count()
+    }
+
+    static WELCOME_TEST_LOCALE: std::sync::Mutex<Option<crate::LanguageOption>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn LocalizedWelcomeRoot() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        let lang = WELCOME_TEST_LOCALE
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::LanguageOption::En);
+        crate::i18n::init_i18n(lang);
+        view().size_full().flex_col().child(
+            view()
+                .test_id("welcome-sidebar")
+                .w(px(230.))
+                .flex_shrink_0()
+                .h_full()
+                .flex_col()
+                .child(brand_header())
+                .child(view().test_id("welcome-options").w_full().h(px(20.))),
+        )
+    }
+
+    #[test]
+    fn welcome_brand_version_wraps_within_sidebar_at_all_scales_and_locales() -> Result<(), String>
+    {
+        for lang in [
+            crate::LanguageOption::Ru,
+            crate::LanguageOption::ZhCn,
+            crate::LanguageOption::ZhTw,
+        ] {
+            *WELCOME_TEST_LOCALE.lock().unwrap() = Some(lang);
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<LocalizedWelcomeRoot>());
+            config.viewport = Size::new(Points(980.0), Points(750.0));
+            config.environment.os = Os::MacOs;
+            let mut app = Headless::start(config).expect("start welcome screen");
+            app.wait_for("id:welcome-options")?;
+            let version = brand_version_text(lang);
+
+            for scale in [1.0_f32, 1.5] {
+                app.set_environment("welcome interface scale", |env| env.font_scale = scale)?;
+                let label = format!("{lang:?} at {}%", scale * 100.);
+                let scaled_font = 12.0 * scale;
+                app.wait_until(
+                    &format!("{label} brand version"),
+                    std::time::Duration::from_secs(2),
+                    |screen| {
+                        screen.shows(&version)
+                            && screen.layout_nodes().iter().any(|node| {
+                                node.test_id.as_deref() == Some("welcome.brand_version")
+                                    && node.text.as_ref().is_some_and(|text| {
+                                        text.text.spans.first().is_some_and(|span| {
+                                            (span.style.font_size.0 - scaled_font).abs() <= 0.5
+                                        })
+                                    })
+                            })
+                    },
+                )?;
+
+                let sidebar = app
+                    .screen()
+                    .layout("id:welcome-sidebar")?
+                    .ok_or_else(|| format!("{label}: welcome sidebar missing"))?
+                    .bounds;
+                assert_eq!(sidebar.size.width, px(230.0), "{label}");
+                let content_right = sidebar.right() - px(1.0);
+                let layout = app
+                    .screen()
+                    .layout("id:welcome.brand_version")?
+                    .ok_or_else(|| format!("{label}: brand version missing"))?;
+                assert!(!layout.hidden, "{label}: brand version hidden");
+                assert!(
+                    !layout.clipped,
+                    "{label}: brand version clipped at {:?}",
+                    layout.bounds
+                );
+                assert!(
+                    layout.bounds.left() >= sidebar.left()
+                        && layout.bounds.right() <= content_right + px(0.5)
+                        && layout.bounds.top() >= sidebar.top()
+                        && layout.bounds.bottom() <= sidebar.bottom(),
+                    "{label}: brand version {:?} escapes sidebar {sidebar:?}",
+                    layout.bounds
+                );
+
+                let node = app
+                    .screen()
+                    .layout_nodes()
+                    .into_iter()
+                    .find(|node| node.test_id.as_deref() == Some("welcome.brand_version"))
+                    .ok_or_else(|| format!("{label}: brand version layout node missing"))?;
+                let text = node
+                    .text
+                    .ok_or_else(|| format!("{label}: brand version text layout missing"))?;
+                assert_eq!(
+                    text.text.text, version,
+                    "{label}: brand version text must stay complete"
+                );
+                assert!(!text.text.no_wrap, "{label}: brand version must wrap");
+                assert!(
+                    text.content.right() <= content_right + px(0.5),
+                    "{label}: brand version text {:?} escapes sidebar",
+                    text.content
+                );
+
+                let accessible = app
+                    .screen()
+                    .accessibility(Some("id:welcome.brand_version"))?
+                    .ok_or_else(|| format!("{label}: brand version accessibility missing"))?;
+                assert_eq!(accessible.name, version, "{label}: accessible name");
+                assert_eq!(
+                    accessible.label.as_deref(),
+                    Some(version.as_str()),
+                    "{label}: accessible label"
+                );
+
+                assert_eq!(
+                    brand_version_visible_count(app.screen(), &version),
+                    1,
+                    "{label}: brand version tooltip should start hidden"
+                );
+                app.hover("id:welcome.brand_version")?;
+                app.wait_until(
+                    &format!("{label} brand version tooltip"),
+                    std::time::Duration::from_secs(2),
+                    |screen| brand_version_visible_count(screen, &version) == 2,
+                )?;
+                app.hover("id:welcome-options")?;
+                app.wait_until(
+                    &format!("{label} brand version tooltip dismissed"),
+                    std::time::Duration::from_secs(2),
+                    |screen| brand_version_visible_count(screen, &version) == 1,
+                )?;
+            }
+        }
+        *WELCOME_TEST_LOCALE.lock().unwrap() = None;
         Ok(())
     }
 
