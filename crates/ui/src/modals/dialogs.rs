@@ -597,9 +597,10 @@ mod tests {
         DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic,
         LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
         OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
-        ProjectInfo, ProjectSdkVersion, ProjectService, ProjectTreeItem, RecentProjectRecord,
-        ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService,
-        TerminalService, ToolchainSettings,
+        ProjectDevice, ProjectInfo, ProjectSdkVersion, ProjectService, ProjectTemplateKind,
+        ProjectTemplateMeta, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+        SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService, TerminalService,
+        ToolchainSettings,
     };
 
     use super::*;
@@ -620,6 +621,7 @@ mod tests {
         sdk_path: Option<String>,
         sdk_versions: Vec<ProjectSdkVersion>,
         api_distributions: Vec<ApiVersionDistribution>,
+        templates: Vec<ProjectTemplateMeta>,
         cross_ready: bool,
         cross_started: Option<NewProjectConfig>,
         cross_events: Option<std::sync::mpsc::Sender<&'static str>>,
@@ -740,6 +742,9 @@ mod tests {
                 .iter()
                 .find(|distribution| distribution.runtime_os.eq_ignore_ascii_case(runtime_os))
                 .cloned()
+        }
+        fn project_templates(&self, _: &str) -> CoreResult<Vec<ProjectTemplateMeta>> {
+            Ok(self.0.lock().unwrap().templates.clone())
         }
         fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
             Ok(())
@@ -1323,6 +1328,104 @@ mod tests {
                 .is_some()
         );
         fs::remove_dir_all(dir).unwrap();
+        Ok(())
+    }
+
+    fn assert_wizard_preview(
+        app: &Headless,
+        expected_content: Option<&str>,
+        template_name: &str,
+    ) -> Result<(), String> {
+        let caption = app
+            .screen()
+            .accessibility(Some("id:wizard-preview-caption"))?
+            .map(|node| node.name);
+        assert_eq!(caption.as_deref(), Some(template_name));
+        let content = app
+            .screen()
+            .accessibility(Some("id:wizard-preview-content"))?
+            .map(|node| node.name);
+        assert_eq!(content.as_deref(), expected_content);
+        let occurrences = app
+            .screen()
+            .texts()
+            .iter()
+            .filter(|text| text.trim() == template_name)
+            .count();
+        assert_eq!(
+            occurrences,
+            1,
+            "template name must appear once: {:?}",
+            app.screen().texts()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_preview_uses_generated_sample_once() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let state = Arc::new(Mutex::new(MockProjectState {
+            templates: vec![
+                ProjectTemplateMeta {
+                    id: "greeting_preset".into(),
+                    name: "Greeting Preset".into(),
+                    description: "Preset with a greeting".into(),
+                    template: ProjectTemplateKind::EmptyAbility,
+                    devices: vec![ProjectDevice::Phone],
+                    source: "catalog.json".into(),
+                    greeting: Some("Hello From Preset".into()),
+                },
+                ProjectTemplateMeta {
+                    id: "blank_greeting_preset".into(),
+                    name: "Blank Greeting".into(),
+                    description: "Preset without sample content".into(),
+                    template: ProjectTemplateKind::EmptyAbility,
+                    devices: vec![ProjectDevice::Phone],
+                    source: "catalog.json".into(),
+                    greeting: Some("   ".into()),
+                },
+            ],
+            ..Default::default()
+        }));
+        let _restore = install_mock_services(state);
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:welcome.new_project")?;
+        app.press("id:welcome.new_project")?;
+        app.wait_for("id:wizard-next")?;
+
+        app.press("id:native_cpp")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-preview-caption")?;
+        assert_wizard_preview(&app, Some("Native C++ NAPI"), "原生 C++ (NDK)")?;
+
+        app.press("id:wizard-previous")?;
+        app.wait_for("id:wizard-next")?;
+        app.press("id:empty_ability")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-preview-caption")?;
+        assert_wizard_preview(&app, Some("Hello World"), "空白 Ability (ArkTS)")?;
+
+        app.press("id:wizard-previous")?;
+        app.wait_for("id:wizard-search")?;
+        app.press("id:wizard-market-toggle")?;
+        app.wait_for("id:wizard-market-source")?;
+        app.type_text("id:wizard-market-source", "catalog.json")?;
+        app.press("id:wizard-market-load")?;
+        app.wait_for("id:greeting_preset")?;
+        app.press("id:greeting_preset")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-preview-caption")?;
+        assert_wizard_preview(&app, Some("Hello From Preset"), "Greeting Preset")?;
+
+        app.press("id:wizard-previous")?;
+        app.wait_for("id:blank_greeting_preset")?;
+        app.press("id:blank_greeting_preset")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-preview-caption")?;
+        assert_wizard_preview(&app, None, "Blank Greeting")?;
         Ok(())
     }
 

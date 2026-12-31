@@ -727,6 +727,7 @@ fn content() -> impl IntoElement {
                 .child(secondary_button(tr("modals.cancel"), cancel_wizard).min_w(px(80.)))
                 .child(
                     secondary_button(tr("modals.previous"), move || configure.set(false))
+                        .test_id("wizard-previous")
                         .min_w(px(80.))
                         .disabled(previous_disabled)
                         .style_when(previous_disabled, |s| s.opacity(0.48)),
