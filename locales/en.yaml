@@ -1472,6 +1472,8 @@ settings:
   inspections_disable_new_hint: "New rules added in later versions start disabled in this profile. Existing rules keep their current settings, and you can enable each new rule individually."
   inspections_filter: "Filter rules by code or group..."
   inspections_unavailable: "Inspection rule metadata is unavailable for this workspace."
+  inspections_details_title: "Rule details"
+  inspections_details_hint: "Select a rule to see its description, fix guidance and examples."
   inspections_scope_desc: "File scopes override severity for matching files. Unoverridden scopes inherit the default severity; if scopes overlap, the first matching scope in the list wins. Remove a scope override to restore the default."
   inspection_scope_label: "Scope"
   inspection_severity_label: "Severity"

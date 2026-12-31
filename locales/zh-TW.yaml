@@ -1472,6 +1472,8 @@ settings:
   inspections_disable_new_hint: "此方案中後續版本新增的檢查預設為停用。既有規則維持目前設定，新增檢查仍可個別啟用。"
   inspections_filter: "依規則編碼或分類篩選..."
   inspections_unavailable: "目前工作區暫無規則中繼資料。"
+  inspections_details_title: "規則說明"
+  inspections_details_hint: "選取一條規則以檢視其說明、修復建議與範例。"
   inspections_scope_desc: "檔案範圍可讓同一條規則在符合的檔案中使用不同等級。未覆寫的範圍沿用預設等級；多個範圍重疊時，清單中最先符合的範圍生效。移除範圍覆寫即可恢復預設。"
   inspection_scope_label: "範圍"
   inspection_severity_label: "等級"

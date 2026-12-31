@@ -1472,6 +1472,8 @@ settings:
   inspections_disable_new_hint: "此方案中后续版本新增的检查默认处于禁用状态。已有规则保持当前设置，新增检查仍可单独启用。"
   inspections_filter: "按规则编码或分类筛选..."
   inspections_unavailable: "当前工作区暂不可用规则元数据。"
+  inspections_details_title: "规则说明"
+  inspections_details_hint: "选择一条规则以查看其说明、修复建议与示例。"
   inspections_scope_desc: "文件范围可让同一条规则在匹配的文件中使用不同级别。未覆盖的范围继承默认级别；多个范围重叠时，列表中最先匹配的范围生效。移除范围覆盖即可恢复默认。"
   inspection_scope_label: "范围"
   inspection_severity_label: "级别"

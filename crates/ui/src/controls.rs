@@ -5,6 +5,7 @@
 mod bitmap;
 pub(crate) mod merge;
 pub(crate) mod rows;
+pub(crate) mod rule_docs;
 pub(crate) use bitmap::bitmap_stream;
 mod preferences;
 pub(crate) use preferences::{language_choices, log_choices};
@@ -2871,6 +2872,44 @@ pub(crate) fn labeled_checkbox(
         || false,
         set,
     )
+}
+
+/// A checkbox whose accessible name is supplied by its row rather than by a
+/// visible text child. Used where clicking the label selects the row instead of
+/// toggling the checkbox.
+pub(crate) fn indicator_checkbox(
+    label: impl Fn() -> SharedString + Clone + 'static,
+    checked: impl Fn() -> bool + Clone + 'static,
+    set: impl Fn(bool) + 'static,
+) -> nsh_base::CheckboxElement {
+    let status = computed(checked);
+    nsh_base::checkbox()
+        .checked(move || status.get())
+        .disabled(|| false)
+        .accessibility_label(label)
+        .on_change(move |value: &bool| set(*value))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .w(px(24.))
+        .h(px(24.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent.opacity(0.65)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .indicator_style(|s| {
+            s.size(px(16.))
+                .flex_shrink_0()
+                .rounded(px(3.))
+                .border_1()
+                .items_center()
+                .justify_center()
+        })
+        .indicator_class("border-input checked:bg-primary checked:border-primary")
+        .indicator(when(
+            move || status.get(),
+            move || lucide_icon(Lucide::Check, 13., || color(theme().primary_foreground)),
+        ))
 }
 
 pub(crate) fn state_checkbox(
