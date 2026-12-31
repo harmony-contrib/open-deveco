@@ -6042,6 +6042,8 @@ editor_options:
   ide_profile_conflict: "IDE 级已存在同名方案。"
   rename_profile: "重命名…"
   delete_profile: "删除配置文件…"
+  restore_profile_defaults: "恢复默认值"
+  restore_profile_defaults_hint: "将当前方案中的所有规则恢复为默认的启用状态和严重级别？其他方案、新增规则策略和文件作用域保持不变。恢复仅保留在草稿中，应用设置后才会保存。"
   profile_name: "配置文件名称："
   invalid_profile: "请输入不重复且不超过 100 个字符的名称。"
   export_profile: "导出配置文件…"

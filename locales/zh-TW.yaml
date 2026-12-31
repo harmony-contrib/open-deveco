@@ -6042,6 +6042,8 @@ editor_options:
   ide_profile_conflict: "IDE 層級已存在相同名稱的方案。"
   rename_profile: "重新命名…"
   delete_profile: "刪除設定檔…"
+  restore_profile_defaults: "還原預設值"
+  restore_profile_defaults_hint: "將目前設定檔中的所有規則還原為預設的啟用狀態與嚴重等級？其他設定檔、新增規則原則與檔案範圍保持不變。還原僅保留在草稿中，套用設定後才會儲存。"
   profile_name: "設定檔名稱："
   invalid_profile: "請輸入不重複且不超過 100 個字元的名稱。"
   export_profile: "匯出設定檔…"
