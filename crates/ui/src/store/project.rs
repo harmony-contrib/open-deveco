@@ -625,6 +625,7 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
         super::exit_zen_mode_for_navigation();
     }
 
+    let mut baselines = Vec::new();
     state().update(|s| {
         if !recent_projects.is_empty() {
             s.recent_projects = recent_projects;
@@ -662,7 +663,6 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
         s.banner_dismissed.clear();
         s.simplified_editors.clear();
         s.pending_jump = None;
-        super::ai::reset();
         s.project = project;
         s.sync_follow_up_cpp = None;
         s.tree_nodes = tree_nodes;
@@ -673,8 +673,7 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
-        let baselines = session_disk_baselines(s);
-        super::editor::replace_disk_baselines(baselines);
+        baselines = session_disk_baselines(s);
         s.groups = Default::default();
         s.active_file_index = active_file_index;
         s.workspace_files_interacted = false;
@@ -767,6 +766,8 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
             );
         }
     });
+    super::ai::reset();
+    super::editor::replace_disk_baselines(baselines);
     tree_view::refresh_libraries();
     if cleaned_breakpoints {
         let root = current_project_root_untracked();
@@ -1084,7 +1085,6 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
         s.member_outlines.clear();
         s.files.clear();
         s.open_tabs.clear();
-        super::editor::clear_disk_sync();
         s.groups = Default::default();
         s.active_file_index = None;
         s.workspace_files_interacted = false;
@@ -1415,10 +1415,10 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                                 s.groups = Default::default();
                                 s.active_file_index = None;
                                 s.workspace_files_interacted = false;
-                                super::editor::clear_disk_sync();
                                 tree_view::invalidate(s, true);
                                 tree_view::apply_saved_preferences(s);
                             });
+                            super::editor::clear_disk_sync();
                             super::loading::tree_ready(
                                 nsh_core::t!("loading.restoring_session"),
                                 Some(60),
@@ -1488,6 +1488,7 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                                     state().update(|s| s.recent_projects = recent_copy.clone())
                                 });
                             }
+                            let mut baselines = Vec::new();
                             state().update(|s| {
                                 if !recent_projects.is_empty() {
                                     s.recent_projects = recent_projects;
@@ -1506,13 +1507,11 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                                 s.banner_dismissed.clear();
                                 s.simplified_editors.clear();
                                 s.pending_jump = None;
-                                super::ai::reset();
                                 s.member_outlines.clear();
                                 let preserved_selection =
                                     merge_session_files(s, &files, &open_tabs, active_file_index);
                                 s.native_projects = native::index(&s.files);
-                                let baselines = session_disk_baselines(s);
-                                super::editor::replace_disk_baselines(baselines);
+                                baselines = session_disk_baselines(s);
                                 reveal_active_ancestors(s);
                                 s.rename_target = None;
                                 s.rename_draft.clear();
@@ -1592,6 +1591,8 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                                 };
                                 push_log(s, formatted_log);
                             });
+                            super::ai::reset();
+                            super::editor::replace_disk_baselines(baselines);
                             let pending = pending_documents();
                             if pending.with_untracked(|p| p.active && p.generation == generation) {
                                 let opens = pending.with_untracked(|p| p.requests.clone());
@@ -2258,6 +2259,7 @@ fn release_workspace_documents(services: &AppServices) {
     crate::windows::ohpm::reset_workspace();
     super::requests::cancel_all();
     super::source::reset();
+    let mut released = false;
     state().update(|s| {
         // The failure banner belongs to the outgoing project and must not
         // survive teardown, even when the screen has already returned to Welcome.
@@ -2265,6 +2267,7 @@ fn release_workspace_documents(services: &AppServices) {
         if s.screen != AppScreen::Workspace {
             return;
         }
+        released = true;
         // Replace the receivers even when reopening the same directory.
         // A result sent by the previous session must never finish a new job.
         s.inboxes = Inboxes::default();
@@ -2312,7 +2315,6 @@ fn release_workspace_documents(services: &AppServices) {
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
         native::reset(s);
-        super::ai::reset();
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;
@@ -2320,8 +2322,11 @@ fn release_workspace_documents(services: &AppServices) {
         s.binding_edit = None;
         s.showing_actions = false;
         s.reference_results.clear();
-        super::editor::clear_disk_sync();
     });
+    if released {
+        super::ai::reset();
+        super::editor::clear_disk_sync();
+    }
 }
 
 pub fn back_to_welcome() {
@@ -2709,6 +2714,7 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
     }
     if !contents.is_empty() {
         let mut bp_syncs = Vec::new();
+        let mut disk_ops = Vec::new();
         state().update(|s| {
             for (path, value) in contents {
                 let mut migrated = None;
@@ -2718,7 +2724,10 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
                     }
                     migrated = Some((file.content.clone(), value.clone()));
                     file.content = Some(value.clone().into());
-                    super::editor::record_disk_baseline(path.clone(), value.into());
+                    disk_ops.push(super::editor::DiskSyncOp::Baseline(
+                        path.clone(),
+                        value.into(),
+                    ));
                 }
                 if let Some((Some(old), next)) = migrated
                     && let Some(sync) =
@@ -2730,6 +2739,7 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
             s.plugin_undo = None;
             refresh_active_lsp_analysis(&services, s);
         });
+        super::editor::apply_disk_sync_ops(disk_ops);
         super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     }
     refresh_workspace_tree();
@@ -2758,6 +2768,7 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
     let previous = configurations::active_product();
     let old = super::migration::active_levels();
     let mut bp_syncs = Vec::new();
+    let mut disk_ops = Vec::new();
     state().update(|s| {
         if s.profiles == configurations::defaults(&s.project) {
             s.profiles = configurations::defaults(&project);
@@ -2795,13 +2806,14 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
                     }
                     let shared: SharedString = content.into();
                     s.files[i].content = Some(shared.clone());
-                    super::editor::record_disk_baseline(full_path, shared);
+                    disk_ops.push(super::editor::DiskSyncOp::Baseline(full_path, shared));
                 }
                 Err(err) => log::warn!("Project Structure reload: {err}"),
             }
         }
         refresh_active_lsp_analysis(&services, s);
     });
+    super::editor::apply_disk_sync_ops(disk_ops);
     super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     super::migration::structure_saved(&previous, old);
     refresh_ohpm_modules();
@@ -2862,6 +2874,7 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                 }
             };
             let mut bp_syncs = Vec::new();
+            let mut disk_ops = Vec::new();
             state().update(|s| {
                 for (path, text) in loaded {
                     let mut migrated = None;
@@ -2879,7 +2892,10 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                         }
                         migrated = Some((file.content.clone(), text.clone()));
                         file.content = Some(text.clone().into());
-                        super::editor::record_disk_baseline(path.clone(), text.into());
+                        disk_ops.push(super::editor::DiskSyncOp::Baseline(
+                            path.clone(),
+                            text.into(),
+                        ));
                     }
                     if let Some((Some(old), next)) = migrated
                         && let Some(sync) =
@@ -2891,6 +2907,7 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                 s.plugin_undo = None;
                 refresh_active_lsp_analysis(&services, s);
             });
+            super::editor::apply_disk_sync_ops(disk_ops);
             super::debug::apply_breakpoint_edit_syncs(bp_syncs);
         },
     );
@@ -3151,6 +3168,7 @@ fn apply_scanned_refresh(
 
     let mut pruned_breakpoints = None;
     let mut disk_bp_syncs = Vec::new();
+    let mut disk_ops = Vec::new();
     state().update(|s| {
         s.sync_focused_group();
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
@@ -3256,14 +3274,16 @@ fn apply_scanned_refresh(
                 && s.open_tabs.contains(&idx)
             {
                 let (reloaded, sync) =
-                    super::editor::reconcile_disk_file(s, services, idx, disk_text);
+                    super::editor::reconcile_disk_file(s, services, idx, disk_text, &mut disk_ops);
                 reloaded_any |= reloaded;
                 if let Some(sync) = sync {
                     disk_bp_syncs.push(sync);
                 }
             }
         }
-        super::editor::retain_disk_paths(s);
+        disk_ops.push(super::editor::DiskSyncOp::Retain(
+            super::editor::retained_disk_paths(s),
+        ));
         pruned_breakpoints = super::debug::reconcile_live_breakpoints(s);
         if s.plugin_undo
             .as_mut()
@@ -3290,6 +3310,7 @@ fn apply_scanned_refresh(
         super::banners::note_watched(s, paths);
         push_log(s, log_owned);
     });
+    super::editor::apply_disk_sync_ops(disk_ops);
     crate::editor::media::invalidate_paths(paths);
     super::debug::apply_breakpoint_edit_syncs(disk_bp_syncs);
     super::navigation::flush();
@@ -3315,6 +3336,7 @@ fn apply_incremental_refresh(
         services.lsp.update_resource_index(resources.clone());
     }
     let mut bp_syncs = Vec::new();
+    let mut disk_ops = Vec::new();
     let mut reloaded_any = false;
     state().update(|s| {
         s.sync_focused_group();
@@ -3340,7 +3362,7 @@ fn apply_incremental_refresh(
                 && s.open_tabs.contains(&idx)
             {
                 let (reloaded, sync) =
-                    super::editor::reconcile_disk_file(s, services, idx, disk_text);
+                    super::editor::reconcile_disk_file(s, services, idx, disk_text, &mut disk_ops);
                 reloaded_any |= reloaded;
                 if let Some(sync) = sync {
                     bp_syncs.push(sync);
@@ -3366,6 +3388,7 @@ fn apply_incremental_refresh(
         super::banners::note_watched(s, paths);
         push_log(s, log_owned);
     });
+    super::editor::apply_disk_sync_ops(disk_ops);
     crate::editor::media::invalidate_paths(paths);
     super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     super::navigation::flush();

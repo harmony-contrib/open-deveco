@@ -2387,6 +2387,7 @@ pub(crate) fn preview_stack_frame(frame: &DebugStackFrame, focused: Signal<bool>
     let target = (frame.line - 1, frame.column.saturating_sub(1));
     // Extract only this request. An ordinary editor navigation issued
     // before the editor's next update always takes precedence.
+    let mut preview = None;
     state().update(|s| {
         let Some(snapshot) = &s.debug_snapshot else {
             return;
@@ -2396,17 +2397,20 @@ pub(crate) fn preview_stack_frame(frame: &DebugStackFrame, focused: Signal<bool>
                 .and_then(|i| s.files.get(i))
                 .is_some_and(|entry| &entry.full_path == file)
         {
-            pending.set(Some(FramePreview {
+            preview = Some(FramePreview {
                 session: snapshot.session_id.clone(),
                 frame: frame.id,
                 file: file.clone(),
                 binding: s.binding_revision,
                 target,
                 focused,
-            }));
+            });
             s.pending_jump = None;
         }
     });
+    if let Some(preview) = preview {
+        pending.set(Some(preview));
+    }
 }
 
 pub(crate) fn take_editor_jump() -> Option<(u32, u32, bool)> {

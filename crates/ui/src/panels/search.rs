@@ -82,10 +82,10 @@ pub(crate) fn reset_workspace() {
     scopes::reset_workspace();
 }
 fn reset(root: PathBuf) {
+    let mut reset_extras = false;
     state().update(|s| {
         if s.root.as_ref() != Some(&root) {
-            replacement().set(Replacement::default());
-            panel_focused().set(PanelFocused(false));
+            reset_extras = true;
             *s = Search {
                 root: Some(root),
                 job: s.job + 1,
@@ -93,6 +93,10 @@ fn reset(root: PathBuf) {
             };
         }
     });
+    if reset_extras {
+        replacement().set(Replacement::default());
+        panel_focused().set(PanelFocused(false));
+    }
 }
 pub(crate) fn open_directory(directory: PathBuf) {
     crate::workspace::open_search(false, Some(directory));

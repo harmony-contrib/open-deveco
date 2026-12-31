@@ -185,9 +185,27 @@ pub(crate) fn dismiss_disk_conflict_banner(path: &Path) {
     }
 }
 
-pub(super) fn clear_disk_sync() {
-    if let Some(d) = disk_sync() {
-        d.set(DiskSyncState::default());
+pub(super) enum DiskSyncOp {
+    ClearAll,
+    ClearPath(PathBuf),
+    Baseline(PathBuf, SharedString),
+    Conflict(PathBuf, SharedString),
+    ClearConflict(PathBuf),
+    Retain(std::collections::HashSet<PathBuf>),
+}
+
+#[derive(Default)]
+struct DeferredTabOps {
+    disk: Vec<DiskSyncOp>,
+    media: Vec<(bool, PathBuf)>,
+}
+
+impl DeferredTabOps {
+    fn flush(self) {
+        apply_disk_sync_ops(self.disk);
+        for (split, path) in self.media {
+            crate::editor::media::invalidate_pane_path(split, &path);
+        }
     }
 }
 
@@ -202,59 +220,77 @@ pub(super) fn replace_disk_baselines(baselines: Vec<(PathBuf, SharedString)>) {
     }
 }
 
-pub(super) fn record_disk_baseline(path: PathBuf, text: SharedString) {
-    if let Some(d) = disk_sync() {
-        d.update(|d| {
-            d.baselines.insert(path.clone(), text);
-            d.conflicts.remove(&path);
-            d.dismissed_banners.remove(&path);
-            if d.dialog.as_ref().is_some_and(|c| c.path == path) {
-                d.dialog = None;
-            }
-        });
+pub(super) fn apply_disk_sync_ops(ops: Vec<DiskSyncOp>) {
+    if ops.is_empty() {
+        return;
     }
+    let Some(d) = disk_sync() else {
+        return;
+    };
+    d.update(|d| {
+        for op in ops {
+            match op {
+                DiskSyncOp::ClearAll => *d = DiskSyncState::default(),
+                DiskSyncOp::ClearPath(path) => {
+                    d.baselines.remove(&path);
+                    d.conflicts.remove(&path);
+                    d.dismissed_banners.remove(&path);
+                    if d.dialog.as_ref().is_some_and(|c| c.path == path) {
+                        d.dialog = None;
+                    }
+                }
+                DiskSyncOp::Baseline(path, text) => {
+                    d.baselines.insert(path.clone(), text);
+                    d.conflicts.remove(&path);
+                    d.dismissed_banners.remove(&path);
+                    if d.dialog.as_ref().is_some_and(|c| c.path == path) {
+                        d.dialog = None;
+                    }
+                }
+                DiskSyncOp::Conflict(path, disk_text) => {
+                    if d.conflicts.get(&path) != Some(&disk_text) {
+                        d.dismissed_banners.remove(&path);
+                        d.conflicts.insert(path, disk_text);
+                    }
+                }
+                DiskSyncOp::ClearConflict(path) => {
+                    d.conflicts.remove(&path);
+                    d.dismissed_banners.remove(&path);
+                }
+                DiskSyncOp::Retain(keep) => {
+                    d.baselines.retain(|path, _| keep.contains(path));
+                    d.conflicts.retain(|path, _| keep.contains(path));
+                    d.dismissed_banners.retain(|path, _| keep.contains(path));
+                    if d.dialog.as_ref().is_some_and(|c| !keep.contains(&c.path)) {
+                        d.dialog = None;
+                    }
+                }
+            }
+        }
+    });
+}
+
+pub(super) fn clear_disk_sync() {
+    apply_disk_sync_ops(vec![DiskSyncOp::ClearAll]);
+}
+
+pub(super) fn record_disk_baseline(path: PathBuf, text: SharedString) {
+    apply_disk_sync_ops(vec![DiskSyncOp::Baseline(path, text)]);
 }
 
 fn record_disk_conflict(path: PathBuf, disk_text: SharedString) {
-    if let Some(d) = disk_sync() {
-        d.update(|d| {
-            if d.conflicts.get(&path) != Some(&disk_text) {
-                d.dismissed_banners.remove(&path);
-                d.conflicts.insert(path, disk_text);
-            }
-        });
-    }
+    apply_disk_sync_ops(vec![DiskSyncOp::Conflict(path, disk_text)]);
 }
 
 pub(super) fn clear_disk_path(path: &Path) {
-    if let Some(d) = disk_sync() {
-        d.update(|d| {
-            d.baselines.remove(path);
-            d.conflicts.remove(path);
-            d.dismissed_banners.remove(path);
-            if d.dialog.as_ref().is_some_and(|c| c.path == path) {
-                d.dialog = None;
-            }
-        });
-    }
+    apply_disk_sync_ops(vec![DiskSyncOp::ClearPath(path.to_path_buf())]);
 }
 
-pub(super) fn retain_disk_paths(s: &IdeState) {
-    let keep: std::collections::HashSet<&PathBuf> = s
-        .open_tabs
+pub(super) fn retained_disk_paths(s: &IdeState) -> std::collections::HashSet<PathBuf> {
+    s.open_tabs
         .iter()
-        .filter_map(|&idx| s.files.get(idx).map(|f| &f.full_path))
-        .collect();
-    if let Some(d) = disk_sync() {
-        d.update(|d| {
-            d.baselines.retain(|path, _| keep.contains(path));
-            d.conflicts.retain(|path, _| keep.contains(path));
-            d.dismissed_banners.retain(|path, _| keep.contains(path));
-            if d.dialog.as_ref().is_some_and(|c| !keep.contains(&c.path)) {
-                d.dialog = None;
-            }
-        });
-    }
+        .filter_map(|&idx| s.files.get(idx).map(|f| f.full_path.clone()))
+        .collect()
 }
 
 pub(super) fn read_disk_text_with_encoding(
@@ -279,6 +315,7 @@ pub(super) fn apply_disk_reload(
     services: &open_deveco_core::AppServices,
     idx: usize,
     disk_text: String,
+    disk_ops: &mut Vec<DiskSyncOp>,
 ) -> Option<super::debug::BreakpointEditSync> {
     let file = s.files.get_mut(idx)?;
     let path = file.full_path.clone();
@@ -298,7 +335,7 @@ pub(super) fn apply_disk_reload(
     {
         s.plugin_undo = None;
     }
-    record_disk_baseline(path.clone(), next_shared);
+    disk_ops.push(DiskSyncOp::Baseline(path.clone(), next_shared));
     prev.and_then(|old| {
         super::debug::migrate_breakpoints_on_edit(s, &path, &old, &disk_text, false)
     })
@@ -309,6 +346,7 @@ pub(super) fn reconcile_disk_file(
     services: &open_deveco_core::AppServices,
     idx: usize,
     disk_text: String,
+    disk_ops: &mut Vec<DiskSyncOp>,
 ) -> (bool, Option<super::debug::BreakpointEditSync>) {
     let Some(file) = s.files.get(idx) else {
         return (false, None);
@@ -323,25 +361,23 @@ pub(super) fn reconcile_disk_file(
         return (false, None);
     };
     if disk_text == baseline.as_str() {
-        if let Some(d) = disk_sync() {
-            d.update(|d| {
-                d.conflicts.remove(&path);
-                d.dismissed_banners.remove(&path);
-            });
-        }
+        disk_ops.push(DiskSyncOp::ClearConflict(path));
         return (false, None);
     }
     if !file.dirty {
-        return (true, apply_disk_reload(s, services, idx, disk_text));
+        return (
+            true,
+            apply_disk_reload(s, services, idx, disk_text, disk_ops),
+        );
     }
     if file.content.as_deref() == Some(disk_text.as_str()) {
         if let Some(f) = s.files.get_mut(idx) {
             f.dirty = false;
         }
-        record_disk_baseline(path, disk_text.into());
+        disk_ops.push(DiskSyncOp::Baseline(path, disk_text.into()));
         return (false, None);
     }
-    record_disk_conflict(path, disk_text.into());
+    disk_ops.push(DiskSyncOp::Conflict(path, disk_text.into()));
     (false, None)
 }
 
@@ -412,13 +448,14 @@ pub(crate) fn resolve_disk_conflict_reload(path: &Path) {
     };
     let mut bp_sync = None;
     let mut reloaded_label = None;
+    let mut disk_ops = Vec::new();
     state().update(|s| {
         let Some(idx) = s.files.iter().position(|f| f.full_path == path) else {
-            clear_disk_path(path);
+            disk_ops.push(DiskSyncOp::ClearPath(path.to_path_buf()));
             return;
         };
         reloaded_label = Some(s.files[idx].path.clone());
-        bp_sync = apply_disk_reload(s, &services, idx, disk_text);
+        bp_sync = apply_disk_reload(s, &services, idx, disk_text, &mut disk_ops);
         if s.open_tabs.contains(&idx) {
             refresh_active_lsp_analysis(&services, s);
         }
@@ -428,6 +465,7 @@ pub(crate) fn resolve_disk_conflict_reload(path: &Path) {
             push_log(s, format!("[fs] {msg}"));
         }
     });
+    apply_disk_sync_ops(disk_ops);
     super::debug::apply_breakpoint_edit_sync(bp_sync);
     crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
 }
@@ -1163,6 +1201,7 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
         )
     });
     let mut bp_sync = None;
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         if index < s.files.len() {
             s.workspace_files_interacted = true;
@@ -1184,7 +1223,7 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
                 let group = s.groups.focused;
                 s.join_group(index, group);
                 s.active_file_index = Some(index);
-                enforce_tab_limit(s, group);
+                enforce_tab_limit(s, group, &mut deferred);
                 s.diagnostics.clear();
                 s.outline.clear();
                 s.folding_ranges.clear();
@@ -1213,7 +1252,9 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
                     Ok(text) => {
                         let shared: SharedString = text.into();
                         entry.content = Some(shared.clone());
-                        record_disk_baseline(entry.full_path.clone(), shared);
+                        deferred
+                            .disk
+                            .push(DiskSyncOp::Baseline(entry.full_path.clone(), shared));
                         loaded_from_disk = true;
                     }
                     Err(err) => {
@@ -1234,7 +1275,8 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
                 && let Some((checked_path, Ok(disk_text))) = &pre_disk
                 && checked_path == &entry_path
             {
-                let (_, sync) = reconcile_disk_file(s, &services, index, disk_text.clone());
+                let (_, sync) =
+                    reconcile_disk_file(s, &services, index, disk_text.clone(), &mut deferred.disk);
                 bp_sync = sync;
             }
             let Some(entry) = s.files.get(index) else {
@@ -1304,7 +1346,7 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
         let switched = prev_idx != Some(index);
         s.active_file_index = Some(index);
         s.navigation.visit_file(&full_path);
-        enforce_tab_limit(s, group);
+        enforce_tab_limit(s, group, &mut deferred);
         super::project::reveal_active_ancestors(s);
         if switched && record {
             super::navigation::record_current_location(s);
@@ -1322,12 +1364,13 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
         s.status_message =
             StatusText::Custom(format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into());
     });
+    deferred.flush();
     super::debug::apply_breakpoint_edit_sync(bp_sync);
 }
 
 // The cap is per physical group. Pinned and unsaved documents never become
 // implicit close decisions; an all-protected group may exceed the cap.
-fn enforce_tab_limit(s: &mut IdeState, group: GroupId) {
+fn enforce_tab_limit(s: &mut IdeState, group: GroupId, deferred: &mut DeferredTabOps) {
     use open_deveco_core::model::TabPolicy;
     let policy = s.preferences.editor_options.editor_tabs;
     let limit = usize::from(policy.limit.clamp(1, 1000));
@@ -1350,7 +1393,7 @@ fn enforce_tab_limit(s: &mut IdeState, group: GroupId) {
     });
     candidates.sort_by_key(|&i| s.groups.group(group).and_then(|g| g.preview) != Some(i));
     for index in candidates.into_iter().take(needed) {
-        remove_tab(s, index, group, true);
+        remove_tab(s, index, group, true, deferred);
     }
 }
 #[cfg(test)]
@@ -1359,6 +1402,7 @@ pub(crate) fn seed_smart_keys(settings: open_deveco_core::model::SmartKeys) {
 }
 
 pub(crate) fn apply_editor_tabs() {
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         if !s.preferences.editor_options.editor_tabs.preview {
             for id in s.groups.group_ids() {
@@ -1368,9 +1412,10 @@ pub(crate) fn apply_editor_tabs() {
             }
         }
         for id in s.groups.group_ids() {
-            enforce_tab_limit(s, id);
+            enforce_tab_limit(s, id, &mut deferred);
         }
     });
+    deferred.flush();
 }
 
 fn group_has_overlay_tabs(group: GroupId) -> bool {
@@ -1455,7 +1500,13 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 }
 
 // Only the final view releases the shared buffer and its LSP/undo state.
-fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record: bool) {
+fn remove_tab(
+    s: &mut IdeState,
+    index: usize,
+    group: impl Into<GroupId>,
+    record: bool,
+    deferred: &mut DeferredTabOps,
+) {
     let group = group.into();
     let mut closed_media: Option<(bool, PathBuf)> = None;
     if let Some(file) = s.files.get(index) {
@@ -1479,8 +1530,8 @@ fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record:
             }
         }
     }
-    if let Some((split, path)) = closed_media {
-        crate::editor::media::invalidate_pane_path(split, &path);
+    if let Some(media) = closed_media {
+        deferred.media.push(media);
     }
     if let Some(g) = s.groups.group_mut(group)
         && g.preview == Some(index)
@@ -1536,7 +1587,7 @@ fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record:
     if let Err(err) = app_services().lsp.close_document(&removed_path) {
         log::warn!("LSP close: {err}");
     }
-    clear_disk_path(&removed_path);
+    deferred.disk.push(DiskSyncOp::ClearPath(removed_path));
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1739,56 +1790,64 @@ impl ClosePlan {
             crate::windows::resources::string_tabs::close_clean(legacy_split);
             crate::editor::compare::close_group(legacy_split);
         }
-        let close_files = |s: &mut IdeState| {
-            if !save {
-                for index in dirty {
-                    let file = &mut s.files[index];
-                    // Force the next open through ProjectService instead of
-                    // resurrecting the discarded contents from the cache.
-                    let discarded_path = file.full_path.clone();
-                    file.content = None;
-                    file.dirty = false;
-                    super::format::discard_encoding(&mut s.formats, &discarded_path);
-                    clear_disk_path(&discarded_path);
-                }
-            }
-            let previous = s.active_file_index;
-            let preferred = if self.mode == Closing::One {
-                let tabs = s.group_tabs(self.group);
-                let Some(pos) = tabs.iter().position(|i| indices.contains(i)) else {
-                    return;
-                };
-                remove_tab(s, tabs[pos], self.group, true);
-                Some(pos)
-            } else {
-                let closed = retain_tabs(s, |idx, _| !indices.contains(&idx));
-                match self.mode {
-                    Closing::All => s.status_message = StatusText::Key("status.closed_all_tabs"),
-                    Closing::Others => {
-                        if let Some(keep) = &self.keep {
-                            s.active_file_index = s
-                                .open_tabs
-                                .iter()
-                                .copied()
-                                .find(|&i| &s.files[i].full_path == keep);
-                        }
-                        s.status_message = StatusText::Key("status.closed_other_tabs");
-                    }
-                    Closing::Unmodified => {
-                        s.status_message = StatusText::Custom(
-                            format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs"))
-                                .into(),
-                        )
-                    }
-                    _ => {}
-                }
-                None
-            };
-            reconcile_open_tabs(s, preferred, previous);
-        };
+        let mut deferred = DeferredTabOps::default();
         // Disk conflict observers (including the native menu) also read
         // IdeState. Publish both signals only after the last tab is removed.
-        nsh_core::prelude::batch(|| state().update(close_files));
+        nsh_core::prelude::batch(|| {
+            state().update(|s| {
+                if !save {
+                    for index in dirty {
+                        let file = &mut s.files[index];
+                        // Force the next open through ProjectService instead of
+                        // resurrecting the discarded contents from the cache.
+                        let discarded_path = file.full_path.clone();
+                        file.content = None;
+                        file.dirty = false;
+                        super::format::discard_encoding(&mut s.formats, &discarded_path);
+                        deferred.disk.push(DiskSyncOp::ClearPath(discarded_path));
+                    }
+                }
+                let previous = s.active_file_index;
+                let preferred = if self.mode == Closing::One {
+                    let tabs = s.group_tabs(self.group);
+                    let Some(pos) = tabs.iter().position(|i| indices.contains(i)) else {
+                        return;
+                    };
+                    remove_tab(s, tabs[pos], self.group, true, &mut deferred);
+                    Some(pos)
+                } else {
+                    let closed = retain_tabs(s, |idx, _| !indices.contains(&idx), &mut deferred);
+                    match self.mode {
+                        Closing::All => {
+                            s.status_message = StatusText::Key("status.closed_all_tabs")
+                        }
+                        Closing::Others => {
+                            if let Some(keep) = &self.keep {
+                                s.active_file_index = s
+                                    .open_tabs
+                                    .iter()
+                                    .copied()
+                                    .find(|&i| &s.files[i].full_path == keep);
+                            }
+                            s.status_message = StatusText::Key("status.closed_other_tabs");
+                        }
+                        Closing::Unmodified => {
+                            s.status_message = StatusText::Custom(
+                                format!(
+                                    "{}{closed}",
+                                    nsh_core::t!("status.closed_unmodified_tabs")
+                                )
+                                .into(),
+                            )
+                        }
+                        _ => {}
+                    }
+                    None
+                };
+                reconcile_open_tabs(s, preferred, previous);
+            });
+            deferred.flush();
+        });
         let legacy_split = self.group.legacy_split();
         let no_files_left = state().with_untracked(|s| s.group_tabs(self.group).is_empty());
         if (no_files_left || (self.mode == Closing::Others && self.keep.is_none()))
@@ -1872,6 +1931,7 @@ pub(crate) fn close_group_all_tabs(split: impl Into<GroupId>) {
 }
 
 pub(super) fn discard_preview(index: usize) {
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         let group = s.groups.focused;
         if s.groups.group(group).and_then(|g| g.preview) != Some(index)
@@ -1880,9 +1940,10 @@ pub(super) fn discard_preview(index: usize) {
             return;
         }
         let previous = s.active_file_index;
-        remove_tab(s, index, group, false);
+        remove_tab(s, index, group, false, &mut deferred);
         reconcile_open_tabs(s, None, previous);
     });
+    deferred.flush();
 }
 
 pub fn close_active_tab() {
@@ -1898,7 +1959,11 @@ pub fn close_active_tab() {
     }
 }
 
-fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> usize {
+fn retain_tabs(
+    s: &mut IdeState,
+    keep: impl Fn(usize, &FileEntry) -> bool,
+    deferred: &mut DeferredTabOps,
+) -> usize {
     let group = s.groups.focused;
     let mut closed = 0;
     for i in s.group_tabs(group) {
@@ -1908,7 +1973,7 @@ fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> us
         {
             continue;
         }
-        remove_tab(s, i, group, true);
+        remove_tab(s, i, group, true, deferred);
         closed += 1;
     }
     closed
@@ -1946,6 +2011,7 @@ pub(crate) fn move_tab(
         return;
     }
     let mut destination = to;
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         s.promote(index);
         if from != to {
@@ -1955,7 +2021,7 @@ pub(crate) fn move_tab(
                 .position(|&i| i == index)
                 .unwrap_or_default();
             s.join_group(index, to);
-            remove_tab(s, index, from, false);
+            remove_tab(s, index, from, false, &mut deferred);
             let left = s.group_tabs(from);
             if left.is_empty() && s.groups.leaf_count() > 1 {
                 s.close_group_transfer(from);
@@ -1999,6 +2065,7 @@ pub(crate) fn move_tab(
             group.tabs.sort_by_key(|i| !pinned.contains(i));
         }
     });
+    deferred.flush();
     focus_group(destination);
     crate::editor::activate_file(index);
 }
@@ -2128,6 +2195,7 @@ fn split_into(
     });
     let services = app_services();
     let mut created = None;
+    let mut deferred = DeferredTabOps::default();
     ui.update(|s| {
         let (display_name, rel_path) = {
             let Some(entry) = s.files.get_mut(index) else {
@@ -2142,7 +2210,9 @@ fn split_into(
                     Ok(text) => {
                         let shared: SharedString = text.into();
                         entry.content = Some(shared.clone());
-                        record_disk_baseline(entry.full_path.clone(), shared);
+                        deferred
+                            .disk
+                            .push(DiskSyncOp::Baseline(entry.full_path.clone(), shared));
                     }
                     Err(err) => {
                         let msg = format!(
@@ -2187,7 +2257,7 @@ fn split_into(
             group.preview = None;
         }
         if move_tab {
-            remove_tab(s, index, target, false);
+            remove_tab(s, index, target, false, &mut deferred);
             let left = s.group_tabs(target);
             if left.is_empty() && s.groups.leaf_count() > 1 {
                 let rekeyed = target.is_primary();
@@ -2208,7 +2278,7 @@ fn split_into(
         if focus_new {
             s.change_group(new_group);
         }
-        enforce_tab_limit(s, new_group);
+        enforce_tab_limit(s, new_group, &mut deferred);
         let dir_key = match dir {
             SplitDirection::Right => "status.split_right_done",
             SplitDirection::Down => "status.split_down_done",
@@ -2218,6 +2288,7 @@ fn split_into(
         push_log(s, format!("[editor] {}{rel_path}", nsh_core::t!(dir_key)));
         created = Some(new_group);
     });
+    deferred.flush();
     if focus_new && let Some(group) = created {
         crate::projects::after_render_owner(owner, move || {
             crate::plugins::EditorTarget::from_group(group).focus_source();
@@ -2305,6 +2376,7 @@ pub fn close_editor_group(group: impl Into<GroupId>) {
 
 pub fn close_split() {
     let mut closed = false;
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         let focused = s.groups.focused;
         if !focused.is_primary() {
@@ -2320,9 +2392,10 @@ pub fn close_split() {
                 closed |= s.close_group_transfer(id);
             }
         }
-        enforce_tab_limit(s, GroupId::PRIMARY);
+        enforce_tab_limit(s, GroupId::PRIMARY, &mut deferred);
         s.status_message = StatusText::Key("status.split_closed");
     });
+    deferred.flush();
     if closed {
         crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
     }
@@ -2351,15 +2424,17 @@ pub(crate) fn detach_tab(index: usize, group: impl Into<GroupId>) {
     if !detached {
         return;
     }
+    let mut deferred = DeferredTabOps::default();
     state().update(|s| {
         let previous = s.active_file_index;
-        remove_tab(s, index, group, false);
+        remove_tab(s, index, group, false, &mut deferred);
         if s.groups.focused == group {
             reconcile_open_tabs(s, None, previous);
         } else if s.group_tabs(group).is_empty() && s.groups.leaf_count() > 1 {
             s.close_group_transfer(group);
         }
     });
+    deferred.flush();
 }
 
 /// Merge the detached editor window back into its originating project window.
@@ -3115,14 +3190,18 @@ pub(crate) fn open_profile_source(module: &str, line: u32, column: u32) -> bool 
 /// Drop a clean cached buffer so reopening reads the disk revision again.
 /// Used when a detached window hands a saved document back to its origin.
 pub(crate) fn reload_clean_path(path: &Path) {
+    let mut cleared = false;
     state().update(|s| {
         if let Some(file) = s.files.iter_mut().find(|file| file.full_path == path)
             && !file.dirty
         {
             file.content = None;
-            clear_disk_path(path);
+            cleared = true;
         }
     });
+    if cleared {
+        clear_disk_path(path);
+    }
 }
 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
@@ -3151,6 +3230,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
     }
     let services = app_services();
     let mut opened = false;
+    let mut baseline = None;
     state().update(|s| {
         let media = open_deveco_core::MediaKind::from_path(&file).is_some();
         let raster = open_deveco_core::MediaKind::from_path(&file)
@@ -3189,7 +3269,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
             s.navigation.visit_file(&file);
             super::navigation::request(s, line, column);
             if !raster {
-                record_disk_baseline(file.clone(), text.clone().into());
+                baseline = Some((file.clone(), text.clone().into()));
             }
             if !media {
                 let _ = services.lsp.open_document(&file, language, &text);
@@ -3200,6 +3280,9 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
             opened = true;
         }
     });
+    if let Some((path, text)) = baseline {
+        record_disk_baseline(path, text);
+    }
     opened
 }
 
@@ -3495,16 +3578,18 @@ pub fn reload_all_from_disk() {
         });
     let mut reloaded = 0usize;
     let mut bp_syncs = Vec::new();
+    let mut disk_ops = Vec::new();
     for (idx, path, encoding) in paths {
         if let Ok(decoded) = read_disk_text_with_encoding(&services, encoding, &path) {
             state().update(|s| {
-                if let Some(sync) = apply_disk_reload(s, &services, idx, decoded) {
+                if let Some(sync) = apply_disk_reload(s, &services, idx, decoded, &mut disk_ops) {
                     bp_syncs.push(sync);
                 }
             });
             reloaded += 1;
         }
     }
+    apply_disk_sync_ops(disk_ops);
     super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     state().update(|s| {
         if reloaded > 0 {
@@ -3711,7 +3796,7 @@ mod tab_tests {
         (s.cursor_line, s.cursor_column) = (4, 14);
         s.change_group(split);
         (s.cursor_line, s.cursor_column) = (9, 1);
-        remove_tab(&mut s, 0, split, true);
+        remove_tab(&mut s, 0, split, true, &mut DeferredTabOps::default());
         reconcile_open_tabs(&mut s, Some(0), Some(0));
         assert_eq!(s.split_mode, None);
         assert_eq!(s.active_file_index, Some(0));
@@ -3752,19 +3837,20 @@ mod tab_tests {
         s.navigation.visit_tab(&s.files[2].full_path);
         s.preferences.editor_options.editor_tabs.limit = 4;
         s.preferences.editor_options.editor_tabs.policy = TabPolicy::Unused;
-        enforce_tab_limit(&mut s, GroupId::PRIMARY);
-        enforce_tab_limit(&mut s, split);
+        let mut deferred = DeferredTabOps::default();
+        enforce_tab_limit(&mut s, GroupId::PRIMARY, &mut deferred);
+        enforce_tab_limit(&mut s, split, &mut deferred);
         assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 4]);
         assert_eq!(s.group_tabs(split), vec![2, 3]);
         s.preferences.editor_options.editor_tabs.limit = 1;
-        enforce_tab_limit(&mut s, split);
+        enforce_tab_limit(&mut s, split, &mut deferred);
         assert_eq!(s.group_tabs(split), vec![3]);
         assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 4]);
         s.preferences.editor_options.editor_tabs.after_close = AfterClose::Recent;
-        remove_tab(&mut s, 4, GroupId::PRIMARY, false);
+        remove_tab(&mut s, 4, GroupId::PRIMARY, false, &mut deferred);
         reconcile_open_tabs(&mut s, Some(0), Some(4));
         assert_eq!(s.active_file_index, Some(0));
-        enforce_tab_limit(&mut s, GroupId::PRIMARY);
+        enforce_tab_limit(&mut s, GroupId::PRIMARY, &mut deferred);
         assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1]);
     }
 
@@ -3801,7 +3887,10 @@ mod tab_tests {
             depth: 0,
             ..Default::default()
         });
-        assert_eq!(retain_tabs(&mut s, |_, file| file.dirty), 1);
+        assert_eq!(
+            retain_tabs(&mut s, |_, file| file.dirty, &mut DeferredTabOps::default()),
+            1
+        );
         reconcile_open_tabs(&mut s, None, Some(2));
         assert_eq!(s.active_file_index, Some(0));
         assert_eq!(s.open_tabs, vec![0, 1]);
