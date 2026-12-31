@@ -504,6 +504,7 @@ run_config:
   step_external: "Внешний инструмент"
   step_hvigor: "Задача Hvigor"
   edit_step: "Изменить шаг"
+  remove_step: "Удалить шаг перед запуском: %{step}"
   select_hvigor_task: "Выберите задачу Hvigor"
   hvigor_task_project: "Проект"
   hvigor_task_empty: "Нет доступных задач Hvigor. Обновите список задач в окне инструментов Hvigor."

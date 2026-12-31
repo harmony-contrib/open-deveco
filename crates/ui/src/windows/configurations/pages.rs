@@ -373,19 +373,17 @@ fn before_launch_pipeline() -> View {
                         BeforeLaunchStep::HvigorTask { .. } => Some(2),
                         _ => None,
                     };
+                    let row_label = step_label(&step);
+                    let remove_step = step.clone();
                     row_view()
                         .w_full()
                         .gap_1()
                         .child(
-                            text(SharedString::from(format!(
-                                "{}. {}",
-                                i + 1,
-                                step_label(&step)
-                            )))
-                            .test_id(&format!("run_config.step.{i}"))
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(12.)),
+                            text(SharedString::from(format!("{}. {}", i + 1, row_label)))
+                                .test_id(&format!("run_config.step.{i}"))
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.)),
                         )
                         .child(when(
                             move || edit_kind.is_some(),
@@ -433,18 +431,26 @@ fn before_launch_pipeline() -> View {
                             )
                             .disabled(move || i + 1 >= len),
                         )
-                        .child(icon_button(
-                            Lucide::Trash,
-                            tr("run_config.remove"),
-                            || false,
-                            move || {
-                                profiles::update(|d| {
-                                    if i < d.config.before_launch.len() {
-                                        d.config.before_launch.remove(i);
-                                    }
-                                });
-                            },
-                        ))
+                        .child(
+                            icon_button(
+                                Lucide::Trash,
+                                move || {
+                                    SharedString::from(nsh_core::t!(
+                                        "run_config.remove_step",
+                                        step = step_label(&remove_step)
+                                    ))
+                                },
+                                || false,
+                                move || {
+                                    profiles::update(|d| {
+                                        if i < d.config.before_launch.len() {
+                                            d.config.before_launch.remove(i);
+                                        }
+                                    });
+                                },
+                            )
+                            .test_id(&format!("run_config.remove_step.{i}")),
+                        )
                         .into_element()
                 })
                 .collect::<Vec<_>>()

@@ -504,6 +504,7 @@ run_config:
   step_external: "外部工具"
   step_hvigor: "Hvigor 工作"
   edit_step: "編輯步驟"
+  remove_step: "移除啟動前步驟：%{step}"
   select_hvigor_task: "選擇 Hvigor 工作"
   hvigor_task_project: "專案"
   hvigor_task_empty: "沒有可用的 Hvigor 工作。請在 Hvigor 工具視窗重新整理工作清單。"
