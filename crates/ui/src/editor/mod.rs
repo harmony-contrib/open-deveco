@@ -19,6 +19,7 @@ pub(crate) mod navigation;
 pub(crate) mod overview;
 mod package;
 pub mod pane;
+pub(crate) mod reload;
 mod smart;
 pub(crate) mod status;
 pub mod tab_menu;

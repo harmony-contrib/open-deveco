@@ -3059,6 +3059,13 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
     let _ = write_file_inner(idx, requested, false, true);
 }
 
+/// Save the buffer before an encoding reload and report whether the write
+/// succeeded, leaving the dirty state untouched on failure.
+pub(super) fn save_for_encoding_reload(idx: usize) -> bool {
+    super::requests::cancel_save(idx);
+    write_file_inner(idx, None, false, true)
+}
+
 pub(super) fn write_file_verified(idx: usize, requested: Option<SharedString>) {
     let _ = write_file_inner(idx, requested, false, false);
 }
