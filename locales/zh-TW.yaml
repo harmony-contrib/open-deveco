@@ -6137,6 +6137,7 @@ editor_options:
   tab_right: "右側"
   tab_bottom: "底部"
   tab_none: "無"
+  tab_bar_hidden: "標籤列已隱藏。標籤外觀選項會保留目前設定，並在重新顯示標籤列後生效。"
   icons: "顯示檔案圖示"
   extensions: "顯示副檔名"
   parent: "同名檔案顯示所在目錄"

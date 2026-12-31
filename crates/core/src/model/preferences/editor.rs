@@ -215,6 +215,11 @@ impl TabPosition {
     pub fn is_vertical(self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }
+
+    /// `None` hides the tab bar while the group keeps owning its tabs.
+    pub fn is_hidden(self) -> bool {
+        matches!(self, Self::None)
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabPolicy {
@@ -245,19 +250,27 @@ pub struct EditorTabs {
     pub preview: bool,
 }
 impl EditorTabs {
-    /// Whether the horizontal tab layout selector applies to the current
-    /// placement.
-    pub fn layout_enabled(self) -> bool {
-        !self.position.is_vertical()
+    /// Whether tab-bar-only appearance choices (layout, icons, titles and
+    /// hover paths) have a visible target. Closing policy, tab limits, preview
+    /// tabs and alphabetical ordering stay active while the bar is hidden.
+    pub fn appearance_enabled(self) -> bool {
+        !self.position.is_hidden()
     }
 
-    /// Layout used for rendering. Vertical strips always render one scrolling
-    /// column; the stored layout is preserved for a later horizontal placement.
+    /// Whether the horizontal tab layout selector applies to the current
+    /// placement. Hidden bars and vertical strips disable horizontal layouts.
+    pub fn layout_enabled(self) -> bool {
+        self.appearance_enabled() && !self.position.is_vertical()
+    }
+
+    /// Layout used for rendering and shown by the layout selector. Vertical
+    /// strips always render one scrolling column; a hidden bar keeps showing
+    /// the stored choice, which is preserved for a later visible placement.
     pub fn effective_layout(self) -> TabsLayout {
-        if self.layout_enabled() {
-            self.layout
-        } else {
+        if self.position.is_vertical() {
             TabsLayout::Scroll
+        } else {
+            self.layout
         }
     }
 }
@@ -615,6 +628,18 @@ mod tests {
         assert!(tabs.layout_enabled());
         assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
         assert_eq!(tabs.layout, TabsLayout::MultipleRows);
+
+        tabs.position = TabPosition::None;
+        assert!(tabs.position.is_hidden());
+        assert!(!tabs.appearance_enabled());
+        assert!(!tabs.layout_enabled());
+        assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
+        assert_eq!(tabs.layout, TabsLayout::MultipleRows);
+        tabs.position = TabPosition::Top;
+        assert!(!tabs.position.is_hidden());
+        assert!(tabs.appearance_enabled());
+        assert!(tabs.layout_enabled());
+        assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
     }
 
     #[test]
