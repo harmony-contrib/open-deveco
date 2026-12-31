@@ -5,13 +5,16 @@ use super::*;
 use crate::controls::rows::Rows;
 use crate::controls::{
     config_menu, config_menu_labelled, config_menu_with_state, config_menu_with_test_id,
-    icon_menu_radio_action_detail, menu_action, option_checkbox, state_checkbox,
+    icon_menu_radio_action_detail, menu_action, option_checkbox, select_trigger_flex,
+    state_checkbox,
 };
 use crate::editor::typography::{
-    STANDARD_FONT_WEIGHTS, font_weight_key, font_weight_label, font_weight_support,
-    resolve_font_weight, weight_is_supported,
+    STANDARD_FONT_WEIGHTS, fallback_font_available, font_family_stack, font_weight_key,
+    font_weight_label, font_weight_support, resolve_font_weight, weight_is_supported,
 };
 use crate::store::quality_settings as quality;
+use crate::theme::display::InterfaceScale;
+use nsh_base::{SelectEntry, SelectItem, select};
 use open_deveco_core::model::InspectionScope;
 use open_deveco_core::{IdePreferences, LintRuleInfo, LintRuleScope, PullStrategy};
 
@@ -68,6 +71,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.hide_typography",
             "prefs.main_weight",
             "prefs.bold_weight",
+            "prefs.fallback_font",
+            "prefs.fallback_hint",
         ],
         EditorGeneral | AutoImport | Folding | SmartKeys | EditorTabs | CodeStyle => {
             super::editor_options::labels(page)
@@ -937,12 +942,166 @@ fn weight_note() -> impl IntoElement {
     )
 }
 
+fn fallback_font_options(current: &str) -> Vec<SelectItem> {
+    let mut items = vec![SelectItem::new("", tr("prefs.fallback_none")())];
+    let host = nsh_core::element::engine_context::<InterfaceScale>();
+    let fonts = host.as_deref().map_or(&[][..], InterfaceScale::fonts);
+    if fonts.is_empty() {
+        items.extend(
+            ["monospace", "serif", "sans-serif"]
+                .into_iter()
+                .map(|name| SelectItem::new(name, name)),
+        );
+    } else {
+        items.extend(
+            fonts
+                .iter()
+                .map(|name| SelectItem::new(name.clone(), name.clone())),
+        );
+    }
+    let current = current.trim();
+    if !current.is_empty()
+        && !items
+            .iter()
+            .any(|item| item.value.eq_ignore_ascii_case(current))
+    {
+        items.push(SelectItem::new(current.to_owned(), current.to_owned()));
+    }
+    items
+}
+
+fn fallback_font_selector() -> impl IntoElement {
+    select()
+        .test_id("prefs.fallback_font")
+        .accessibility_label(tr("prefs.fallback_font"))
+        .searchable(true)
+        .search_placeholder(tr("customize.font_search"))
+        .search_accessibility_label(tr("customize.font_search"))
+        .w(px(240.))
+        .style_when(
+            move || crate::controls::text_scale() > 1.0,
+            |s| s.w(relative(1.0)),
+        )
+        .cover(false)
+        .items(move || fallback_font_options(&store::draft_pref(|p| p.fallback_font.clone())))
+        .value(move || {
+            Some(SharedString::from(store::draft_pref(|p| {
+                p.fallback_font.clone()
+            })))
+        })
+        .trigger(
+            select_trigger_flex(27.)
+                .child(
+                    text(move || {
+                        let name = store::draft_pref(|p| p.fallback_font.clone());
+                        if name.trim().is_empty() {
+                            tr("prefs.fallback_none")()
+                        } else {
+                            name.into()
+                        }
+                    })
+                    .truncate()
+                    .flex_1()
+                    .text_size(px(13.5))
+                    .line_height(LineHeight::Normal),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 13., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(240.))
+                .bg(|| theme().popover)
+                .rounded_md()
+                .border_1()
+                .border_color(|| theme().border)
+                .shadow_md()
+        })
+        .list_style(|s| s.max_h(px(256.)))
+        .item_class("focus:bg-accent hover:bg-accent")
+        .render_item(|e: &SelectEntry| text(e.title.clone()).text_size(px(13.)).px_2().py_1())
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(value) = value {
+                store::edit_pref(|p| p.fallback_font = value.to_string());
+            }
+        })
+}
+
+fn fallback_note_text() -> String {
+    let fallback = store::draft_pref(|p| p.fallback_font.clone());
+    let fallback = fallback.trim();
+    if fallback.is_empty() {
+        return String::new();
+    }
+    let host = nsh_core::element::engine_context::<InterfaceScale>();
+    let installed = host.as_deref().map_or(&[][..], InterfaceScale::fonts);
+    if fallback_font_available(fallback, installed) {
+        String::new()
+    } else {
+        nsh_core::t!("prefs.fallback_unavailable", font = fallback)
+    }
+}
+
+fn fallback_note() -> impl IntoElement {
+    when(
+        move || !fallback_note_text().is_empty(),
+        move || {
+            view().w_full().test_id("prefs.fallback_note").child(
+                text(fallback_note_text)
+                    .w_full()
+                    .text_size(px(12.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+            )
+        },
+    )
+}
+
+fn fallback_font_row(query: Signal<String>) -> impl IntoElement {
+    let modified = move || {
+        store::draft_pref(|p| p.fallback_font.clone()) != store::preferences().fallback_font
+    };
+    decorated_row(
+        query,
+        "prefs.fallback_font",
+        modified,
+        || {
+            let saved = store::preferences().fallback_font;
+            store::edit_pref(|p| p.fallback_font = saved);
+        },
+        view()
+            .w_full()
+            .min_w(px(0.))
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(
+                text(tr("prefs.fallback_font"))
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_size(px(13.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(fallback_font_selector())
+            .child(
+                text(tr("prefs.fallback_hint"))
+                    .w_full()
+                    .text_size(px(12.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(fallback_note()),
+    )
+}
+
 fn font(query: Signal<String>) -> View {
     let sample = signal(String::new());
     let preview = move || {
-        let (family, size, height, ligatures, main, bold) = store::draft_pref(|p| {
+        let (family, fallback, size, height, ligatures, main, bold) = store::draft_pref(|p| {
             (
                 p.editor_font.clone(),
+                p.fallback_font.clone(),
                 p.font_size,
                 p.line_height_percent,
                 p.ligatures,
@@ -952,17 +1111,13 @@ fn font(query: Signal<String>) -> View {
         });
         let main_weight = resolve_font_weight(&family, main);
         let bold_weight = resolve_font_weight(&family, bold);
-        let family = if family.is_empty() {
-            "monospace".to_owned()
-        } else {
-            family
-        };
+        let family = font_family_stack(&family, &fallback);
         let demo = move |weight: u16, id: &'static str| {
             view().test_id(id).child(
                 text(move || {
                     let value = sample.get();
                     if value.is_empty() {
-                        "abcdefghijklmnopqrstuvwxyz\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n0123456789  =>  !=  ===  ++".to_owned()
+                        "abcdefghijklmnopqrstuvwxyz\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n0123456789  =>  !=  ===  ++\n中文 世界 符号 ∑ ≠ → ✓ Hello".to_owned()
                     } else {
                         value
                     }
@@ -987,7 +1142,13 @@ fn font(query: Signal<String>) -> View {
             })
             .child(
                 view().test_id("font-preview-code").child(
-                    text("const message = 'Hello World';\nfunction sum(x: number, y: number) {\n  return x + y;\n}")
+                    text("const message = 'Hello 世界';\nfunction sum(x: number, y: number) {\n  return x + y; // ∑ → ✓\n}")
+                        .font_weight(FontWeight(main_weight)),
+                ),
+            )
+            .child(
+                view().test_id("font-preview-mixed").child(
+                    text(move || "中文 符号 123 ABC ∑ ≠ → ✓ Hello 世界".to_owned())
                         .font_weight(FontWeight(main_weight)),
                 ),
             )
@@ -1068,11 +1229,13 @@ fn font(query: Signal<String>) -> View {
                             |p, v| p.bold_font_weight = v,
                         ))
                         .child(weight_note())
+                        .child(fallback_font_row(query))
                 }))
                 .child(secondary_button(tr("prefs.restore"), || {
                     store::edit_pref(|p| {
                         let defaults = IdePreferences::default();
                         p.editor_font.clear();
+                        p.fallback_font.clear();
                         p.font_size = defaults.font_size;
                         p.line_height_percent = defaults.line_height_percent;
                         p.font_weight = defaults.font_weight;
@@ -1094,6 +1257,7 @@ fn font(query: Signal<String>) -> View {
                         vec![store::draft_pref(|p| {
                             (
                                 p.editor_font.clone(),
+                                p.fallback_font.clone(),
                                 p.font_size,
                                 p.line_height_percent,
                                 p.ligatures,

@@ -4239,6 +4239,10 @@ prefs:
   editor: "编辑器"
   font: "字体"
   family: "字体系列"
+  fallback_font: "回退字体"
+  fallback_none: "无"
+  fallback_hint: "用于主字体不支持的字符和符号。"
+  fallback_unavailable: "回退字体 %{font} 不可用，将使用系统回退字体。"
   size: "字号"
   height: "行高 (%)"
   ligatures: "启用连字"
@@ -6262,7 +6266,7 @@ ide_maintenance:
   bottom: "底部"
   hidden: "隐藏"
   appearance_values: "缩放 %{zoom}% · %{font} %{size} 磅 · 红绿色觉辅助 %{contrast}"
-  editor_values: "%{font} %{size} 磅 · 行高 %{height}% · 主字重 %{weight} · 粗体字重 %{bold} · 制表宽度 %{width} · 空格 %{spaces} · 自动换行 %{wrap} · 连字 %{ligatures} · 拼写 %{spell} · 嵌入提示 %{hints} · 调试值 %{debug}"
+  editor_values: "%{font} %{size} 磅 · 回退字体 %{fallback} · 行高 %{height}% · 主字重 %{weight} · 粗体字重 %{bold} · 制表宽度 %{width} · 空格 %{spaces} · 自动换行 %{wrap} · 连字 %{ligatures} · 拼写 %{spell} · 嵌入提示 %{hints} · 调试值 %{debug}"
   workspace_values: "导航路径 %{position} · 成员 %{members}"
 
 tool_console:

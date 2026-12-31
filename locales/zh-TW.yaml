@@ -4239,6 +4239,10 @@ prefs:
   editor: "編輯器"
   font: "字型"
   family: "字型系列"
+  fallback_font: "備援字型"
+  fallback_none: "無"
+  fallback_hint: "用於主字型不支援的字元與符號。"
+  fallback_unavailable: "備援字型 %{font} 無法使用，將改用系統備援字型。"
   size: "字型大小"
   height: "行高 (%)"
   ligatures: "啟用連字"
@@ -6262,7 +6266,7 @@ ide_maintenance:
   bottom: "底端"
   hidden: "隱藏"
   appearance_values: "縮放 %{zoom}% · %{font} %{size} 點 · 紅綠色覺輔助 %{contrast}"
-  editor_values: "%{font} %{size} 點 · 行高 %{height}% · 主字重 %{weight} · 粗體字重 %{bold} · 定位字元寬度 %{width} · 空格 %{spaces} · 自動換行 %{wrap} · 連字 %{ligatures} · 拼字 %{spell} · 嵌入提示 %{hints} · 偵錯值 %{debug}"
+  editor_values: "%{font} %{size} 點 · 備援字型 %{fallback} · 行高 %{height}% · 主字重 %{weight} · 粗體字重 %{bold} · 定位字元寬度 %{width} · 空格 %{spaces} · 自動換行 %{wrap} · 連字 %{ligatures} · 拼字 %{spell} · 嵌入提示 %{hints} · 偵錯值 %{debug}"
   workspace_values: "導覽路徑 %{position} · 成員 %{members}"
 
 tool_console:

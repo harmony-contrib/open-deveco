@@ -1481,8 +1481,10 @@ fn code_editor_pane(
                         .text_color(|| crate::theme::role("editor-foreground"))
                         .font_family(|| {
                             store::editor_pref(|p| {
-                                (!p.editor_font.is_empty())
-                                    .then(|| SharedString::from(p.editor_font.clone()))
+                                super::typography::editor_font_family(
+                                    &p.editor_font,
+                                    &p.fallback_font,
+                                )
                             })
                         })
                         .pane_typography(group)

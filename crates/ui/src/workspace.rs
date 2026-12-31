@@ -4139,6 +4139,21 @@ mod tests {
                     .child(action("Font default", "probe-font-default", || {
                         store::quick_preference(|p| p.editor_font.clear());
                     }))
+                    .child(action(
+                        "Fallback PingFang",
+                        "probe-fallback-pingfang",
+                        || {
+                            store::quick_preference(|p| p.fallback_font = "PingFang SC".into());
+                        },
+                    ))
+                    .child(action("Fallback missing", "probe-fallback-missing", || {
+                        store::quick_preference(|p| {
+                            p.fallback_font = "Missing Fallback SC".into();
+                        });
+                    }))
+                    .child(action("Fallback clear", "probe-fallback-clear", || {
+                        store::quick_preference(|p| p.fallback_font.clear());
+                    }))
                     .child(action("Main 300", "probe-main-300", || {
                         store::quick_preference(|p| p.font_weight = 300);
                     }))
@@ -4244,6 +4259,58 @@ mod tests {
                         .is_ok_and(|style| style.font_weight == bold)
             },
         )
+    }
+
+    fn wait_editor_font_family(app: &mut Headless, expected: &str) -> Result<(), String> {
+        app.wait_until(
+            &format!("editor font family {expected}"),
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style("id:workspace-editor >> text:/editorFontProbe/")
+                    .is_ok_and(|style| {
+                        style
+                            .font_family
+                            .is_some_and(|family| family.name().as_ref() == expected)
+                    })
+            },
+        )
+    }
+
+    #[test]
+    fn editor_applies_primary_and_fallback_font_families_together() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TypographyHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).expect("editor fallback font");
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("text:/editorFontProbe/")?;
+
+        app.press("id:probe-font-jetbrains")?;
+        wait_editor_font_family(&mut app, "JetBrains Mono")?;
+        app.press("id:probe-fallback-pingfang")?;
+        wait_editor_font_family(&mut app, "JetBrains Mono, PingFang SC")?;
+
+        // An unavailable fallback stays after the primary so the primary
+        // glyphs keep their family and NSH skips the missing name.
+        app.press("id:probe-fallback-missing")?;
+        wait_editor_font_family(&mut app, "JetBrains Mono, Missing Fallback SC")?;
+
+        // Clearing the fallback restores the primary-only stack.
+        app.press("id:probe-fallback-clear")?;
+        wait_editor_font_family(&mut app, "JetBrains Mono")?;
+
+        // An unset primary keeps the default monospace first with the
+        // fallback after it, matching the settings preview.
+        app.press("id:probe-fallback-pingfang")?;
+        app.press("id:probe-font-default")?;
+        wait_editor_font_family(&mut app, "monospace, PingFang SC")?;
+
+        app.press("id:probe-fallback-clear")?;
+        app.press("id:probe-font-jetbrains")?;
+        wait_editor_font_family(&mut app, "JetBrains Mono")?;
+        app.press("id:probe-font-default")?;
+        Ok(())
     }
 
     #[test]

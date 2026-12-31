@@ -2192,8 +2192,10 @@ fn side_editor(
                 .text_color(|| crate::theme::role("editor-foreground"))
                 .font_family(|| {
                     store::editor_pref(|prefs| {
-                        (!prefs.editor_font.is_empty())
-                            .then(|| SharedString::from(prefs.editor_font.clone()))
+                        crate::editor::typography::editor_font_family(
+                            &prefs.editor_font,
+                            &prefs.fallback_font,
+                        )
                     })
                 })
                 .fixed_code_typography(FONT_SIZE, LINE_HEIGHT)

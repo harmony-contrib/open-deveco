@@ -188,7 +188,7 @@ fn tags(page: SettingsPage) -> &'static str {
             "editor tab spaces indent wrap format on save inlay hints inline debug values 编辑器 缩进 空格 换行 内联 編輯器 縮排"
         }
         Font => {
-            "editor font size line height ligatures typography main weight bold weight 字体 字号 行高 连字 排版 字重 字体 字號 行高 連字 排版 字重 шрифт типографика начертание жирный"
+            "editor font size line height ligatures typography main weight bold weight fallback font 字体 字号 行高 连字 排版 字重 回退字体 字體 字號 行高 連字 排版 字重 備援字型 шрифт типографика начертание жирный резервный"
         }
         CodeStyle => {
             "code style indent tab spaces wrap preview format editorconfig braces import sort 代码样式 缩进 空格 预览 格式化 程式碼樣式 стиль кода"

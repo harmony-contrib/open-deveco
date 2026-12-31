@@ -1715,8 +1715,10 @@ fn browse_panel(
                 .language(Some(SharedString::from(language)))
                 .font_family(|| {
                     store::editor_pref(|p| {
-                        (!p.editor_font.is_empty())
-                            .then(|| SharedString::from(p.editor_font.clone()))
+                        crate::editor::typography::editor_font_family(
+                            &p.editor_font,
+                            &p.fallback_font,
+                        )
                     })
                 })
                 .pane_typography(split)
