@@ -4,6 +4,7 @@ use super::*;
 use crate::controls::rows::Rows;
 use crate::controls::{
     config_menu, config_menu_labelled, config_menu_with_test_id, menu_action, option_checkbox,
+    state_checkbox,
 };
 use crate::store::quality_settings as quality;
 use open_deveco_core::model::InspectionScope;
@@ -77,6 +78,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "settings.inspections_new_project_scope_title",
             "settings.inspections_current_project_scope_title",
             "settings.inspections_new_project_hint",
+            "settings.inspections_expand_all",
+            "settings.inspections_collapse_all",
             "settings.inspection_scope_all",
             "settings.inspection_scope_edit",
             "settings.inspection_scope_remove",
@@ -1523,10 +1526,35 @@ fn inspections() -> View {
     // Global search selects a settings page. Only the page's own filter
     // narrows its rules. Keep each row mounted while its values change.
     let filter = signal(String::new());
+    // Groups start expanded. Search uses a separate collapsed set so clearing
+    // the filter restores the expansion state from before the search.
+    let collapsed = signal(std::collections::BTreeSet::<String>::new());
+    let search_collapsed = signal(std::collections::BTreeSet::<String>::new());
     register_local_search(
         move || filter.with_untracked(|value| !value.is_empty()),
         move || filter.set(String::new()),
     );
+    let expand_all = move || {
+        if filter.with_untracked(|value| !value.trim().is_empty()) {
+            search_collapsed.set(std::collections::BTreeSet::new());
+        } else {
+            collapsed.set(std::collections::BTreeSet::new());
+        }
+    };
+    let collapse_all = move || {
+        let groups = rules.with_untracked(|draft| {
+            draft
+                .value
+                .iter()
+                .map(|rule| rule.group.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+        if filter.with_untracked(|value| !value.trim().is_empty()) {
+            search_collapsed.set(groups);
+        } else {
+            collapsed.set(groups);
+        }
+    };
     let codes = rules.with_untracked(|d| {
         d.value
             .iter()
@@ -1577,6 +1605,7 @@ fn inspections() -> View {
                         selection,
                     };
                     let needle = filter.get().trim().to_lowercase();
+                    let searching = !needle.is_empty();
                     let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
                     for (index, (group, code)) in codes.iter().enumerate() {
                         if needle.is_empty()
@@ -1599,6 +1628,92 @@ fn inspections() -> View {
                     let mut container = view().w_full().flex_col().gap_3();
                     let mut rank = 0usize;
                     for (group_name, entries) in groups {
+                        let open = if searching {
+                            !search_collapsed.with(|items| items.contains(group_name))
+                        } else {
+                            !collapsed.with(|items| items.contains(group_name))
+                        };
+                        let group_key = group_name.to_owned();
+                        let toggle_key = group_key.clone();
+                        let toggle_state = if searching {
+                            search_collapsed
+                        } else {
+                            collapsed
+                        };
+                        let disclosure: SharedString = format!(
+                            "{} {}",
+                            if open {
+                                tr("settings.inspection_group_collapse")()
+                            } else {
+                                tr("settings.inspection_group_expand")()
+                            },
+                            group_name
+                        )
+                        .into();
+                        let label_group = group_key.clone();
+                        let state_group = group_key.clone();
+                        let set_group = group_key.clone();
+                        let header = view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                crate::controls::button()
+                                    .test_id(&format!("inspection.group.toggle.{group_key}"))
+                                    .size(px(22.))
+                                    .rounded(px(4.))
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .accessibility_label(disclosure)
+                                    .expanded(move || Some(open))
+                                    .on_press(move || {
+                                        toggle_state.update(|items| {
+                                            if !items.remove(&toggle_key) {
+                                                items.insert(toggle_key.clone());
+                                            }
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        if open {
+                                            Lucide::ChevronDown
+                                        } else {
+                                            Lucide::ChevronRight
+                                        },
+                                        13.,
+                                        || color(theme().muted_foreground),
+                                    )),
+                            )
+                            .child(
+                                state_checkbox(
+                                    move || SharedString::from(label_group.clone()),
+                                    move || {
+                                        rules
+                                            .with(|draft| group_checked(&draft.value, &state_group))
+                                    },
+                                    || false,
+                                    move |checked| {
+                                        let current = rules.with_untracked(|draft| {
+                                            group_checked(&draft.value, &set_group)
+                                        });
+                                        let enabled = if current == nsh_core::Checked::Mixed {
+                                            true
+                                        } else {
+                                            checked
+                                        };
+                                        rules.update(|draft| {
+                                            for rule in &mut draft.value {
+                                                if rule.group == set_group {
+                                                    rule.enabled = enabled;
+                                                }
+                                            }
+                                        });
+                                    },
+                                )
+                                .test_id(&format!("inspection.group.checkbox.{group_key}")),
+                            );
                         let mut card = view()
                             .w_full()
                             .p_3()
@@ -1608,16 +1723,18 @@ fn inspections() -> View {
                             .bg(move || theme().card)
                             .border_1()
                             .border_color(move || theme().border)
-                            .child(
-                                text(SharedString::from(group_name.to_owned()))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
-                            );
-                        for (idx, code) in entries {
-                            card =
-                                card.child(inspection_rule(row_ctx, idx, code, scopes_open, rank));
-                            rank += 1;
+                            .child(header);
+                        if open {
+                            for (idx, code) in entries {
+                                card = card.child(inspection_rule(
+                                    row_ctx,
+                                    idx,
+                                    code,
+                                    scopes_open,
+                                    rank,
+                                ));
+                                rank += 1;
+                            }
                         }
                         container = container.child(card);
                     }
@@ -1639,12 +1756,32 @@ fn inspections() -> View {
     let panel = panel
         .child(profiles::bar(rules))
         .child(
-            text_field()
+            view()
                 .w_full()
-                .test_id("inspections-filter")
-                .placeholder(tr_string("settings.inspections_filter"))
-                .value(move || filter.get())
-                .on_change(move |v: &str| filter.set(v.to_owned())),
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view().flex_1().min_w(px(0.)).child(
+                        text_field()
+                            .w_full()
+                            .test_id("inspections-filter")
+                            .placeholder(tr_string("settings.inspections_filter"))
+                            .value(move || filter.get())
+                            .on_change(move |v: &str| {
+                                filter.set(v.to_owned());
+                                search_collapsed.set(std::collections::BTreeSet::new());
+                            }),
+                    ),
+                )
+                .child(
+                    secondary_button(tr("settings.inspections_expand_all"), expand_all)
+                        .test_id("inspections.expand-all"),
+                )
+                .child(
+                    secondary_button(tr("settings.inspections_collapse_all"), collapse_all)
+                        .test_id("inspections.collapse-all"),
+                ),
         )
         .child(
             view()
@@ -1753,6 +1890,24 @@ fn rule_details(
         );
     }
     body.into_element()
+}
+
+fn group_checked(rules: &[LintRuleInfo], group: &str) -> nsh_core::Checked {
+    use nsh_core::Checked;
+    let (mut total, mut enabled) = (0usize, 0usize);
+    for rule in rules.iter().filter(|rule| rule.group == group) {
+        total += 1;
+        if rule.enabled {
+            enabled += 1;
+        }
+    }
+    if enabled == 0 {
+        Checked::False
+    } else if enabled == total {
+        Checked::True
+    } else {
+        Checked::Mixed
+    }
 }
 
 fn highlight_label(style: open_deveco_core::EditorHighlightStyle) -> SharedString {
@@ -3419,6 +3574,194 @@ mod tests {
         ui.press("Reopen settings")?;
         ui.wait_for("arkts-no-var")?;
         ui.wait_for("Error")?;
+        Ok(())
+    }
+    fn grouped_inspection_rules() -> Vec<LintRuleInfo> {
+        [
+            ("arkts-no-any", "ArkTS"),
+            ("arkts-no-var", "ArkTS"),
+            ("typescript-no-any", "TypeScript"),
+        ]
+        .into_iter()
+        .map(|(code, group)| LintRuleInfo {
+            code: code.into(),
+            group: group.into(),
+            enabled: true,
+            severity: DiagnosticSeverity::Warning,
+            default_enabled: true,
+            default_severity: DiagnosticSeverity::Warning,
+            scopes: Vec::new(),
+        })
+        .collect()
+    }
+
+    fn grouped_fixture() -> (Headless, RestoreServices) {
+        let old = app_services();
+        let state = Arc::new(Mutex::new(grouped_inspection_rules()));
+        set_app_services(AppServices {
+            lsp: Arc::new(RecordingPolicy(state)),
+            ..old.clone()
+        });
+        let restore = RestoreServices(old);
+        (fixture(), restore)
+    }
+
+    fn checked_state(ui: &Headless, selector: &str) -> Result<Option<nsh_core::Checked>, String> {
+        Ok(ui.screen().accessibility_state(selector)?.checked)
+    }
+
+    #[test]
+    fn inspection_group_checkbox_shows_all_mixed_none_and_toggles_its_rules() -> Result<(), String>
+    {
+        let (mut ui, _restore) = grouped_fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        let group = "id:inspection.group.checkbox.ArkTS";
+        let other_group = "id:inspection.group.checkbox.TypeScript";
+        let first = "id:inspection.enable >> nth=0";
+        let second = "id:inspection.enable >> nth=1";
+        for selector in [group, other_group] {
+            ui.wait_for(selector)?;
+        }
+        ui.wait_for("arkts-no-any")?;
+        ui.wait_for("arkts-no-var")?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::True));
+
+        ui.press(first)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::Mixed));
+        assert_eq!(checked_state(&ui, first)?, Some(nsh_core::Checked::False));
+        assert_eq!(checked_state(&ui, second)?, Some(nsh_core::Checked::True));
+
+        ui.press(second)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::False));
+        ui.press(group)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::True));
+        assert_eq!(checked_state(&ui, first)?, Some(nsh_core::Checked::True));
+        assert_eq!(checked_state(&ui, second)?, Some(nsh_core::Checked::True));
+
+        ui.press(first)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::Mixed));
+        ui.press(group)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::True));
+        assert_eq!(checked_state(&ui, first)?, Some(nsh_core::Checked::True));
+
+        ui.press(group)?;
+        assert_eq!(checked_state(&ui, group)?, Some(nsh_core::Checked::False));
+        assert_eq!(checked_state(&ui, first)?, Some(nsh_core::Checked::False));
+        assert_eq!(checked_state(&ui, second)?, Some(nsh_core::Checked::False));
+        assert_eq!(
+            checked_state(&ui, other_group)?,
+            Some(nsh_core::Checked::True)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_groups_expand_collapse_and_restore_expansion_after_search() -> Result<(), String>
+    {
+        let timeout = std::time::Duration::from_secs(2);
+        let (mut ui, _restore) = grouped_fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        let arkts_toggle = "id:inspection.group.toggle.ArkTS";
+        let ts_toggle = "id:inspection.group.toggle.TypeScript";
+        let arkts_first = "arkts-no-any";
+        let arkts_second = "arkts-no-var";
+        let ts_rule = "typescript-no-any";
+        for selector in [arkts_toggle, ts_toggle, arkts_first, arkts_second, ts_rule] {
+            ui.wait_for(selector)?;
+        }
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(true)
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(ts_toggle)?.expanded,
+            Some(true)
+        );
+
+        // Collapsing one group leaves the other group's rules visible.
+        ui.press(arkts_toggle)?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.wait_for_gone(arkts_second, timeout)?;
+        ui.wait_for(ts_rule)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(false)
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(ts_toggle)?.expanded,
+            Some(true)
+        );
+
+        // Search opens the collapsed group just enough to show matching paths.
+        ui.type_text("id:inspections-filter", "arkts-no-var")?;
+        ui.wait_for(arkts_second)?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.wait_for_gone(ts_rule, timeout)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(true)
+        );
+
+        // Clearing the search restores the expansion state from before it.
+        ui.clear("id:inspections-filter")?;
+        ui.wait_for_gone(arkts_second, timeout)?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.wait_for(ts_rule)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(false)
+        );
+
+        ui.press("id:inspections.expand-all")?;
+        ui.wait_for(arkts_first)?;
+        ui.wait_for(arkts_second)?;
+        ui.wait_for(ts_rule)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(true)
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(ts_toggle)?.expanded,
+            Some(true)
+        );
+
+        ui.press("id:inspections.collapse-all")?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.wait_for_gone(arkts_second, timeout)?;
+        ui.wait_for_gone(ts_rule, timeout)?;
+        ui.wait_for(arkts_toggle)?;
+        ui.wait_for(ts_toggle)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(false)
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(ts_toggle)?.expanded,
+            Some(false)
+        );
+
+        // Expand only TypeScript, then search for an ArkTS rule and clear.
+        ui.press(ts_toggle)?;
+        ui.wait_for(ts_rule)?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.type_text("id:inspections-filter", "arkts-no-any")?;
+        ui.wait_for(arkts_first)?;
+        ui.wait_for_gone(arkts_second, timeout)?;
+        ui.wait_for_gone(ts_rule, timeout)?;
+        ui.clear("id:inspections-filter")?;
+        ui.wait_for_gone(arkts_first, timeout)?;
+        ui.wait_for_gone(arkts_second, timeout)?;
+        ui.wait_for(ts_rule)?;
+        assert_eq!(
+            ui.screen().accessibility_state(arkts_toggle)?.expanded,
+            Some(false)
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(ts_toggle)?.expanded,
+            Some(true)
+        );
         Ok(())
     }
 }
