@@ -2340,7 +2340,7 @@ fn plugin_actions_appear_in_keymap_with_chord_rebinding() -> Result<(), String> 
     ui.press_key("ctrl+alt+k")?;
     ui.press_key("ctrl+u")?;
     ui.press("id:keymap.assign")?;
-    ui.wait_for("Keymap saved")?;
+    ui.wait_for("Keymap changes are pending; use Apply or OK to save")?;
     ui.wait_for("Chord override ctrl+alt+k ctrl+u")
 }
 

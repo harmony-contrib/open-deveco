@@ -1368,7 +1368,10 @@ pub(crate) fn revert_settings_page(page: SettingsPage) {
     } else {
         pending().update(|p| match page {
             Logging => p.log = None,
-            Keymap => p.keys = None,
+            Keymap => {
+                p.keys = None;
+                p.keymap_saved = false;
+            }
             Ohpm => p.ohpm_registry = None,
             Build => p.retry_agc = false,
             _ => {}
@@ -1631,10 +1634,25 @@ struct Pending {
     language: Option<LanguageOption>,
     log: Option<LogRecordLevel>,
     keys: Option<open_deveco_core::KeymapSettings>,
+    keymap_saved: bool,
     code_style_language: Option<open_deveco_core::LanguageId>,
 }
 fn pending() -> Signal<Pending> {
     crate::projects::local::<Pending>()
+}
+
+/// Persistence state of the Settings keymap draft. Draft edits only become
+/// [`KeymapSaveStatus::Saved`] after Apply or OK writes them through the
+/// project service.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeymapSaveStatus {
+    /// No keymap draft edits are pending and nothing was just saved.
+    #[default]
+    Clean,
+    /// Draft edits differ from the persisted keymap and await Apply or OK.
+    Pending,
+    /// Apply or OK persisted the keymap and cleared the pending draft.
+    Saved,
 }
 
 /// Language page shown by Editor > Code Style. Status-bar entry points select
@@ -1732,8 +1750,33 @@ pub(crate) fn draft_keymap() -> open_deveco_core::KeymapSettings {
         .with(|p| p.keys.clone())
         .unwrap_or_else(crate::workbench::settings)
 }
-pub(crate) fn choose_keymap(value: open_deveco_core::KeymapSettings) {
-    pending().update(|p| p.keys = (value != crate::workbench::settings()).then_some(value));
+/// Stage keymap edits in the Settings draft. Returns the exact draft status:
+/// staged changes remain [`KeymapSaveStatus::Pending`] and are not persisted
+/// until Apply or OK.
+pub(crate) fn choose_keymap(value: open_deveco_core::KeymapSettings) -> KeymapSaveStatus {
+    let staged = (value != crate::workbench::settings()).then_some(value);
+    let status = if staged.is_some() {
+        KeymapSaveStatus::Pending
+    } else {
+        KeymapSaveStatus::Clean
+    };
+    pending().update(|p| {
+        p.keys = staged;
+        p.keymap_saved = false;
+    });
+    status
+}
+
+pub(crate) fn keymap_save_status() -> KeymapSaveStatus {
+    pending().with(|p| {
+        if p.keys.is_some() {
+            KeymapSaveStatus::Pending
+        } else if p.keymap_saved {
+            KeymapSaveStatus::Saved
+        } else {
+            KeymapSaveStatus::Clean
+        }
+    })
 }
 
 pub(crate) fn external_tools() -> Vec<open_deveco_core::model::developer_tools::ExternalTool> {
@@ -2148,6 +2191,7 @@ fn persist_toolchain(close: bool) {
     };
     match result {
         Ok(()) => {
+            let keymap_saved = changes.keys.is_some();
             if let Some(keys) = changes.keys {
                 crate::workbench::apply_keymap(keys);
             }
@@ -2157,7 +2201,10 @@ fn persist_toolchain(close: bool) {
             if let Some(level) = changes.log {
                 services.log.set_level(level);
             }
-            pending().set(Pending::default());
+            pending().set(Pending {
+                keymap_saved,
+                ..Pending::default()
+            });
             if update_agc {
                 crate::projects::other_windows(|| pending().update(|p| p.retry_agc = false));
             }
@@ -3921,5 +3968,152 @@ mod tests {
         ))
         .unwrap();
         app.wait_for("Shared navigation checks")
+    }
+
+    type KeymapTestProject = crate::services::test_support::KeymapProject;
+    static KEYMAP_TEST_PROJECT: std::sync::LazyLock<
+        std::sync::Mutex<Option<std::sync::Arc<KeymapTestProject>>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+    fn keymap_test_project() -> std::sync::Arc<KeymapTestProject> {
+        KEYMAP_TEST_PROJECT
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("keymap test project should be initialized")
+    }
+
+    fn keymap_test_base() -> open_deveco_core::KeymapSettings {
+        let mut prefs = open_deveco_core::KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(prefs.preset)
+            .or_default()
+            .insert("editing.duplicate".into(), "cmd+d".into());
+        prefs
+    }
+
+    fn keymap_test_with(value: &str) -> open_deveco_core::KeymapSettings {
+        let mut prefs = keymap_test_base();
+        prefs
+            .overrides
+            .entry(prefs.preset)
+            .or_default()
+            .insert("editing.duplicate".into(), value.into());
+        prefs
+    }
+
+    #[component]
+    fn KeymapDraftLifecycleChecks() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let project = keymap_test_project();
+        let initial = keymap_test_base();
+        let removed = keymap_test_with("");
+        let failed = keymap_test_with("cmd+alt+9");
+        let applied = keymap_test_with("cmd+alt+8");
+        crate::workbench::apply_keymap(initial.clone());
+
+        open_preferences();
+        select_settings_page(SettingsPage::Keymap);
+        assert_eq!(draft_keymap(), initial);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Clean);
+        assert!(!settings_changed());
+        assert!(!settings_page_modified(SettingsPage::Keymap));
+
+        // Draft edits never persist or report success before Apply/OK.
+        assert_eq!(choose_keymap(removed.clone()), KeymapSaveStatus::Pending);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Pending);
+        assert_eq!(draft_keymap(), removed);
+        assert!(settings_changed());
+        assert!(settings_page_modified(SettingsPage::Keymap));
+        assert_eq!(project.keymap_saves(), 0);
+        assert_eq!(project.saved_keymap(), initial);
+        assert_eq!(crate::workbench::settings(), initial);
+
+        // Cancel discards the draft; reopening shows the persisted binding.
+        close_settings_modal();
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Clean);
+        assert_eq!(draft_keymap(), initial);
+        assert!(!settings_changed());
+        assert_eq!(project.keymap_saves(), 0);
+        select_settings_page(SettingsPage::Keymap);
+        assert_eq!(draft_keymap(), initial);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Clean);
+        assert!(!settings_changed());
+
+        // Apply persists once and only then reports Saved.
+        choose_keymap(removed.clone());
+        apply_toolchain_draft();
+        assert!(show_settings_modal());
+        assert_eq!(project.keymap_saves(), 1);
+        assert_eq!(project.saved_keymap(), removed);
+        assert_eq!(crate::workbench::settings(), removed);
+        assert_eq!(draft_keymap(), removed);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Saved);
+        assert!(!settings_changed());
+        assert!(preference_error().is_none());
+
+        // A failed persistence keeps the draft pending and never marks it saved.
+        choose_keymap(failed.clone());
+        project.set_fail_keymap_save(true);
+        apply_toolchain_draft();
+        assert!(show_settings_modal());
+        assert_eq!(project.keymap_saves(), 1);
+        assert_eq!(project.saved_keymap(), removed);
+        assert_eq!(crate::workbench::settings(), removed);
+        assert_eq!(draft_keymap(), failed);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Pending);
+        assert!(settings_changed());
+        assert!(preference_error().is_some());
+
+        // Retrying after the failure persists and clears the error.
+        project.set_fail_keymap_save(false);
+        apply_toolchain_draft();
+        assert_eq!(project.keymap_saves(), 2);
+        assert_eq!(project.saved_keymap(), failed);
+        assert_eq!(crate::workbench::settings(), failed);
+        assert_eq!(draft_keymap(), failed);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Saved);
+        assert!(!settings_changed());
+        assert!(preference_error().is_none());
+
+        // OK persists and closes; reopening starts clean without a stale notice.
+        choose_keymap(applied.clone());
+        save_toolchain_modal();
+        assert!(!show_settings_modal());
+        assert_eq!(project.keymap_saves(), 3);
+        assert_eq!(project.saved_keymap(), applied);
+        assert_eq!(crate::workbench::settings(), applied);
+        assert!(!settings_changed());
+        select_settings_page(SettingsPage::Keymap);
+        assert_eq!(draft_keymap(), applied);
+        assert_eq!(keymap_save_status(), KeymapSaveStatus::Clean);
+        assert!(!settings_changed());
+        text("Keymap draft lifecycle checks")
+    }
+
+    #[test]
+    fn keymap_draft_status_tracks_apply_ok_cancel_reopen_and_persistence_failures()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreAiServices(original.clone());
+        let project = std::sync::Arc::new(KeymapTestProject::new(
+            original.project.clone(),
+            keymap_test_base(),
+        ));
+        *KEYMAP_TEST_PROJECT.lock().unwrap() = Some(project.clone());
+        crate::services::set_app_services(AppServices {
+            project,
+            ..original
+        });
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<KeymapDraftLifecycleChecks>(),
+        ))
+        .unwrap();
+        let result = app.wait_for("Keymap draft lifecycle checks");
+        *KEYMAP_TEST_PROJECT.lock().unwrap() = None;
+        result
     }
 }

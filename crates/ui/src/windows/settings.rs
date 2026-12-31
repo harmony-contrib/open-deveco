@@ -6071,4 +6071,160 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn KeymapDraftSettingsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::mcp::test_support::prepare_test_workspace(std::path::PathBuf::from(
+            "/samples/keymap-settings",
+        ));
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Keymap);
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(store::show_settings_modal, settings_window_content))
+            .child(when(
+                move || !store::show_settings_modal(),
+                move || {
+                    primary_button(tr("workbench.keymap"), || {
+                        store::select_settings_page(SettingsPage::Keymap)
+                    })
+                    .test_id("keymap-reopen")
+                },
+            ))
+    }
+
+    #[test]
+    fn keymap_draft_status_agrees_with_settings_footer_and_persists_only_on_apply()
+    -> Result<(), String> {
+        const PENDING: &str = "Keymap changes are pending; use Apply or OK to save";
+        const UNSAVED: &str = "Unsaved settings changes";
+        let gone = std::time::Duration::from_secs(1);
+        let original = crate::services::app_services();
+        let _restore = RestoreSettingsEscapeServices(original.clone());
+        let project = std::sync::Arc::new(crate::services::test_support::KeymapProject::new(
+            original.project.clone(),
+            open_deveco_core::KeymapSettings::default(),
+        ));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: project.clone(),
+            ..original
+        });
+        set_escape_locale(crate::i18n::LanguageOption::En);
+
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<KeymapDraftSettingsFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1100.), px(820.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:keymap.page")?;
+
+        let duplicate = crate::workbench::ACTIONS
+            .iter()
+            .position(|action| action.id == "editing.duplicate")
+            .unwrap();
+        let row = format!("id:keymap.row-{duplicate}");
+        let removed = |keymap: &open_deveco_core::KeymapSettings| {
+            keymap
+                .overrides
+                .get(&keymap.preset)
+                .and_then(|map| map.get("editing.duplicate"))
+                == Some(&String::new())
+        };
+
+        // Editing only marks the draft pending; the footer agrees and nothing is persisted.
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&row)?;
+        app.press(&row)?;
+        app.press("id:keymap.remove")?;
+        app.wait_for(PENDING)?;
+        app.wait_for(UNSAVED)?;
+        app.wait_for_gone("Keymap saved", gone)?;
+        assert_eq!(project.keymap_saves(), 0);
+        assert_eq!(
+            project.saved_keymap(),
+            open_deveco_core::KeymapSettings::default()
+        );
+
+        // Cancel discards the draft; reopening shows no pending or saved notice.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", gone)?;
+        app.wait_for("id:keymap-reopen")?;
+        app.press("id:keymap-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:keymap.page")?;
+        app.wait_for_gone(PENDING, gone)?;
+        app.wait_for_gone(UNSAVED, gone)?;
+        app.wait_for_gone("Keymap saved", gone)?;
+        assert_eq!(project.keymap_saves(), 0);
+        assert_eq!(
+            project.saved_keymap(),
+            open_deveco_core::KeymapSettings::default()
+        );
+
+        // Apply persists once, clears the footer hint, and reports success on the page.
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&row)?;
+        app.press(&row)?;
+        app.press("id:keymap.remove")?;
+        app.wait_for(PENDING)?;
+        app.wait_for(UNSAVED)?;
+        app.press("id:settings-apply")?;
+        app.wait_for("Keymap saved")?;
+        app.wait_for_gone(PENDING, gone)?;
+        app.wait_for_gone(UNSAVED, gone)?;
+        assert_eq!(project.keymap_saves(), 1);
+        assert!(removed(&project.saved_keymap()));
+
+        // A failed persistence keeps the draft pending, surfaces the error, and never says saved.
+        app.press(&row)?;
+        app.press("id:keymap.reset")?;
+        app.wait_for(PENDING)?;
+        app.wait_for(UNSAVED)?;
+        project.set_fail_keymap_save(true);
+        app.press("id:settings-apply")?;
+        app.wait_for_gone("Keymap saved", gone)?;
+        app.wait_for(PENDING)?;
+        app.wait_for("text:/simulated keymap persistence failure/")?;
+        assert_eq!(project.keymap_saves(), 1);
+        assert!(removed(&project.saved_keymap()));
+
+        // Cancel after failure drops the reset draft and restores the applied binding.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", gone)?;
+        app.press("id:keymap-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:keymap.page")?;
+        app.wait_for_gone(PENDING, gone)?;
+        app.wait_for_gone("Keymap saved", gone)?;
+        assert_eq!(project.keymap_saves(), 1);
+        assert!(removed(&project.saved_keymap()));
+
+        // OK persists the reset draft and closes; reopening starts clean.
+        project.set_fail_keymap_save(false);
+        app.type_text("id:keymap.filter", "Duplicate Line")?;
+        app.wait_for(&row)?;
+        app.press(&row)?;
+        app.press("id:keymap.reset")?;
+        app.wait_for(PENDING)?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", gone)?;
+        app.wait_for("id:keymap-reopen")?;
+        assert_eq!(project.keymap_saves(), 2);
+        assert!(!removed(&project.saved_keymap()));
+        app.press("id:keymap-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:keymap.page")?;
+        app.wait_for_gone(PENDING, gone)?;
+        app.wait_for_gone(UNSAVED, gone)?;
+        app.wait_for_gone("Keymap saved", gone)?;
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
 }
