@@ -894,18 +894,14 @@ pub(super) fn form() -> impl IntoElement {
                     summary.config.template,
                     true,
                     cross,
-                    summary
-                        .selected
-                        .greeting
-                        .unwrap_or_else(|| match summary.config.template {
-                            _ if cross => "Hello World".into(),
-                            ProjectTemplateKind::EmptyAbility | ProjectTemplateKind::WebAbility => {
-                                "Hello World".into()
-                            }
-                            _ => summary.selected.name.clone(),
-                        }),
+                    gallery::preview_content(&summary.selected, cross),
                 ))
-                .child(text(summary.selected.name).text_size(px(13.)).text_center()),
+                .child(
+                    text(summary.selected.name)
+                        .test_id("wizard-preview-caption")
+                        .text_size(px(13.))
+                        .text_center(),
+                ),
         )
 }
 
