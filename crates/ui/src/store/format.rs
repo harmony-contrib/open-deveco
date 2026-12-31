@@ -1002,6 +1002,37 @@ mod tests {
     }
 
     #[test]
+    fn gbk_rejects_unrepresentable_characters_and_gb18030_round_trips_them() {
+        let chinese = "中文注释，你好！";
+        for enc in [FileEncoding::Gbk, FileEncoding::Gb18030] {
+            let bytes = encode_bytes(chinese, enc).unwrap();
+            assert!(!bytes.starts_with(b"&#"));
+            assert_eq!(decode_bytes(&bytes, enc), chinese);
+        }
+        assert_eq!(
+            encode_bytes("中文", FileEncoding::Gbk).unwrap(),
+            vec![0xD6, 0xD0, 0xCE, 0xC4]
+        );
+
+        let text = "中文🌸注释🌸";
+        let conflict = encode_bytes(text, FileEncoding::Gbk).unwrap_err();
+        assert_eq!(conflict.total, 2);
+        assert_eq!(conflict.chars, vec![('🌸', 2)]);
+        let description = conflict.display_list(5);
+        assert!(description.contains("🌸"));
+        assert!(description.contains("U+1F338"));
+        assert!(!description.contains("&#"));
+        // encoding_rs itself substitutes numeric references unless checked.
+        assert!(encoding_rs::GBK.encode(text).2);
+
+        let gb18030 = encode_bytes(text, FileEncoding::Gb18030).unwrap();
+        assert_eq!(decode_bytes(&gb18030, FileEncoding::Gb18030), text);
+        let unmappable = encode_bytes("a\u{E5E5}b", FileEncoding::Gb18030).unwrap_err();
+        assert_eq!(unmappable.total, 1);
+        assert_eq!(unmappable.chars, vec![('\u{E5E5}', 1)]);
+    }
+
+    #[test]
     fn detects_decodes_and_encodes_multibyte_encodings() {
         let sample = "你好 Open-DevEco";
         for enc in FileEncoding::ALL {
