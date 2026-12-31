@@ -73,6 +73,108 @@ impl From<SplitDirection> for SplitAxis {
     }
 }
 
+/// Minimum size of an editor group panel along its split axis. Matches the
+/// `min_size` applied to each rendered resizable panel.
+pub(crate) const EDITOR_PANE_MIN: f32 = 140.0;
+/// Step used by keyboard and menu stretching, matching the tool window
+/// resize step so both splitter actions feel the same.
+const STRETCH_STEP: f32 = super::dock::RESIZE_STEP;
+/// Used when a branch has not reported its layout extent yet, so store-only
+/// availability checks and tests still have stable pixel bounds.
+const DEFAULT_SPLIT_EXTENT: f32 = 800.0;
+const STRETCH_EPSILON: f32 = 1e-4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StretchDirection {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl StretchDirection {
+    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    pub(crate) fn action_key(self) -> &'static str {
+        match self {
+            Self::Left => "editor.stretch_left",
+            Self::Right => "editor.stretch_right",
+            Self::Top => "editor.stretch_top",
+            Self::Bottom => "editor.stretch_bottom",
+        }
+    }
+
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            Self::Left => "editor.stretch_direction_left",
+            Self::Right => "editor.stretch_direction_right",
+            Self::Top => "editor.stretch_direction_top",
+            Self::Bottom => "editor.stretch_direction_bottom",
+        }
+    }
+
+    fn axis(self) -> SplitAxis {
+        match self {
+            Self::Left | Self::Right => SplitAxis::Horizontal,
+            Self::Top | Self::Bottom => SplitAxis::Vertical,
+        }
+    }
+
+    /// Moving the splitter right or down grows the first (left/top) child.
+    fn moves_positive(self) -> bool {
+        matches!(self, Self::Right | Self::Bottom)
+    }
+
+    /// Whether the nearest splitter on the direction's own side is preferred.
+    fn prefers_before(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StretchAvailability {
+    Enabled,
+    /// The focused group has no adjacent splitter along the requested axis.
+    #[default]
+    Unavailable,
+    /// The adjacent splitter cannot move further without shrinking a group
+    /// below its minimum size.
+    InsufficientSpace,
+}
+
+impl StretchAvailability {
+    pub(crate) fn enabled(self) -> bool {
+        self == Self::Enabled
+    }
+
+    pub(crate) fn detail_key(self) -> Option<&'static str> {
+        match self {
+            Self::Enabled => None,
+            Self::Unavailable => Some("editor.stretch_unavailable"),
+            Self::InsufficientSpace => Some("editor.stretch_unavailable_space"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StretchState {
+    pub left: StretchAvailability,
+    pub right: StretchAvailability,
+    pub top: StretchAvailability,
+    pub bottom: StretchAvailability,
+}
+
+impl StretchState {
+    pub(crate) fn get(self, direction: StretchDirection) -> StretchAvailability {
+        match direction {
+            StretchDirection::Left => self.left,
+            StretchDirection::Right => self.right,
+            StretchDirection::Top => self.top,
+            StretchDirection::Bottom => self.bottom,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct EditorGroup {
     pub id: GroupId,
@@ -119,6 +221,39 @@ impl SplitNode {
         match self {
             Self::Leaf(_) => 1,
             Self::Branch { children, .. } => children.iter().map(Self::leaf_count).sum(),
+        }
+    }
+
+    /// Smallest extent this subtree needs along `axis` while keeping every
+    /// nested leaf at or above the editor pane minimum.
+    fn min_extent(&self, axis: SplitAxis) -> f32 {
+        match self {
+            Self::Leaf(_) => EDITOR_PANE_MIN,
+            Self::Branch {
+                axis: branch_axis,
+                children,
+                ..
+            } => {
+                if *branch_axis == axis {
+                    children
+                        .iter()
+                        .map(|child| child.min_extent(axis))
+                        .sum::<f32>()
+                        + children.len().saturating_sub(1) as f32
+                } else {
+                    children
+                        .iter()
+                        .map(|child| child.min_extent(axis))
+                        .fold(0.0, f32::max)
+                }
+            }
+        }
+    }
+
+    fn contains_leaf(&self, target: GroupId) -> bool {
+        match self {
+            Self::Leaf(group) => group.id == target,
+            Self::Branch { children, .. } => children.iter().any(|c| c.contains_leaf(target)),
         }
     }
 
@@ -365,6 +500,105 @@ fn sibling_leaf(node: &SplitNode, target: GroupId) -> Option<GroupId> {
         .find_map(|child| sibling_leaf(child, target))
 }
 
+#[derive(Clone)]
+struct LeafStep {
+    branch_path: Vec<usize>,
+    axis: SplitAxis,
+    index: usize,
+    count: usize,
+}
+
+fn leaf_steps(node: &SplitNode, target: GroupId) -> Option<Vec<LeafStep>> {
+    fn walk(
+        node: &SplitNode,
+        target: GroupId,
+        path: &mut Vec<usize>,
+        steps: &mut Vec<LeafStep>,
+    ) -> bool {
+        match node {
+            SplitNode::Leaf(group) => group.id == target,
+            SplitNode::Branch { axis, children, .. } => {
+                for (index, child) in children.iter().enumerate() {
+                    if !child.contains_leaf(target) {
+                        continue;
+                    }
+                    steps.push(LeafStep {
+                        branch_path: path.clone(),
+                        axis: *axis,
+                        index,
+                        count: children.len(),
+                    });
+                    if matches!(child, SplitNode::Leaf(_)) {
+                        return true;
+                    }
+                    path.push(index);
+                    let found = walk(child, target, path, steps);
+                    path.pop();
+                    if found {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    let mut path = Vec::new();
+    walk(node, target, &mut path, &mut steps).then_some(steps)
+}
+
+fn node_at<'a>(node: &'a SplitNode, path: &[usize]) -> Option<&'a SplitNode> {
+    let Some((&index, rest)) = path.split_first() else {
+        return Some(node);
+    };
+    let SplitNode::Branch { children, .. } = node else {
+        return None;
+    };
+    node_at(children.get(index)?, rest)
+}
+
+#[derive(Clone, Debug)]
+struct SplitterTarget {
+    branch_path: Vec<usize>,
+    pair: usize,
+    move_positive: bool,
+}
+
+struct StretchPlan {
+    branch_path: Vec<usize>,
+    pair: usize,
+    move_positive: bool,
+    weights: Vec<f32>,
+    min_a: f32,
+    min_b: f32,
+    content: f32,
+}
+
+impl StretchPlan {
+    fn limit(&self) -> f32 {
+        let a = self.weights[self.pair];
+        let b = self.weights[self.pair + 1];
+        if self.move_positive {
+            b - self.min_b
+        } else {
+            a - self.min_a
+        }
+    }
+
+    fn delta(&self) -> Option<f32> {
+        let limit = self.limit();
+        if !limit.is_finite() || limit <= STRETCH_EPSILON {
+            return None;
+        }
+        let step = STRETCH_STEP / self.content;
+        if !step.is_finite() || step <= 0.0 {
+            return None;
+        }
+        let delta = step.min(limit);
+        (delta > STRETCH_EPSILON).then_some(delta)
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Presentation {
     pub(super) wrap: Option<bool>,
@@ -383,6 +617,9 @@ pub(super) struct Groups {
     /// Temporarily maximized group. The split tree and its weights stay
     /// intact so restoring returns to the previous layout ratios.
     pub maximized: Option<GroupId>,
+    /// Last measured extent (width for horizontal branches, height for
+    /// vertical ones) of each split branch, keyed by its child-index path.
+    pub(super) extents: HashMap<Vec<usize>, f32>,
 }
 
 impl Default for Groups {
@@ -395,6 +632,7 @@ impl Default for Groups {
             closed: Vec::new(),
             presentation: std::collections::HashMap::new(),
             maximized: None,
+            extents: HashMap::new(),
         }
     }
 }
@@ -565,6 +803,134 @@ impl Groups {
             return None;
         }
         weights.get(child).map(|w| w / total)
+    }
+
+    pub(super) fn set_extent(&mut self, path: &[usize], extent: f32) {
+        if extent.is_finite() && extent > 1.0 {
+            self.extents.insert(path.to_vec(), extent);
+        }
+    }
+
+    fn split_content(&self, path: &[usize], count: usize) -> f32 {
+        let extent = self
+            .extents
+            .get(path)
+            .copied()
+            .filter(|extent| extent.is_finite() && *extent > 1.0)
+            .unwrap_or(DEFAULT_SPLIT_EXTENT);
+        (extent - count.saturating_sub(1) as f32).max(1.0)
+    }
+
+    fn stretch_target(&self, direction: StretchDirection) -> Option<SplitterTarget> {
+        let steps = leaf_steps(&self.tree, self.focused)?;
+        let axis = direction.axis();
+        let pick = |prefer_own_side: bool| {
+            steps.iter().rev().find_map(|step| {
+                if step.axis != axis {
+                    return None;
+                }
+                let before = step.index > 0;
+                let after = step.index + 1 < step.count;
+                let want_before = if prefer_own_side {
+                    direction.prefers_before()
+                } else {
+                    !direction.prefers_before()
+                };
+                let pair = if want_before {
+                    before.then(|| step.index - 1)
+                } else {
+                    after.then_some(step.index)
+                }?;
+                Some(SplitterTarget {
+                    branch_path: step.branch_path.clone(),
+                    pair,
+                    move_positive: direction.moves_positive(),
+                })
+            })
+        };
+        pick(true).or_else(|| pick(false))
+    }
+
+    fn stretch_plan(&self, direction: StretchDirection) -> Option<StretchPlan> {
+        let target = self.stretch_target(direction)?;
+        let branch = node_at(&self.tree, &target.branch_path)?;
+        let SplitNode::Branch {
+            axis,
+            children,
+            weights,
+        } = branch
+        else {
+            return None;
+        };
+        if weights.len() != children.len() || target.pair + 1 >= children.len() {
+            return None;
+        }
+        let total: f32 = weights.iter().map(|w| w.max(0.0)).sum();
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        let weights: Vec<f32> = weights.iter().map(|w| w.max(0.0) / total).collect();
+        let content = self.split_content(&target.branch_path, children.len());
+        let min_a = children[target.pair].min_extent(*axis) / content;
+        let min_b = children[target.pair + 1].min_extent(*axis) / content;
+        Some(StretchPlan {
+            branch_path: target.branch_path,
+            pair: target.pair,
+            move_positive: target.move_positive,
+            weights,
+            min_a,
+            min_b,
+            content,
+        })
+    }
+
+    pub(super) fn stretch_availability(&self, direction: StretchDirection) -> StretchAvailability {
+        let Some(plan) = self.stretch_plan(direction) else {
+            return StretchAvailability::Unavailable;
+        };
+        if plan.delta().is_some() {
+            StretchAvailability::Enabled
+        } else {
+            StretchAvailability::InsufficientSpace
+        }
+    }
+
+    pub(super) fn stretch_state(&self) -> StretchState {
+        StretchState {
+            left: self.stretch_availability(StretchDirection::Left),
+            right: self.stretch_availability(StretchDirection::Right),
+            top: self.stretch_availability(StretchDirection::Top),
+            bottom: self.stretch_availability(StretchDirection::Bottom),
+        }
+    }
+
+    pub(super) fn stretch(&mut self, direction: StretchDirection) -> bool {
+        let Some(plan) = self.stretch_plan(direction) else {
+            return false;
+        };
+        let Some(delta) = plan.delta() else {
+            return false;
+        };
+        let Some(weights) = weights_at_mut(&mut self.tree, &plan.branch_path) else {
+            return false;
+        };
+        if weights.len() != plan.weights.len() {
+            return false;
+        }
+        let mut next = plan.weights.clone();
+        if plan.move_positive {
+            next[plan.pair] += delta;
+            next[plan.pair + 1] -= delta;
+        } else {
+            next[plan.pair] -= delta;
+            next[plan.pair + 1] += delta;
+        }
+        let total: f32 = next.iter().map(|w| w.max(0.0)).sum();
+        if !total.is_finite() || total <= 0.0 {
+            return false;
+        }
+        *weights = next.into_iter().map(|w| w.max(0.0) / total).collect();
+        true
     }
 }
 
@@ -1072,6 +1438,62 @@ impl IdeState {
         }
         super::project::reveal_active_ancestors(self);
     }
+
+    pub(super) fn stretch_focused(&mut self, direction: StretchDirection) -> bool {
+        let changed = self.groups.stretch(direction);
+        if changed
+            && let Some(weights) = weights_at(&self.groups.tree, &[])
+            && weights.len() == 2
+        {
+            let total = weights[0].max(0.0) + weights[1].max(0.0);
+            if total > 0.0 {
+                self.split_ratio = Some(weights[0].max(0.0) / total);
+            }
+        }
+        changed
+    }
+}
+
+pub(crate) fn set_split_extent(path: &[usize], extent: f32) {
+    if !extent.is_finite() || extent <= 1.0 {
+        return;
+    }
+    let changed = state().with_untracked(|s| {
+        s.groups
+            .extents
+            .get(path)
+            .is_none_or(|old| (*old - extent).abs() > 0.01)
+    });
+    if changed {
+        state().update(|s| s.groups.set_extent(path, extent));
+    }
+}
+
+pub(crate) fn stretch_state() -> StretchState {
+    state().with(|s| s.groups.stretch_state())
+}
+
+pub(crate) fn can_stretch_focused(direction: StretchDirection) -> bool {
+    state().with(|s| s.groups.stretch_availability(direction).enabled())
+}
+
+pub(crate) fn stretch_focused(direction: StretchDirection) -> bool {
+    let mut changed = false;
+    state().update(|s| changed = s.stretch_focused(direction));
+    changed
+}
+
+#[cfg(test)]
+pub(crate) fn rotate_root_split_for_test() {
+    state().update(|s| {
+        if let SplitNode::Branch { axis, .. } = &mut s.groups.tree {
+            *axis = match *axis {
+                SplitAxis::Horizontal => SplitAxis::Vertical,
+                SplitAxis::Vertical => SplitAxis::Horizontal,
+            };
+        }
+        s.reconcile_split_mode();
+    });
 }
 
 pub(crate) fn pane_file_index(group: impl Into<GroupId>) -> Option<usize> {
@@ -2067,5 +2489,165 @@ mod tests {
                 .collect::<Vec<_>>(),
             contents_before
         );
+    }
+
+    fn stretch_state(s: &IdeState) -> StretchState {
+        s.groups.stretch_state()
+    }
+
+    #[test]
+    fn single_pane_disables_every_stretch_direction() {
+        let mut s = seeded();
+        let state = stretch_state(&s);
+        for direction in StretchDirection::ALL {
+            assert_eq!(state.get(direction), StretchAvailability::Unavailable);
+        }
+        assert!(!s.stretch_focused(StretchDirection::Left));
+    }
+
+    #[test]
+    fn horizontal_split_enables_left_right_stretch_and_moves_the_splitter() {
+        let mut s = seeded();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.groups.focused = split;
+        s.groups.set_extent(&[], 800.);
+        let state = stretch_state(&s);
+        assert_eq!(state.left, StretchAvailability::Enabled);
+        assert_eq!(state.right, StretchAvailability::Enabled);
+        assert_eq!(state.top, StretchAvailability::Unavailable);
+        assert_eq!(state.bottom, StretchAvailability::Unavailable);
+
+        let content = 800. - 1.;
+        let before = s.groups.weight(&[], 0).unwrap();
+        assert!(s.stretch_focused(StretchDirection::Left));
+        let after_left = s.groups.weight(&[], 0).unwrap();
+        assert!((after_left - (before - 48. / content)).abs() < 1e-4);
+        assert!((s.split_ratio.unwrap() - after_left).abs() < 1e-6);
+        assert!(s.stretch_focused(StretchDirection::Right));
+        assert!((s.groups.weight(&[], 0).unwrap() - before).abs() < 1e-4);
+
+        // With the primary group focused, Right still moves the splitter to
+        // the right, growing the focused (left) group.
+        s.groups.focused = GroupId::PRIMARY;
+        let before = s.groups.weight(&[], 0).unwrap();
+        assert!(s.stretch_focused(StretchDirection::Right));
+        assert!(s.groups.weight(&[], 0).unwrap() > before);
+    }
+
+    #[test]
+    fn vertical_split_enables_top_bottom_stretch_and_moves_the_splitter() {
+        let mut s = seeded();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Down)
+            .unwrap();
+        s.groups.focused = split;
+        s.groups.set_extent(&[], 800.);
+        let state = stretch_state(&s);
+        assert_eq!(state.left, StretchAvailability::Unavailable);
+        assert_eq!(state.right, StretchAvailability::Unavailable);
+        assert_eq!(state.top, StretchAvailability::Enabled);
+        assert_eq!(state.bottom, StretchAvailability::Enabled);
+
+        let before = s.groups.weight(&[], 0).unwrap();
+        assert!(s.stretch_focused(StretchDirection::Top));
+        let after_top = s.groups.weight(&[], 0).unwrap();
+        assert!(after_top < before);
+        assert!(s.stretch_focused(StretchDirection::Bottom));
+        assert!((s.groups.weight(&[], 0).unwrap() - before).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nested_groups_stretch_the_nearest_adjacent_splitter() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        s.groups.focused = down;
+        s.groups.set_extent(&[], 800.);
+        s.groups.set_extent(&[1], 600.);
+        let state = stretch_state(&s);
+        for direction in StretchDirection::ALL {
+            assert_eq!(state.get(direction), StretchAvailability::Enabled);
+        }
+
+        assert!(s.stretch_focused(StretchDirection::Left));
+        assert!(s.groups.weight(&[], 0).unwrap() < 0.5);
+        assert!((s.groups.weight(&[1], 0).unwrap() - 0.5).abs() < 1e-6);
+        assert!(s.stretch_focused(StretchDirection::Right));
+        assert!((s.groups.weight(&[], 0).unwrap() - 0.5).abs() < 1e-4);
+
+        assert!(s.stretch_focused(StretchDirection::Top));
+        assert!(s.groups.weight(&[1], 0).unwrap() < 0.5);
+        assert!((s.groups.weight(&[], 0).unwrap() - 0.5).abs() < 1e-4);
+        assert!(s.stretch_focused(StretchDirection::Bottom));
+        assert!((s.groups.weight(&[1], 0).unwrap() - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stretch_clamps_at_minimum_and_stops_compressing_the_neighbor() {
+        let mut s = seeded();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.groups.focused = split;
+        s.groups.set_extent(&[], 800.);
+        let content = 800. - 1.;
+        let min_weight = EDITOR_PANE_MIN / content;
+
+        let mut steps = 0;
+        while s.stretch_focused(StretchDirection::Left) {
+            steps += 1;
+            assert!(steps < 20);
+            assert!(s.groups.weight(&[], 0).unwrap() >= min_weight - 1e-4);
+        }
+        assert!(steps > 0);
+        let clamped = s.groups.weight(&[], 0).unwrap();
+        assert!((clamped - min_weight).abs() < 1e-4);
+        assert_eq!(
+            s.groups.stretch_availability(StretchDirection::Left),
+            StretchAvailability::InsufficientSpace
+        );
+        assert!(!s.stretch_focused(StretchDirection::Left));
+        assert!((s.groups.weight(&[], 0).unwrap() - clamped).abs() < 1e-6);
+        assert_eq!(
+            s.groups.stretch_availability(StretchDirection::Right),
+            StretchAvailability::Enabled
+        );
+        assert!(s.stretch_focused(StretchDirection::Right));
+        assert!(s.groups.weight(&[], 0).unwrap() > clamped);
+    }
+
+    #[test]
+    fn stretch_availability_refreshes_after_orientation_change_and_close() {
+        let mut s = seeded();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.groups.focused = split;
+        s.groups.set_extent(&[], 800.);
+        assert_eq!(stretch_state(&s).left, StretchAvailability::Enabled);
+        if let SplitNode::Branch { axis, .. } = &mut s.groups.tree {
+            *axis = SplitAxis::Vertical;
+        }
+        s.reconcile_split_mode();
+        let rotated = stretch_state(&s);
+        assert_eq!(rotated.left, StretchAvailability::Unavailable);
+        assert_eq!(rotated.right, StretchAvailability::Unavailable);
+        assert_eq!(rotated.top, StretchAvailability::Enabled);
+        assert_eq!(rotated.bottom, StretchAvailability::Enabled);
+
+        assert!(s.close_group_transfer(split));
+        let single = stretch_state(&s);
+        for direction in StretchDirection::ALL {
+            assert_eq!(single.get(direction), StretchAvailability::Unavailable);
+        }
     }
 }

@@ -1477,6 +1477,32 @@ fn resize_menu(resize: store::dock::ResizeState) -> Item {
     )
 }
 
+fn editor_stretch_item(
+    direction: store::StretchDirection,
+    availability: store::StretchAvailability,
+) -> Item {
+    let key = direction.action_key();
+    let enabled = availability.enabled();
+    let action = crate::workbench::action(key);
+    let item = with_shortcut(
+        command(tr_string(direction.label_key())(), enabled, action.run),
+        key,
+    )
+    .keyed(key);
+    match availability.detail_key() {
+        Some(detail) if !enabled => item.detail(tr_string(detail)()),
+        _ => item,
+    }
+}
+
+fn editor_stretch_menu(state: store::StretchState) -> Item {
+    menu(
+        "editor.stretch",
+        store::StretchDirection::ALL
+            .map(|direction| editor_stretch_item(direction, state.get(direction))),
+    )
+}
+
 fn move_to_menu(
     active: Option<store::dock::Tool>,
     current_slot: Option<store::dock::Slot>,
@@ -1634,7 +1660,12 @@ fn active_tool_menu() -> Item {
     .disabled(active.is_none() && !has_side && !hide_all_enabled && !state.can_jump_last)
 }
 
-fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {
+fn window_menu(
+    layouts: Option<store::layouts::Entries>,
+    document: bool,
+    split: bool,
+    stretch: store::StretchState,
+) -> Item {
     let workspace = layouts.is_some();
     let mut items = vec![Item::role(Role::Minimize), Item::role(Role::Zoom)];
     if let Some(entries) = layouts {
@@ -1665,6 +1696,7 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
         ));
         items.push(action_if(split, "editor.close_split", store::close_split));
         items.push(editor_maximize_item());
+        items.push(editor_stretch_menu(stretch));
     }
     if workspace {
         let has_active_tab = document || crate::editor::covered_active();
@@ -1694,6 +1726,7 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
             ),
             action_if(split, "editor.close_split", store::close_split),
             editor_maximize_item(),
+            editor_stretch_menu(stretch),
             Item::separator(),
             action_if(has_active_tab, "editor.close_tab", store::close_active_tab),
             action_if(
@@ -1844,7 +1877,11 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     store::can_jump(),
                 ),
             ),
-            (store::split_mode().is_some(), store::can_split_active()),
+            (
+                store::split_mode().is_some(),
+                store::can_split_active(),
+                store::stretch_state(),
+            ),
             (
                 store::selected_module_label(),
                 profiles::sign_action(),
@@ -1896,7 +1933,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             workspace,
             (document, can_rename, ..),
             busy,
-            (split, _),
+            (split, _, stretch),
             _,
             _,
             refactor,
@@ -2065,7 +2102,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }
-            bar.push(window_menu(layouts, document, split).disabled(!native && blocked));
+            bar.push(window_menu(layouts, document, split, stretch).disabled(!native && blocked));
             bar.push(
                 menu(
                     "menu.help",
