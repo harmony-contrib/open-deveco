@@ -1,7 +1,8 @@
 //! Editor options share the settings draft. Mounted editors only read committed values.
 use super::*;
 use crate::controls::{
-    button, config_menu, config_menu_with_test_id, lucide_icon, menu_action, option_checkbox,
+    button, config_menu, config_menu_with_state, config_menu_with_test_id, lucide_icon,
+    menu_action, option_checkbox,
 };
 use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
@@ -256,9 +257,20 @@ fn choice_with_id<T: Copy + Eq + 'static, const N: usize>(
     get: impl Fn() -> T + Copy + 'static,
     set: impl Fn(T) + Copy + 'static,
 ) -> View {
+    choice_with_state(key, test_id, || false, values, get, set)
+}
+
+fn choice_with_state<T: Copy + Eq + 'static, const N: usize>(
+    key: &'static str,
+    test_id: Option<&'static str>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    values: [(T, &'static str); N],
+    get: impl Fn() -> T + Copy + 'static,
+    set: impl Fn(T) + Copy + 'static,
+) -> View {
     form_row(
         key,
-        config_menu_with_test_id(
+        config_menu_with_state(
             Lucide::Settings,
             move || {
                 let selected = get();
@@ -270,6 +282,7 @@ fn choice_with_id<T: Copy + Eq + 'static, const N: usize>(
             },
             || px(290.),
             test_id,
+            disabled,
             values
                 .into_iter()
                 .map(|(value, label)| menu_action(tr(label), move || set(value)).into_element())
@@ -415,18 +428,28 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
             .child(check!("close_comment", smart_keys.close_comment))
             .child(check!("stub", smart_keys.documentation_stub)),
         EditorTabs => body
-            .child(choice(
+            .child(choice_with_state(
                 "editor_options.layout",
+                Some("editor_options.layout"),
+                || !store::draft_pref(|p| p.editor_options.editor_tabs.layout_enabled()),
                 [
                     (TabsLayout::Scroll, "editor_options.scroll"),
                     (TabsLayout::Squeeze, "editor_options.squeeze"),
                     (TabsLayout::MultipleRows, "editor_options.rows"),
                 ],
-                || store::draft_pref(|p| p.editor_options.editor_tabs.layout),
-                |v| store::edit_pref(|p| p.editor_options.editor_tabs.layout = v),
+                || store::draft_pref(|p| p.editor_options.editor_tabs.effective_layout()),
+                |v| {
+                    store::edit_pref(|p| {
+                        let tabs = &mut p.editor_options.editor_tabs;
+                        if tabs.layout_enabled() {
+                            tabs.layout = v;
+                        }
+                    })
+                },
             ))
-            .child(choice(
+            .child(choice_with_id(
                 "editor_options.tab_position",
+                Some("editor_options.tab_position"),
                 [
                     (TabPosition::Top, "editor_options.tab_top"),
                     (TabPosition::Left, "editor_options.tab_left"),
@@ -1248,6 +1271,14 @@ mod tests {
                             prefs.editor_options.code_style.get(LanguageId::ArkTs)
                         });
                         format!("spacing draft {}", spacing_flags(style.unwrap_or_default()))
+                    }))
+                    .child(text(|| {
+                        let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("tabs saved {:?} {:?}", tabs.position, tabs.layout)
+                    }))
+                    .child(text(|| {
+                        let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("tabs draft {:?} {:?}", tabs.position, tabs.layout)
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -1303,6 +1334,102 @@ mod tests {
         ui.press("Styles page")?;
         ui.wait_for("profiles 00")?;
         ui.wait_for("flags 01100")
+    }
+
+    fn tabs_settings_app() -> Result<Headless, String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1080.), px(1080.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
+        })
+        .expect("editor options");
+        ui.wait_for("Show line numbers")?;
+        ui.press("Tabs page")?;
+        ui.wait_for("tabs saved Top Scroll")?;
+        Ok(ui)
+    }
+
+    fn choose_tabs_menu(ui: &mut Headless, control: &str, option: &str) -> Result<(), String> {
+        ui.press(&format!("id:{control}"))?;
+        ui.press(option)
+    }
+
+    #[test]
+    fn vertical_tab_positions_disable_horizontal_layout_and_restore_it() -> Result<(), String> {
+        let mut ui = tabs_settings_app()?;
+        assert!(ui.screen().enabled("id:editor_options.layout")?);
+        assert!(ui.screen().enabled("id:editor_options.tab_position")?);
+        choose_tabs_menu(&mut ui, "editor_options.layout", "Multiple rows")?;
+        ui.wait_for("tabs draft Top MultipleRows")?;
+        assert!(ui.screen().enabled("id:editor_options.layout")?);
+
+        for position in ["Left", "Right"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} MultipleRows"))?;
+            assert!(
+                !ui.screen().enabled("id:editor_options.layout")?,
+                "{position} tab strip must disable horizontal layout choices"
+            );
+            assert!(ui.screen().enabled("id:editor_options.tab_position")?);
+            // The disabled control reports the effective vertical layout while
+            // the stored horizontal choice remains available for restoration.
+            ui.wait_for("Scroll tabs panel")?;
+        }
+
+        for position in ["Top", "Bottom"] {
+            choose_tabs_menu(&mut ui, "editor_options.tab_position", position)?;
+            ui.wait_for(&format!("tabs draft {position} MultipleRows"))?;
+            assert!(
+                ui.screen().enabled("id:editor_options.layout")?,
+                "{position} tab strip must re-enable layout choices"
+            );
+            ui.wait_for("Multiple rows")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vertical_tab_position_apply_cancel_and_reopen_match_render_settings() -> Result<(), String> {
+        let mut ui = tabs_settings_app()?;
+        choose_tabs_menu(&mut ui, "editor_options.layout", "Multiple rows")?;
+        ui.wait_for("tabs draft Top MultipleRows")?;
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Left")?;
+        ui.wait_for("tabs draft Left MultipleRows")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        ui.wait_for("Scroll tabs panel")?;
+
+        ui.press("Apply edits")?;
+        ui.wait_for("tabs saved Left MultipleRows")?;
+        ui.wait_for("tabs draft Left MultipleRows")?;
+        ui.wait_for("Saved")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        ui.wait_for("Scroll tabs panel")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Top")?;
+        ui.wait_for("tabs draft Top MultipleRows")?;
+        ui.wait_for("tabs saved Left MultipleRows")?;
+        assert!(ui.screen().enabled("id:editor_options.layout")?);
+        ui.wait_for("Multiple rows")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.layout", "Squeeze tabs")?;
+        ui.wait_for("tabs draft Top Squeeze")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.layout",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        ui.press("Tabs page")?;
+        ui.wait_for("tabs saved Left MultipleRows")?;
+        ui.wait_for("tabs draft Left MultipleRows")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        ui.wait_for("Scroll tabs panel")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.tab_position", "Right")?;
+        ui.wait_for("tabs draft Right MultipleRows")?;
+        assert!(!ui.screen().enabled("id:editor_options.layout")?);
+        ui.press("Apply edits")?;
+        ui.wait_for("tabs saved Right MultipleRows")?;
+        ui.wait_for("Scroll tabs panel")
     }
 
     #[test]
