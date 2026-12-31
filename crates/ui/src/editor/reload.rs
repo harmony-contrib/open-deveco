@@ -191,6 +191,20 @@ mod tests {
                             let _ = std::fs::remove_file(path);
                         }
                     }))
+                    .child(crate::controls::secondary_button("Make Unreadable", || {
+                        if let Some(path) = store::active_file_path() {
+                            let _ = std::fs::remove_file(&path);
+                            let _ = std::fs::create_dir(&path);
+                        }
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Remove Unreadable Dir",
+                        || {
+                            if let Some(path) = store::active_file_path() {
+                                let _ = std::fs::remove_dir(&path);
+                            }
+                        },
+                    ))
                     .child(crate::controls::secondary_button("Write Disk GBK", || {
                         if let Some(path) = store::active_file_path() {
                             let _ = std::fs::write(
@@ -227,6 +241,9 @@ mod tests {
                     .test_id("reload-flags")
                     .child(text(move || format!("Flags {}", flags()))),
             )
+            .child(view().test_id("reload-status").child(text(move || {
+                format!("Status=[{}]", store::status_message())
+            })))
             .child(
                 view()
                     .flex_1()
@@ -332,6 +349,8 @@ mod tests {
         app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
         app.press("id:reload-encoding-discard")?;
         app.wait_for("id:reload-encoding-error")?;
+        app.wait_for("text:/Could not reload .*A\\.ets: File not found/")?;
+        app.wait_for("id:reload-status >> text:/Could not reload .*A\\.ets: File not found/")?;
         app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=true")?;
         app.wait_for("id:reload-p >> P=[EDIT|]")?;
         app.wait_for("id:reload-s >> S=[EDIT|]")?;
@@ -349,8 +368,77 @@ mod tests {
         app.press("id:reload-encoding-discard")?;
         app.wait_for_gone("id:reload-encoding-dialog", gone)?;
         app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-status >> text:/Reload with Encoding → GBK/")?;
         app.wait_for("id:reload-p >> P=[DISK|]")?;
         app.wait_for("id:reload-s >> S=[DISK|]")
+    }
+
+    #[test]
+    fn clean_reload_reports_missing_and_unreadable_files_then_recovers() -> Result<(), String> {
+        let ReloadUiTest {
+            mut app,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+
+        // Manual clean reload on a missing file keeps the buffer, encoding and
+        // clean state while reporting both the file and the read failure.
+        app.press("Delete Disk")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-status >> text:/Could not reload .*A\\.ets: File not found/")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+
+        // Restoring the file lets a clean manual reload succeed and clears the
+        // failure message in favor of the reload notice.
+        app.press("Write Disk GBK")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-status >> text:/Reload with Encoding → GBK/")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")?;
+
+        // Auto detection reports the same read failure for a missing file.
+        app.press("Delete Disk")?;
+        app.press("id:status-encoding")?;
+        app.wait_for("File Encoding")?;
+        app.press("Detect from file name")?;
+        app.wait_for("id:reload-status >> text:/Could not reload .*A\\.ets: File not found/")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")?;
+
+        // Restore the file to clear the error before testing an unreadable path.
+        app.press("Write Disk GBK")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-status >> text:/Reload with Encoding → GBK/")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")?;
+
+        // An unreadable path also reports the file and a reason, preserves the
+        // buffer and encoding, and reloads once a readable file is restored.
+        app.press("Make Unreadable")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-status >> text:/Could not reload .*A\\.ets: /")?;
+        let texts = app.screen().texts();
+        let status = texts
+            .iter()
+            .find(|text| text.starts_with("Status=[Could not reload ") && text.contains("A.ets:"))
+            .ok_or_else(|| format!("missing reload status error in {texts:?}"))?;
+        assert!(
+            !status.contains("File not found"),
+            "unreadable path should not be reported as missing: {status}"
+        );
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")?;
+
+        app.press("Remove Unreadable Dir")?;
+        app.press("Write Disk GBK")?;
+        app.press("Reload GBK")?;
+        app.wait_for("id:reload-status >> text:/Reload with Encoding → GBK/")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GBK Open=false")?;
+        app.wait_for("id:reload-p >> P=[DISK|]")
     }
 
     #[test]
