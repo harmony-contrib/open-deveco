@@ -333,7 +333,13 @@ fn limit_label(mb: u32) -> SharedString {
 }
 
 fn row() -> View {
-    view().w_full().flex_row().items_center().gap_2()
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
 }
 fn note(key: &'static str) -> impl IntoElement {
     text(tr(key))
@@ -359,6 +365,9 @@ pub(super) fn update_settings() -> impl IntoElement {
                     |on| store::edit_pref(|p| p.maintenance.automatic = on),
                 )
                 .test_id("maintenance.automatic")
+                .min_w(px(0.))
+                .max_w(relative(1.0))
+                .flex_shrink(1.)
                 .disabled(move || !supported),
             )
             .child(config_menu_with_state(
