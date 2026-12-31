@@ -1294,6 +1294,146 @@ mod tests {
         app.wait_for("id:split-editor")
     }
 
+    #[component]
+    fn MaximizePanes() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "MaxPanes max={} groups={} active={:?}",
+                    store::editor_group_maximized(),
+                    store::group_ids().len(),
+                    store::active_file_index()
+                )
+            }))
+            .child(crate::controls::secondary_button("Toggle Maximize", || {
+                store::toggle_editor_maximize();
+            }))
+            .child(crate::controls::secondary_button("Close Max Group", || {
+                store::close_editor_group(store::focused_group());
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn maximize_editor_group_hides_other_panes_and_preserves_tabs_across_files()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MaximizePanes>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("MaxPanes max=false groups=1 active=Some(0)")?;
+
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("MaxPanes max=false groups=2 active=Some(0)")?;
+        let split_before = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        let primary_before = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        assert!(primary_before.size.width > px(0.) && split_before.size.width > px(0.));
+        assert!(primary_before.right() <= split_before.left());
+
+        // Focus the primary group and maximize it: the split group disappears
+        // from the render tree while its tabs stay in the store.
+        app.press("id:editor-tab-0")?;
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=true groups=2 active=Some(0)")?;
+        app.wait_for_gone("id:split-editor", std::time::Duration::from_secs(2))?;
+        let maximized = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        assert!(maximized.size.width > split_before.size.width + primary_before.size.width * 0.5);
+        app.wait_for("id:editor-tab-1")?;
+
+        // Switching files inside the maximized group keeps it maximized.
+        app.press("id:editor-tab-1")?;
+        app.wait_for("MaxPanes max=true groups=2 active=Some(1)")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for_gone("id:split-editor", std::time::Duration::from_secs(2))?;
+
+        // Normalize restores the two-pane geometry and both tab sets.
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=false groups=2 active=Some(1)")?;
+        app.wait_for("id:split-editor")?;
+        let primary_after = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let split_after = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        assert!((primary_after.size.width.0 - primary_before.size.width.0).abs() < 2.);
+        assert!((split_after.size.width.0 - split_before.size.width.0).abs() < 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn maximize_nested_three_pane_tree_and_closing_maximized_group_restores_layout()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MaximizePanes>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.press("id:split-editor.split_down.action")?;
+        app.wait_for("id:pane2-editor")?;
+        app.wait_for("MaxPanes max=false groups=3 active=Some(0)")?;
+        let left = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let top = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        let bottom = app.screen().layout("id:pane2-editor")?.unwrap().bounds;
+        assert!(left.right() <= top.left());
+        assert!(top.bottom() <= bottom.top());
+
+        // Maximize the nested bottom-right group.
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=true groups=3 active=Some(0)")?;
+        app.wait_for_gone("id:workspace-editor", std::time::Duration::from_secs(2))?;
+        app.wait_for_gone("id:split-editor", std::time::Duration::from_secs(2))?;
+        let expanded = app.screen().layout("id:pane2-editor")?.unwrap().bounds;
+        assert!(expanded.size.width > left.size.width + top.size.width * 0.5);
+        assert!(expanded.size.height > bottom.size.height * 1.5);
+
+        // Normalize restores the nested three-pane geometry.
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=false groups=3 active=Some(0)")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:split-editor")?;
+        let left = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let top = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        let bottom = app.screen().layout("id:pane2-editor")?.unwrap().bounds;
+        assert!(left.right() <= top.left());
+        assert!(top.bottom() <= bottom.top());
+
+        // Closing the maximized group restores a sane two-pane layout.
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=true groups=3 active=Some(0)")?;
+        app.press("Close Max Group")?;
+        app.wait_for("MaxPanes max=false groups=2 active=Some(0)")?;
+        app.wait_for_gone("id:pane2-editor", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:split-editor")?;
+        let left = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let right = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        assert!(left.right() <= right.left());
+        assert!(left.size.width > px(0.) && right.size.width > px(0.));
+
+        // Closing a maximized group down to one pane clears maximize state.
+        app.press("Toggle Maximize")?;
+        app.wait_for("MaxPanes max=true groups=2 active=Some(0)")?;
+        app.press("Close Max Group")?;
+        app.wait_for("MaxPanes max=false groups=1 active=Some(0)")?;
+        app.wait_for_gone("id:split-editor", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:workspace-editor")?;
+        Ok(())
+    }
+
     #[test]
     fn tab_menu_splits_and_moves_tabs_between_groups() -> Result<(), String> {
         let mut app = start();

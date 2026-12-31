@@ -355,6 +355,9 @@ pub(super) struct Groups {
     pub primary_excluded: HashSet<usize>,
     pub closed: Vec<PathBuf>,
     pub presentation: std::collections::HashMap<PathBuf, Presentation>,
+    /// Temporarily maximized group. The split tree and its weights stay
+    /// intact so restoring returns to the previous layout ratios.
+    pub maximized: Option<GroupId>,
 }
 
 impl Default for Groups {
@@ -366,6 +369,7 @@ impl Default for Groups {
             primary_excluded: HashSet::new(),
             closed: Vec::new(),
             presentation: std::collections::HashMap::new(),
+            maximized: None,
         }
     }
 }
@@ -409,7 +413,28 @@ impl Groups {
         self.contains(id, index) && self.membership_count(index) <= 1
     }
     pub(super) fn layout_shape(&self) -> LayoutNode {
-        layout_of(&self.tree)
+        match self.maximized {
+            Some(id) if self.has_group(id) => LayoutNode::Leaf(id),
+            _ => layout_of(&self.tree),
+        }
+    }
+    /// Enter maximize for the focused group, or restore the split layout.
+    pub(super) fn toggle_maximized(&mut self) -> bool {
+        if self.maximized.is_some() {
+            self.maximized = None;
+            return true;
+        }
+        if self.leaf_count() <= 1 || !self.has_group(self.focused) {
+            return false;
+        }
+        self.maximized = Some(self.focused);
+        true
+    }
+    pub(super) fn can_toggle_maximized(&self) -> bool {
+        self.maximized.is_some() || (self.leaf_count() > 1 && self.has_group(self.focused))
+    }
+    pub(super) fn is_maximized(&self) -> bool {
+        self.maximized.is_some_and(|id| self.has_group(id))
     }
     pub(super) fn root_axis(&self) -> Option<SplitAxis> {
         match &self.tree {
@@ -456,6 +481,9 @@ impl Groups {
         rekey_leaf(&mut self.tree, from, to);
         if self.focused == from {
             self.focused = to;
+        }
+        if self.maximized == Some(from) {
+            self.maximized = Some(to);
         }
     }
     /// Neighbor in visual order used when moving a tab to the opposite group.
@@ -814,6 +842,9 @@ impl IdeState {
         if self.groups.leaf_count() <= 1 || !self.groups.has_group(id) {
             return false;
         }
+        if self.groups.maximized == Some(id) {
+            self.groups.maximized = None;
+        }
         self.sync_focused_group();
         let old_active = self.active_file_index;
         let old_diagnostics = self.diagnostics.clone();
@@ -908,6 +939,14 @@ impl IdeState {
                 group.folds = old_folds;
             }
         }
+        if self.groups.leaf_count() <= 1
+            || self
+                .groups
+                .maximized
+                .is_some_and(|max| !self.groups.has_group(max) || self.groups.focused != max)
+        {
+            self.groups.maximized = None;
+        }
         self.reconcile_split_mode();
         if self.active_file_index != old_active {
             self.outline.clear();
@@ -922,6 +961,9 @@ impl IdeState {
         }
         if self.groups.focused == target {
             return;
+        }
+        if self.groups.maximized.is_some_and(|max| max != target) {
+            self.groups.maximized = None;
         }
         self.sync_focused_group();
         let previous = self.active_file_index;
@@ -1106,6 +1148,19 @@ pub(crate) fn reopen_tab() {
 
 pub(crate) fn layout_shape() -> LayoutNode {
     state().with(|s| s.groups.layout_shape())
+}
+/// Whether the focused editor group is temporarily maximized.
+pub fn editor_group_maximized() -> bool {
+    state().with(|s| s.groups.is_maximized())
+}
+pub(crate) fn can_toggle_editor_maximize() -> bool {
+    state().with(|s| s.groups.can_toggle_maximized())
+}
+/// Maximize the focused editor group or restore the split layout.
+pub fn toggle_editor_maximize() {
+    state().update(|s| {
+        s.groups.toggle_maximized();
+    });
 }
 pub(crate) fn group_ids() -> Vec<GroupId> {
     state().with(|s| s.groups.group_ids())
@@ -1550,6 +1605,129 @@ mod tests {
         restored.preferences.editor_options.editor_tabs.insertion = TabInsertion::NextToCurrent;
         restored.join_group_appended(3, GroupId::PRIMARY);
         assert_eq!(restored.open_tabs, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn maximize_toggle_collapses_render_tree_and_restores_previous_ratios() {
+        let mut s = seeded();
+        assert!(!s.groups.can_toggle_maximized());
+        assert!(!s.groups.toggle_maximized());
+        assert!(!s.groups.is_maximized());
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(1, right);
+        s.groups.set_weights(&[], &[3.0, 1.0]);
+        s.groups.focused = right;
+        assert!(s.groups.can_toggle_maximized());
+
+        assert!(s.groups.toggle_maximized());
+        assert_eq!(s.groups.maximized, Some(right));
+        assert!(s.groups.is_maximized());
+        assert_eq!(s.groups.layout_shape(), LayoutNode::Leaf(right));
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.group_tabs(right), vec![1]);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+
+        // Switching files within the maximized group keeps it maximized.
+        s.set_group_active(right, Some(1));
+        s.change_group(right);
+        assert_eq!(s.groups.maximized, Some(right));
+
+        assert!(s.groups.toggle_maximized());
+        assert_eq!(s.groups.maximized, None);
+        assert!(!s.groups.is_maximized());
+        assert!(matches!(
+            s.groups.layout_shape(),
+            LayoutNode::Branch {
+                axis: SplitAxis::Horizontal,
+                ..
+            }
+        ));
+        assert!((s.groups.weight(&[], 0).unwrap() - 0.75).abs() < 1e-6);
+        assert!((s.groups.weight(&[], 1).unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(s.group_tabs(right), vec![1]);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+
+        // Focusing another group restores the split layout.
+        s.groups.focused = right;
+        assert!(s.groups.toggle_maximized());
+        s.change_group(GroupId::PRIMARY);
+        assert_eq!(s.groups.maximized, None);
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+    }
+
+    #[test]
+    fn maximize_handles_nested_three_panes_and_restores_after_closing_maximized_group() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        s.join_group(1, right);
+        s.join_group(2, down);
+        s.groups.set_weights(&[], &[2.0, 3.0]);
+        s.groups.set_weights(&[1], &[7.0, 3.0]);
+        s.groups.focused = down;
+        if let Some(group) = s.groups.group_mut(down) {
+            group.active = Some(2);
+        }
+
+        assert!(s.groups.toggle_maximized());
+        assert_eq!(s.groups.maximized, Some(down));
+        assert_eq!(s.groups.layout_shape(), LayoutNode::Leaf(down));
+        assert_eq!(s.groups.leaf_count(), 3);
+        assert_eq!(s.group_tabs(right), vec![1]);
+        assert_eq!(s.group_tabs(down), vec![2]);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 2, 3]);
+        assert!((s.groups.weight(&[], 1).unwrap() - 0.6).abs() < 1e-6);
+        assert!((s.groups.weight(&[1], 0).unwrap() - 0.7).abs() < 1e-6);
+
+        assert!(s.groups.toggle_maximized());
+        assert_eq!(s.groups.maximized, None);
+        let LayoutNode::Branch {
+            axis: SplitAxis::Horizontal,
+            children,
+        } = s.groups.layout_shape()
+        else {
+            panic!("restored layout must keep the horizontal root");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(children[0], LayoutNode::Leaf(GroupId::PRIMARY)));
+        let LayoutNode::Branch {
+            axis: SplitAxis::Vertical,
+            children: nested,
+        } = &children[1]
+        else {
+            panic!("restored nested branch must stay vertical");
+        };
+        assert!(matches!(nested[0], LayoutNode::Leaf(id) if id == right));
+        assert!(matches!(nested[1], LayoutNode::Leaf(id) if id == down));
+        assert!((s.groups.weight(&[], 1).unwrap() - 0.6).abs() < 1e-6);
+        assert!((s.groups.weight(&[1], 0).unwrap() - 0.7).abs() < 1e-6);
+
+        // Closing the maximized group restores a sane two-pane layout.
+        s.groups.focused = down;
+        assert!(s.groups.toggle_maximized());
+        assert!(s.close_group_transfer(down));
+        assert_eq!(s.groups.maximized, None);
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.focused, right);
+        assert!(s.groups.contains(right, 2));
+        assert!(matches!(
+            s.groups.layout_shape(),
+            LayoutNode::Branch {
+                axis: SplitAxis::Horizontal,
+                ..
+            }
+        ));
+        // Closing the remaining split leaves one group with maximize disabled.
+        assert!(s.close_group_transfer(right));
+        assert_eq!(s.groups.leaf_count(), 1);
+        assert!(!s.groups.can_toggle_maximized());
+        assert!(!s.groups.toggle_maximized());
     }
 
     #[test]

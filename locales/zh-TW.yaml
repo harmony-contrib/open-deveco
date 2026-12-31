@@ -846,6 +846,8 @@ editor:
   split_move_down: "分割並移至下方"
   close_split: "關閉分割檢視"
   close_group: "關閉分組"
+  maximize: "最大化編輯器"
+  normalize_splits: "恢復均分"
   no_open_file: "未開啟檔案"
   no_open_file_hint: "從左側專案檔案清單選擇 .ets 或 .json5 檔案開始編輯"
   code_editor: "程式碼編輯器"

@@ -406,6 +406,7 @@ actions! {
         "editor.split_move_right", "", "", || document() && store::can_split_active(), || split_move(SplitDirection::Right);
         "editor.split_move_down", "", "", || document() && store::can_split_active(), || split_move(SplitDirection::Down);
         "editor.close_split", "", "", || store::editor_group_count() > 1, store::close_split;
+        "editor.maximize", "", "", store::can_toggle_editor_maximize, store::toggle_editor_maximize;
         "vcs.open", "mod+9", "", always, plugins::vcs::graph::toggle;
         "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;
     }
@@ -776,6 +777,9 @@ pub(crate) fn action_label(id: &str) -> String {
     }
     if id == "window.maximize_tool" && store::dock::is_active_tool_maximized() {
         return nsh_core::t!("window.restore_tool");
+    }
+    if id == "editor.maximize" && store::editor_group_maximized() {
+        return nsh_core::t!("editor.normalize_splits");
     }
     nsh_core::t!(id)
 }
