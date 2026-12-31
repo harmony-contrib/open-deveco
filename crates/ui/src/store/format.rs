@@ -451,7 +451,7 @@ impl EncodingReloadTarget {
     pub(crate) fn label(self) -> SharedString {
         match self {
             Self::Encoding(encoding) => encoding.label().into(),
-            Self::Auto => nsh_core::t!("inline.auto").into(),
+            Self::Auto => nsh_core::t!("navigation.detect_encoding").into(),
         }
     }
 }
@@ -1880,6 +1880,42 @@ mod reload_tests {
                 s.formats.get(&a_path).unwrap().encoding,
                 Some(FileEncoding::Gbk)
             );
+        });
+
+        // Auto detection reads BOM and bytes only: a misleading extension and
+        // a matching per-file encoding rule must not override file content.
+        let previous_rules =
+            state().with_untracked(|s| s.preferences.editor_options.file_encodings.clone());
+        state().update(|s| {
+            s.preferences.editor_options.file_encodings =
+                vec![open_deveco_core::model::FileEncodingRule {
+                    pattern: "*.utf16".into(),
+                    encoding: FileEncoding::Utf16Le,
+                }];
+        });
+        let misleading = root.join("report.utf16");
+        std::fs::write(
+            &misleading,
+            encode_bytes("内容C\n", FileEncoding::Gb18030).unwrap(),
+        )
+        .unwrap();
+        seed(
+            &root,
+            vec![(misleading.clone(), "stale\n", false)],
+            0,
+            Vec::new(),
+        );
+        reload_auto_encoding();
+        assert!(!encoding_reload_open());
+        state().with_untracked(|s| {
+            assert_eq!(s.files[0].content.as_deref(), Some("内容C\n"));
+            assert_eq!(
+                s.formats.get(&misleading).unwrap().encoding,
+                Some(FileEncoding::Gb18030)
+            );
+        });
+        state().update(|s| {
+            s.preferences.editor_options.file_encodings = previous_rules;
         });
     }
 

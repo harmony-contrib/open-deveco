@@ -1,9 +1,9 @@
 //! Editor controls along the bottom edge of the workspace.
 use crate::{
     controls::{
-        context_menu_radio_action, context_submenu, hint_tooltip, icon_button, icon_menu_action,
-        icon_menu_action_detail, icon_menu_check_action, icon_menu_radio_action, lucide_icon,
-        menu_divider, popup_menu,
+        context_menu_radio_action, context_submenu_with_id, hint_tooltip, icon_button,
+        icon_menu_action, icon_menu_action_detail, icon_menu_check_action, icon_menu_radio_action,
+        lucide_icon, menu_divider, popup_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -390,14 +390,18 @@ fn encoding_menu() -> impl IntoElement {
             "navigation.encoding",
         ))
         .child(heading("navigation.encoding"))
-        .child(icon_menu_action(
-            Some(Lucide::Sparkles),
-            tr("inline.auto"),
-            None,
-            format::reload_auto_encoding,
-        ))
+        .child(
+            icon_menu_action(
+                Some(Lucide::Sparkles),
+                tr("navigation.detect_encoding"),
+                None,
+                format::reload_auto_encoding,
+            )
+            .test_id("status-encoding-detect"),
+        )
         .child(menu_divider())
-        .child(context_submenu(
+        .child(context_submenu_with_id(
+            "status-encoding-reload",
             Some(Lucide::RefreshCw),
             tr("navigation.reload"),
             FileEncoding::ALL.into_iter().map(|enc| {
@@ -411,7 +415,8 @@ fn encoding_menu() -> impl IntoElement {
                 .into_element()
             }),
         ))
-        .child(context_submenu(
+        .child(context_submenu_with_id(
+            "status-encoding-convert",
             Some(Lucide::FileCode),
             tr("navigation.convert"),
             FileEncoding::ALL.into_iter().map(|enc| {
