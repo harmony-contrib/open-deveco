@@ -1,5 +1,6 @@
 //! Project-owned Run/Debug Configurations dialog.
 mod pages;
+mod tool_picker;
 
 use nsh_base::theme;
 use nsh_core::{desktop::WindowKind, prelude::*};
@@ -71,61 +72,75 @@ pub(crate) fn window() -> impl IntoElement {
 }
 
 fn content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(profiles::close);
+    crate::modals::dismiss_on_escape(move || {
+        if profiles::external_tool_picker().is_some() {
+            profiles::cancel_external_tool_picker();
+        } else {
+            profiles::close();
+        }
+    });
+    let blocked = move || profiles::external_tool_picker().is_some();
     view()
+        .relative()
         .w_full()
         .h_full()
-        .flex_col()
-        .min_h(px(0.))
-        .bg(|| theme().sidebar)
-        .text_color(|| theme().foreground)
         .child(
-            crate::controls::viewport::title_bar(34.).child(
-                crate::controls::viewport::centered_title().child(
-                    text(tr("run_config.title"))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.)),
-                ),
-            ),
-        )
-        .child(view().w_full().h(px(1.)).bg(|| theme().border))
-        .child(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_h(px(0.))
+            super::modal_background(blocked)
                 .w_full()
-                .child(sidebar())
-                .child(details()),
+                .h_full()
+                .flex_col()
+                .min_h(px(0.))
+                .bg(|| theme().sidebar)
+                .text_color(|| theme().foreground)
+                .child(
+                    crate::controls::viewport::title_bar(34.).child(
+                        crate::controls::viewport::centered_title().child(
+                            text(tr("run_config.title"))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.)),
+                        ),
+                    ),
+                )
+                .child(view().w_full().h(px(1.)).bg(|| theme().border))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .child(sidebar())
+                        .child(details()),
+                )
+                .child(when(
+                    || profiles::error().is_some(),
+                    || {
+                        view()
+                            .test_id("run-config-error")
+                            .w_full()
+                            .px_4()
+                            .py_1p5()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .border_t_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().destructive.opacity(0.08))
+                            .child(lucide_icon(Lucide::CircleX, 13., || {
+                                color(theme().destructive)
+                            }))
+                            .child(
+                                text(|| profiles::error().unwrap_or_default())
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive),
+                            )
+                    },
+                ))
+                .child(footer()),
         )
-        .child(when(
-            || profiles::error().is_some(),
-            || {
-                view()
-                    .test_id("run-config-error")
-                    .w_full()
-                    .px_4()
-                    .py_1p5()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .border_t_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().destructive.opacity(0.08))
-                    .child(lucide_icon(Lucide::CircleX, 13., || {
-                        color(theme().destructive)
-                    }))
-                    .child(
-                        text(|| profiles::error().unwrap_or_default())
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(12.))
-                            .text_color(|| theme().destructive),
-                    )
-            },
-        ))
-        .child(footer())
+        .child(when(blocked, tool_picker::modal))
 }
 
 fn attach_validation_focus(anchor: ElementRef, field: ValidationField) {
@@ -2616,6 +2631,262 @@ mod tests {
         assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(backend.launch_configs.lock().unwrap()[0].debug_mode);
         app.wait_for("text:/open=false pending=none/")?;
+        Ok(())
+    }
+
+    fn external_tool_test_root() -> std::path::PathBuf {
+        std::env::temp_dir().join("open-deveco-test-before-launch-tools")
+    }
+
+    fn external_tool_fixture(name: &str) -> open_deveco_core::model::developer_tools::ExternalTool {
+        let root = external_tool_test_root();
+        open_deveco_core::model::developer_tools::ExternalTool {
+            workspace: root,
+            name: name.into(),
+            group: "Project".into(),
+            description: format!("{name} description"),
+            program: std::env::current_exe()
+                .expect("current executable")
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn external_tool_status() -> String {
+        let draft = profiles::draft();
+        let first = match draft.config.before_launch.first() {
+            Some(open_deveco_core::BeforeLaunchStep::ExternalTool { command }) => {
+                format!("external:{command}")
+            }
+            Some(open_deveco_core::BeforeLaunchStep::Build) => "build".into(),
+            Some(_) => "other".into(),
+            None => "none".into(),
+        };
+        let picker = profiles::external_tool_picker().map_or_else(
+            || "closed".to_owned(),
+            |picker| {
+                format!(
+                    "editing={} selected={}",
+                    picker
+                        .editing
+                        .map_or_else(|| "new".into(), |index| index.to_string()),
+                    picker.selected
+                )
+            },
+        );
+        format!(
+            "steps={} first={first} picker={picker}",
+            draft.config.before_launch.len()
+        )
+    }
+
+    fn external_tool_harness_body() -> impl IntoElement {
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        primary_button("OpenConfig", profiles::open).test_id("open-config-tools"),
+                    )
+                    .child(
+                        secondary_button("ClearTools", || {
+                            store::seed_external_tools_for_test(Vec::new())
+                        })
+                        .test_id("clear-external-tools"),
+                    ),
+            )
+            .child(text(external_tool_status).test_id("external-tool-status"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    #[component]
+    fn ExternalToolPickerHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let root = external_tool_test_root();
+            store::seed_external_tools_for_test(vec![
+                external_tool_fixture("Inspect"),
+                external_tool_fixture("Lint"),
+            ]);
+            profiles::seed_profiles_for_test(
+                open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root,
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![],
+                    products: vec![open_deveco_core::ProductInfo {
+                        name: "default".into(),
+                        ..Default::default()
+                    }],
+                    build_modes: vec!["debug".into(), "release".into()],
+                },
+                open_deveco_core::RunConfigurations {
+                    items: vec![open_deveco_core::RunConfiguration {
+                        name: "entry".into(),
+                        ..Default::default()
+                    }],
+                    active: 0,
+                },
+            );
+        });
+        external_tool_harness_body()
+    }
+
+    #[component]
+    fn DeletedExternalToolHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let root = external_tool_test_root();
+            store::seed_external_tools_for_test(vec![external_tool_fixture("Inspect")]);
+            profiles::seed_profiles_for_test(
+                open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root,
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![],
+                    products: vec![open_deveco_core::ProductInfo {
+                        name: "default".into(),
+                        ..Default::default()
+                    }],
+                    build_modes: vec!["debug".into(), "release".into()],
+                },
+                open_deveco_core::RunConfigurations {
+                    items: vec![open_deveco_core::RunConfiguration {
+                        name: "entry".into(),
+                        before_launch: vec![open_deveco_core::BeforeLaunchStep::ExternalTool {
+                            command: "ide.external:Ghost".into(),
+                        }],
+                        ..Default::default()
+                    }],
+                    active: 0,
+                },
+            );
+            profiles::open();
+        });
+        external_tool_harness_body()
+    }
+
+    #[test]
+    fn before_launch_external_tool_picker_cancels_confirms_edits_and_persists_by_id()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ExternalToolPickerHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:open-config-tools")?;
+        app.press("id:open-config-tools")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/steps=0 first=none picker=closed/")?;
+
+        // Opening External Tool shows the configured tool chooser without
+        // inserting a placeholder step, and cancel discards the selection.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-external")?;
+        app.press("id:before-launch-add-external")?;
+        app.wait_for("id:external-tool-picker")?;
+        app.wait_for("text:/picker=editing=new selected=/")?;
+        assert!(!app.screen().enabled("id:external-tool-picker-ok")?);
+        app.press("id:external-tool-choice.0")?;
+        app.wait_for("text:/picker=editing=new selected=ide.external:Inspect/")?;
+        assert!(app.screen().enabled("id:external-tool-picker-ok")?);
+        app.press("id:external-tool-picker-cancel")?;
+        app.wait_for_gone("id:external-tool-picker", gone)?;
+        app.wait_for("text:/steps=0 first=none picker=closed/")?;
+
+        // Confirming a tool stores its registry ID and shows its title.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-external")?;
+        app.press("id:before-launch-add-external")?;
+        app.wait_for("id:external-tool-picker")?;
+        app.press("id:external-tool-choice.0")?;
+        app.wait_for("text:/picker=editing=new selected=ide.external:Inspect/")?;
+        app.press("id:external-tool-picker-ok")?;
+        app.wait_for_gone("id:external-tool-picker", gone)?;
+        app.wait_for("text:/steps=1 first=external:ide.external:Inspect picker=closed/")?;
+        app.wait_for("text:/External Tool: Inspect/")?;
+
+        // The row can be re-edited; cancelling a replacement keeps the old tool.
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:external-tool-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=ide.external:Inspect/")?;
+        assert!(app.screen().selected("id:external-tool-choice.0")?);
+        app.press("id:external-tool-choice.1")?;
+        app.wait_for("text:/picker=editing=0 selected=ide.external:Lint/")?;
+        app.press("id:external-tool-picker-cancel")?;
+        app.wait_for_gone("id:external-tool-picker", gone)?;
+        app.wait_for("text:/steps=1 first=external:ide.external:Inspect picker=closed/")?;
+        app.wait_for("text:/External Tool: Inspect/")?;
+
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:external-tool-picker")?;
+        app.press("id:external-tool-choice.1")?;
+        app.wait_for("text:/picker=editing=0 selected=ide.external:Lint/")?;
+        app.press("id:external-tool-picker-ok")?;
+        app.wait_for_gone("id:external-tool-picker", gone)?;
+        app.wait_for("text:/steps=1 first=external:ide.external:Lint picker=closed/")?;
+        app.wait_for("text:/External Tool: Lint/")?;
+
+        // Confirm persists the ID; reopening resolves the same tool by ID.
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        {
+            let recorded = saved.lock().unwrap();
+            let last = recorded.last().expect("persisted configuration");
+            assert_eq!(
+                last.items[0].before_launch,
+                vec![open_deveco_core::BeforeLaunchStep::ExternalTool {
+                    command: "ide.external:Lint".into(),
+                }]
+            );
+        }
+        app.press("id:open-config-tools")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/steps=1 first=external:ide.external:Lint/")?;
+        app.wait_for("text:/External Tool: Lint/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn before_launch_external_tool_picker_explains_deleted_tool_and_offers_replacement()
+    -> Result<(), String> {
+        let (_guard, _saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<DeletedExternalToolHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/External Tool: Ghost \\(tool deleted\\)/")?;
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:external-tool-picker")?;
+        app.wait_for("id:external-tool-picker-deleted")?;
+        assert!(!app.screen().enabled("id:external-tool-picker-ok")?);
+
+        // Selecting another configured tool recovers the step and persists its ID.
+        app.press("id:external-tool-choice.0")?;
+        app.wait_for("text:/picker=editing=0 selected=ide.external:Inspect/")?;
+        assert!(app.screen().enabled("id:external-tool-picker-ok")?);
+        app.press("id:external-tool-picker-ok")?;
+        app.wait_for_gone("id:external-tool-picker", gone)?;
+        app.wait_for("text:/steps=1 first=external:ide.external:Inspect picker=closed/")?;
+        app.wait_for("text:/External Tool: Inspect/")?;
         Ok(())
     }
 }

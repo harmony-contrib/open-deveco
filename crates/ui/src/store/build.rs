@@ -920,7 +920,7 @@ fn execute_external_tool_step(
         .find(|action| action.id.starts_with(prefix) && (action.id == cmd || action.title == cmd))
         .ok_or_else(|| {
             format!(
-                "Unapproved Before-Launch external tool '{cmd}': configure and approve it under External Tools"
+                "Unapproved Before-Launch external tool '{cmd}': it is not configured or was deleted; configure and approve it under External Tools"
             )
         })?;
     let request = open_deveco_core::plugin::ToolRequest {
@@ -2536,6 +2536,7 @@ mod sync_after_create_tests {
         let raw_err = execute_external_tool_step(&services, dir.path(), "rm -rf /", cancel.clone())
             .unwrap_err();
         assert!(raw_err.contains("Unapproved Before-Launch external tool"));
+        assert!(raw_err.contains("not configured or was deleted"));
         assert!(host.ran.lock().unwrap().is_empty());
 
         // Approved host ExternalTool action executes cleanly via ToolService.

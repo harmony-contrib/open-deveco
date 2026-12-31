@@ -1730,6 +1730,13 @@ pub(crate) fn external_tools() -> Vec<open_deveco_core::model::developer_tools::
     })
 }
 
+#[cfg(test)]
+pub(crate) fn seed_external_tools_for_test(
+    tools: Vec<open_deveco_core::model::developer_tools::ExternalTool>,
+) {
+    state().update(|s| s.preferences.developer_tools.external_tools = tools);
+}
+
 pub(crate) fn preferences() -> IdePreferences {
     state().with(|s| s.preferences.clone())
 }

@@ -163,6 +163,9 @@ pub enum BeforeLaunchStep {
         module: Option<String>,
     },
     ExternalTool {
+        /// Stable ID of a configured workspace external tool
+        /// (`ide.external:<name>`). Legacy tool titles are still accepted by
+        /// the executor, but new selections persist the ID.
         command: String,
     },
     RunConfiguration {
@@ -417,7 +420,7 @@ mod run_config_tests {
                     module: Some("entry".into()),
                 },
                 BeforeLaunchStep::ExternalTool {
-                    command: "echo ok".into(),
+                    command: "ide.external:Inspect".into(),
                 },
                 BeforeLaunchStep::RunConfiguration {
                     name: "entry".into(),
