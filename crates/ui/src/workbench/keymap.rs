@@ -997,23 +997,177 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
     }))
 }
 
+fn lookup_shortcut(editor: Editor, query: Signal<String>, token: &str) {
+    if let Some(index) = find_action_by_shortcut(&settings(), token, apple_keys()) {
+        let label = row_label(index);
+        query.set(label.to_string());
+        editor.select(index);
+        editor
+            .notice
+            .set(format!("{}: {label}", tr("workbench.matched")()));
+    } else {
+        editor.message.set(nsh_core::t!("workbench.no_match"));
+        editor.notice.set(String::new());
+    }
+}
+
+/// Single-stroke shortcuts while the shortcut finder has focus. Binding the
+/// combinations in the app keymap lets the finder win over editor/application
+/// shortcuts and captures them even where the platform does not deliver raw
+/// key events to a non-input view.
+fn shortcut_capture_tokens() -> Vec<String> {
+    use nsh_core::keymap::Keystroke;
+    const KEYS: &[&str] = &[
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j",
+        "k",
+        "l",
+        "m",
+        "n",
+        "o",
+        "p",
+        "q",
+        "r",
+        "s",
+        "t",
+        "u",
+        "v",
+        "w",
+        "x",
+        "y",
+        "z",
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "-",
+        "=",
+        "[",
+        "]",
+        "\\",
+        ";",
+        "'",
+        "`",
+        ",",
+        ".",
+        "/",
+        "space",
+        "enter",
+        "tab",
+        "escape",
+        "backspace",
+        "delete",
+        "insert",
+        "up",
+        "down",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+        "f13",
+        "f14",
+        "f15",
+        "f16",
+        "f17",
+        "f18",
+        "f19",
+        "f20",
+        "f21",
+        "f22",
+        "f23",
+        "f24",
+    ];
+    let os = nsh_core::element::os();
+    let apple = nsh_core::element::apple_keys();
+    let mut tokens = Vec::with_capacity(1200);
+    for key in KEYS {
+        let function = key.starts_with('f') && key.len() > 1;
+        for mask in 0u8..16 {
+            let ctrl = mask & 1 != 0;
+            let alt = mask & 2 != 0;
+            let cmd = mask & 4 != 0;
+            let shift = mask & 8 != 0;
+            // Plain typing is not a shortcut; function keys are the exception.
+            if !(ctrl || alt || cmd) && !function {
+                continue;
+            }
+            let mut raw = String::with_capacity(16);
+            if ctrl {
+                raw.push_str("ctrl+");
+            }
+            if alt {
+                raw.push_str("alt+");
+            }
+            if shift {
+                raw.push_str("shift+");
+            }
+            if cmd {
+                raw.push_str("cmd+");
+            }
+            raw.push_str(key);
+            let Ok(stroke) = Keystroke::parse_with(&raw, apple) else {
+                continue;
+            };
+            if stroke.reserved(os).is_some() {
+                continue;
+            }
+            tokens.push(stroke.to_string());
+        }
+    }
+    tokens
+}
+
 fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
     let field = element_ref();
     nsh_core::element::after_render(move || field.focus());
     let recording = crate::projects::local::<Recording>();
     cleanup(move || recording.set(Recording(false)));
-    let lookup = move |token: &str| {
-        if let Some(index) = find_action_by_shortcut(&settings(), token, apple_keys()) {
-            let label = row_label(index);
-            query.set(label.to_string());
-            editor.select(index);
-            editor
-                .notice
-                .set(format!("{}: {label}", tr("workbench.matched")()));
-        } else {
-            editor.message.set(nsh_core::t!("workbench.no_match"));
+    let focused = signal(false);
+    effect(move || {
+        if !focused.get() {
+            return;
         }
-    };
+        let options = nsh_core::element::KeyOptions {
+            scope: nsh_core::element::KeyScope::App,
+            when: nsh_core::keymap::When::Always,
+            for_focus: true,
+            ..Default::default()
+        };
+        for token in shortcut_capture_tokens() {
+            let handler_token = token.clone();
+            nsh_core::element::on_key_with(&token, options, move |_| {
+                lookup_shortcut(editor, query, &handler_token);
+            });
+        }
+    });
     view()
         .test_id("keymap.find-shortcut-field")
         .accessible(true)
@@ -1030,8 +1184,14 @@ fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
         .element_ref(&field)
         .focusable(true)
         .on_press(move || field.focus())
-        .on_focus(move || recording.set(Recording(true)))
-        .on_blur(move || recording.set(Recording(false)))
+        .on_focus(move || {
+            focused.set(true);
+            recording.set(Recording(true));
+        })
+        .on_blur(move || {
+            focused.set(false);
+            recording.set(Recording(false));
+        })
         .on_mouse_up(move |event: &nsh_core::MouseEvent| {
             let token = match event.button {
                 Some(nsh_core::MouseButton::Middle) => "mouse:middle",
@@ -1039,11 +1199,11 @@ fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
                 Some(nsh_core::MouseButton::Forward) => "mouse:forward",
                 _ => return,
             };
-            lookup(token);
+            lookup_shortcut(editor, query, token);
         })
         .on_key_down(move |event: &KeyEvent| {
             if let Some(key) = recorded_stroke(event, apple_keys()) {
-                lookup(&key.to_string());
+                lookup_shortcut(editor, query, &key.to_string());
             } else if !event.repeat
                 && !event.is_composing
                 && !event.cancelled
