@@ -1,6 +1,6 @@
 //! Editor ecosystem services: `.editorconfig` resolution, copyright headers,
 //! TODO scanning, project spell dictionary persistence and unified diffs.
-use globset::{GlobBuilder, GlobSetBuilder};
+use globset::{GlobBuilder, GlobMatcher, GlobSetBuilder};
 use ignore::WalkBuilder;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use open_deveco_core::{
@@ -10,8 +10,10 @@ use open_deveco_core::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 const MAX_SCAN_FILE_BYTES: u64 = 1024 * 1024;
@@ -113,9 +115,156 @@ fn write_config(root: &Path, config: &StoredConfig) -> CoreResult<()> {
 // EditorConfig
 // ---------------------------------------------------------------------------
 
-/// Resolve effective `.editorconfig` properties for `file` under `root`.
-/// Walks upward from `file.parent()` to `root` and stops at `root = true`.
+const MAX_CACHED_CONFIGS: usize = 512;
+const MAX_CACHED_RESOLUTIONS: usize = 1024;
+const MAX_CACHED_ROOTS: usize = 32;
+
+pub(crate) fn is_editorconfig_path(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(".editorconfig")
+}
+
+/// Resolve effective `.editorconfig` properties for `file` under `root`
+/// without a persistent cache. Production lookups go through
+/// [`EditorConfigCache`].
+#[cfg(test)]
 pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
+    resolve_editorconfig_with(root, file, |candidate| {
+        load_editorconfig(candidate).map(Arc::new)
+    })
+}
+
+/// Per-service cache for parsed `.editorconfig` files and fully resolved options.
+///
+/// View paths evaluate indentation and line endings on every frame. Cache hits
+/// are pure memory lookups: no directory walk, file read or glob compilation.
+pub(crate) struct EditorConfigCache {
+    inner: RwLock<EditorConfigCacheInner>,
+}
+
+impl Default for EditorConfigCache {
+    fn default() -> Self {
+        Self {
+            inner: RwLock::new(EditorConfigCacheInner::default()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct EditorConfigCacheInner {
+    /// Config file path to its parsed sections, or `None` when absent/unreadable.
+    configs: HashMap<PathBuf, Option<Arc<ParsedEditorConfig>>>,
+    /// Root to per-file effective options computed from `configs`.
+    resolved: HashMap<PathBuf, HashMap<PathBuf, EditorConfigOptions>>,
+}
+
+impl EditorConfigCacheInner {
+    fn retain_resolved(&mut self, keep: impl Fn(&Path) -> bool) {
+        for files in self.resolved.values_mut() {
+            files.retain(|file, _| keep(file));
+        }
+        self.resolved.retain(|_, files| !files.is_empty());
+    }
+
+    fn invalidate_config(&mut self, config_path: &Path) {
+        self.configs.remove(config_path);
+        // A `.editorconfig` in directory D applies to every file under D.
+        if let Some(parent) = config_path.parent() {
+            self.retain_resolved(|file| file != parent && !file.starts_with(parent));
+        }
+    }
+
+    fn invalidate_subtree(&mut self, path: &Path) {
+        self.configs
+            .retain(|config, _| config != path && !config.starts_with(path));
+        self.retain_resolved(|file| file != path && !file.starts_with(path));
+    }
+}
+
+impl EditorConfigCache {
+    pub(crate) fn resolve(&self, root: &Path, file: &Path) -> EditorConfigOptions {
+        if let Some(options) = self
+            .inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .resolved
+            .get(root)
+            .and_then(|files| files.get(file))
+        {
+            return options.clone();
+        }
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(options) = guard.resolved.get(root).and_then(|files| files.get(file)) {
+            return options.clone();
+        }
+        let EditorConfigCacheInner { configs, resolved } = &mut *guard;
+        let options = resolve_editorconfig_with(root, file, |candidate| {
+            if let Some(cached) = configs.get(candidate) {
+                return cached.clone();
+            }
+            let loaded = load_editorconfig(candidate).map(Arc::new);
+            if configs.len() >= MAX_CACHED_CONFIGS {
+                configs.clear();
+            }
+            configs.insert(candidate.to_path_buf(), loaded.clone());
+            loaded
+        });
+        if resolved.len() >= MAX_CACHED_ROOTS && !resolved.contains_key(root) {
+            resolved.clear();
+        }
+        let files = resolved.entry(root.to_path_buf()).or_default();
+        if files.len() >= MAX_CACHED_RESOLUTIONS {
+            files.clear();
+        }
+        files.insert(file.to_path_buf(), options.clone());
+        options
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.configs.clear();
+        guard.resolved.clear();
+    }
+
+    /// Invalidate paths reported by the workspace watcher.
+    ///
+    /// An empty batch is the watcher's full-refresh marker. Missing paths may
+    /// be deleted or renamed directories, so their whole subtree is dropped.
+    pub(crate) fn invalidate_watch_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            self.clear();
+            return;
+        }
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            if is_editorconfig_path(path) {
+                guard.invalidate_config(path);
+            } else if path.is_dir() || !path.exists() {
+                guard.invalidate_subtree(path);
+            }
+        }
+    }
+
+    /// Invalidate an explicit file or directory mutation from the file tree.
+    pub(crate) fn invalidate_path(&self, path: &Path) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if is_editorconfig_path(path) {
+            guard.invalidate_config(path);
+        } else {
+            guard.invalidate_subtree(path);
+        }
+    }
+}
+
+fn load_editorconfig(path: &Path) -> Option<ParsedEditorConfig> {
+    let text = fs::read_to_string(path).ok()?;
+    Some(parse_editorconfig(&text))
+}
+
+fn resolve_editorconfig_with(
+    root: &Path,
+    file: &Path,
+    mut config: impl FnMut(&Path) -> Option<Arc<ParsedEditorConfig>>,
+) -> EditorConfigOptions {
     let mut dirs = Vec::new();
     let mut current = file.parent();
     while let Some(dir) = current {
@@ -129,8 +278,7 @@ pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
     let mut configs = Vec::new();
     for dir in dirs {
         let candidate = dir.join(".editorconfig");
-        if let Ok(text) = fs::read_to_string(&candidate) {
-            let parsed = parse_editorconfig(&text);
+        if let Some(parsed) = config(&candidate) {
             let stop = parsed.is_root;
             configs.push((dir, parsed));
             if stop {
@@ -142,21 +290,21 @@ pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
 
     let mut effective = EditorConfigOptions::default();
     let mut pending_indent_tab = false;
+    let file_name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     for (dir, parsed) in configs {
         let rel = file
             .strip_prefix(&dir)
             .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/");
-        let file_name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        for section in parsed.sections {
-            if !section_matches(&section.pattern, &rel, file_name) {
+        for section in &parsed.sections {
+            if !section.matches(&rel, file_name) {
                 continue;
             }
-            for (key, value) in section.pairs {
+            for (key, value) in &section.pairs {
                 match key.as_str() {
                     "indent_style" => match value.as_str() {
                         "tab" => effective.indent_style = Some(IndentStyle::Tab),
@@ -185,7 +333,7 @@ pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
                     },
                     "charset" => {
                         if !value.is_empty() && value != "unset" {
-                            effective.charset = Some(value);
+                            effective.charset = Some(value.clone());
                         }
                     }
                     "trim_trailing_whitespace" => match value.as_str() {
@@ -227,8 +375,48 @@ struct ParsedEditorConfig {
 }
 
 struct EditorConfigSection {
-    pattern: String,
+    patterns: Vec<EditorConfigPattern>,
     pairs: Vec<(String, String)>,
+}
+
+struct EditorConfigPattern {
+    matcher: GlobMatcher,
+    match_relative_path: bool,
+}
+
+impl EditorConfigSection {
+    fn matches(&self, rel_path: &str, file_name: &str) -> bool {
+        self.patterns.iter().any(|pattern| {
+            pattern.matcher.is_match(if pattern.match_relative_path {
+                rel_path
+            } else {
+                file_name
+            })
+        })
+    }
+}
+
+fn compile_editorconfig_patterns(pattern: &str) -> Vec<EditorConfigPattern> {
+    let mut compiled = Vec::new();
+    for pat in expand_numeric_ranges(pattern) {
+        let has_slash = pat.contains('/');
+        let normalized = if has_slash {
+            pat.trim_start_matches('/').to_owned()
+        } else {
+            pat
+        };
+        let Ok(glob) = GlobBuilder::new(&normalized)
+            .literal_separator(false)
+            .build()
+        else {
+            continue;
+        };
+        compiled.push(EditorConfigPattern {
+            matcher: glob.compile_matcher(),
+            match_relative_path: has_slash,
+        });
+    }
+    compiled
 }
 
 fn parse_editorconfig(text: &str) -> ParsedEditorConfig {
@@ -246,7 +434,7 @@ fn parse_editorconfig(text: &str) -> ParsedEditorConfig {
                 sections.push(sec);
             }
             current = Some(EditorConfigSection {
-                pattern: inner.trim().to_owned(),
+                patterns: compile_editorconfig_patterns(inner.trim()),
                 pairs: Vec::new(),
             });
             continue;
@@ -268,8 +456,13 @@ fn parse_editorconfig(text: &str) -> ParsedEditorConfig {
     ParsedEditorConfig { is_root, sections }
 }
 
+fn numeric_range_regex() -> &'static Regex {
+    static RANGE_REGEX: OnceLock<Regex> = OnceLock::new();
+    RANGE_REGEX.get_or_init(|| Regex::new(r"\{(-?\d+)\.\.(-?\d+)\}").expect("valid range regex"))
+}
+
 fn expand_numeric_ranges(pattern: &str) -> Vec<String> {
-    let re = Regex::new(r"\{(-?\d+)\.\.(-?\d+)\}").expect("valid range regex");
+    let re = numeric_range_regex();
     let Some(caps) = re.captures(pattern) else {
         return vec![pattern.to_owned()];
     };
@@ -291,29 +484,6 @@ fn expand_numeric_ranges(pattern: &str) -> Vec<String> {
         out.extend(expand_numeric_ranges(&replaced));
     }
     out
-}
-
-fn section_matches(pattern: &str, rel_path: &str, file_name: &str) -> bool {
-    let patterns = expand_numeric_ranges(pattern);
-    for pat in patterns {
-        let has_slash = pat.contains('/');
-        let normalized = if has_slash {
-            pat.trim_start_matches('/').to_owned()
-        } else {
-            pat.clone()
-        };
-        let target = if has_slash { rel_path } else { file_name };
-        let Ok(glob) = GlobBuilder::new(&normalized)
-            .literal_separator(false)
-            .build()
-        else {
-            continue;
-        };
-        if glob.compile_matcher().is_match(target) {
-            return true;
-        }
-    }
-    false
 }
 
 // ---------------------------------------------------------------------------
@@ -918,6 +1088,146 @@ mod tests {
         assert_eq!(md.indent_style, Some(IndentStyle::Space));
         assert_eq!(md.indent_size, Some(4));
         assert_eq!(md.trim_trailing_whitespace, Some(false));
+    }
+
+    #[test]
+    fn editorconfig_cache_reuses_compiled_configs_and_avoids_disk_on_hits() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let entry = root.join("entry");
+        fs::create_dir_all(&entry).unwrap();
+        let config = root.join(".editorconfig");
+        fs::write(
+            &config,
+            "root = true\n[*.ets]\nindent_style = space\nindent_size = 2\n[page{1..2}.ets]\nindent_size = 3\n",
+        )
+        .unwrap();
+        let file = entry.join("Index.ets");
+        let cache = EditorConfigCache::default();
+
+        let first = cache.resolve(root, &file);
+        assert_eq!(first.indent_style, Some(IndentStyle::Space));
+        assert_eq!(first.indent_size, Some(2));
+        assert_eq!(
+            cache.resolve(root, &entry.join("page1.ets")).indent_size,
+            Some(3)
+        );
+
+        let parsed = Arc::clone(
+            cache
+                .inner
+                .read()
+                .unwrap()
+                .configs
+                .get(&config)
+                .expect("config cached")
+                .as_ref()
+                .expect("parsed config"),
+        );
+        // Raw disk changes stay invisible until invalidation: cached lookups
+        // never reopen `.editorconfig` or recompile its matchers.
+        fs::write(
+            &config,
+            "root = true\n[*.ets]\nindent_style = tab\ntab_width = 3\n",
+        )
+        .unwrap();
+        let cached = cache.resolve(root, &file);
+        assert_eq!(cached.indent_style, Some(IndentStyle::Space));
+        assert_eq!(cached.indent_size, Some(2));
+        assert!(Arc::ptr_eq(
+            &parsed,
+            cache
+                .inner
+                .read()
+                .unwrap()
+                .configs
+                .get(&config)
+                .unwrap()
+                .as_ref()
+                .unwrap()
+        ));
+
+        cache.invalidate_watch_paths(std::slice::from_ref(&config));
+        let reloaded = cache.resolve(root, &file);
+        assert_eq!(reloaded.indent_style, Some(IndentStyle::Tab));
+        assert_eq!(reloaded.tab_width, Some(3));
+        assert_eq!(reloaded.indent_size, Some(3));
+    }
+
+    #[test]
+    fn editorconfig_cache_invalidates_parent_nested_watch_and_workspace_changes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let pkg = root.join("pkg");
+        let nested = pkg.join("src");
+        fs::create_dir_all(&nested).unwrap();
+        let root_config = root.join(".editorconfig");
+        fs::write(&root_config, "root = true\n[*.ets]\nindent_size = 2\n").unwrap();
+        let file = nested.join("Index.ets");
+        let other = root.join("Other.ets");
+        let cache = EditorConfigCache::default();
+        assert_eq!(cache.resolve(root, &file).indent_size, Some(2));
+        assert_eq!(cache.resolve(root, &other).indent_size, Some(2));
+
+        // Parent config edit invalidates descendants.
+        fs::write(&root_config, "root = true\n[*.ets]\nindent_size = 4\n").unwrap();
+        cache.invalidate_watch_paths(std::slice::from_ref(&root_config));
+        assert_eq!(cache.resolve(root, &file).indent_size, Some(4));
+        assert_eq!(cache.resolve(root, &other).indent_size, Some(4));
+
+        // Adding a nested config affects files below that directory only.
+        let pkg_config = pkg.join(".editorconfig");
+        fs::write(
+            &pkg_config,
+            "[*.ets]\nindent_style = tab\ntab_width = 3\nindent_size = tab\n",
+        )
+        .unwrap();
+        cache.invalidate_watch_paths(std::slice::from_ref(&pkg_config));
+        assert_eq!(cache.resolve(root, &file).indent_size, Some(3));
+        assert_eq!(cache.resolve(root, &other).indent_size, Some(4));
+
+        // Moving a directory carrying a config invalidates both locations.
+        let moved = root.join("moved");
+        fs::rename(&pkg, &moved).unwrap();
+        let moved_config = moved.join(".editorconfig");
+        cache.invalidate_watch_paths(&[pkg.clone(), moved.clone()]);
+        assert_eq!(
+            cache
+                .resolve(root, &moved.join("src/Index.ets"))
+                .indent_size,
+            Some(3)
+        );
+        assert_eq!(cache.resolve(root, &file).indent_size, Some(4));
+
+        // Renaming the config away and back reloads the affected directory.
+        let backup = moved.join("editorconfig.bak");
+        fs::rename(&moved_config, &backup).unwrap();
+        cache.invalidate_watch_paths(std::slice::from_ref(&moved_config));
+        let moved_file = moved.join("src/Index.ets");
+        assert_eq!(cache.resolve(root, &moved_file).indent_size, Some(4));
+        fs::rename(&backup, &moved_config).unwrap();
+        cache.invalidate_watch_paths(std::slice::from_ref(&moved_config));
+        assert_eq!(cache.resolve(root, &moved_file).indent_size, Some(3));
+
+        // Deleting the config falls back to the parent config.
+        fs::remove_file(&moved_config).unwrap();
+        cache.invalidate_watch_paths(std::slice::from_ref(&moved_config));
+        assert_eq!(cache.resolve(root, &moved_file).indent_size, Some(4));
+
+        // Workspace switches and full watcher batches clear cached roots.
+        let first_dir = tempdir().unwrap();
+        let first_root = first_dir.path();
+        let first_config = first_root.join(".editorconfig");
+        fs::write(&first_config, "root = true\n[*.ets]\nindent_size = 5\n").unwrap();
+        let first_file = first_root.join("Page.ets");
+        assert_eq!(cache.resolve(first_root, &first_file).indent_size, Some(5));
+        fs::write(&first_config, "root = true\n[*.ets]\nindent_size = 6\n").unwrap();
+        assert_eq!(cache.resolve(first_root, &first_file).indent_size, Some(5));
+        cache.clear();
+        assert_eq!(cache.resolve(first_root, &first_file).indent_size, Some(6));
+        fs::write(&first_config, "root = true\n[*.ets]\nindent_size = 7\n").unwrap();
+        cache.invalidate_watch_paths(&[]);
+        assert_eq!(cache.resolve(first_root, &first_file).indent_size, Some(7));
     }
 
     #[test]
