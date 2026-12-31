@@ -1701,6 +1701,218 @@ mod tests {
     }
 
     #[component]
+    fn EditorStretchMenu() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+
+        let stretch_menu = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("settings.editor_tabs"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("editor.stretch"))
+                .unwrap()
+        };
+        let item = |key: &'static str| {
+            stretch_menu()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap()
+        };
+        let disabled = "Open an adjacent split editor in this direction first";
+        let no_space = "Not enough space to stretch in this direction";
+        let keys = [
+            "editor.stretch_left",
+            "editor.stretch_right",
+            "editor.stretch_top",
+            "editor.stretch_bottom",
+        ];
+
+        let idle = stretch_menu();
+        assert_eq!(idle.label, "Stretch Editor");
+        assert_eq!(
+            idle.children
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Left", "Right", "Top", "Bottom"]
+        );
+        for key in keys {
+            let entry = item(key);
+            assert!(entry.disabled && entry.run.is_none(), "{key}");
+            assert_eq!(entry.detail.as_deref(), Some(disabled), "{key}");
+        }
+
+        store::split_tab(0, store::SplitDirection::Right);
+        let left = item("editor.stretch_left");
+        let right = item("editor.stretch_right");
+        assert!(!left.disabled && left.run.is_some() && left.detail.is_none());
+        assert!(!right.disabled && right.run.is_some() && right.detail.is_none());
+        assert_eq!(
+            left.shortcut.as_deref(),
+            crate::workbench::shortcut("editor.stretch_left").as_deref()
+        );
+        for key in ["editor.stretch_top", "editor.stretch_bottom"] {
+            let entry = item(key);
+            assert!(entry.disabled && entry.run.is_none(), "{key}");
+            assert_eq!(entry.detail.as_deref(), Some(disabled), "{key}");
+        }
+
+        let before = store::split_weight(&[], 0, 0.5);
+        (left.run.as_ref().unwrap())();
+        let left_weight = store::split_weight(&[], 0, 0.5);
+        assert!(left_weight < before);
+        (right.run.as_ref().unwrap())();
+        let right_weight = store::split_weight(&[], 0, 0.5);
+        assert!(right_weight > left_weight);
+
+        // Changing the splitter orientation refreshes the enabled directions.
+        store::rotate_root_split_for_test();
+        for key in ["editor.stretch_left", "editor.stretch_right"] {
+            let entry = item(key);
+            assert!(entry.disabled && entry.run.is_none(), "{key}");
+            assert_eq!(entry.detail.as_deref(), Some(disabled), "{key}");
+        }
+        for key in ["editor.stretch_top", "editor.stretch_bottom"] {
+            let entry = item(key);
+            assert!(!entry.disabled && entry.run.is_some(), "{key}");
+            assert!(entry.detail.is_none(), "{key}");
+        }
+        store::rotate_root_split_for_test();
+
+        let mut steps = 0;
+        loop {
+            let entry = item("editor.stretch_left");
+            let Some(run) = entry.run.as_ref() else {
+                assert_eq!(entry.detail.as_deref(), Some(no_space));
+                break;
+            };
+            run();
+            steps += 1;
+            assert!(steps < 20);
+        }
+        let clamped = store::split_weight(&[], 0, 0.5);
+        assert!(clamped >= store::EDITOR_PANE_MIN / (800.0 - 1.0) - 1e-3);
+
+        store::close_split();
+        for key in keys {
+            let entry = item(key);
+            assert!(entry.disabled && entry.run.is_none(), "{key}");
+            assert_eq!(entry.detail.as_deref(), Some(disabled), "{key}");
+        }
+
+        store::split_tab(0, store::SplitDirection::Down);
+        for key in keys {
+            let entry = item(key);
+            let enabled = matches!(key, "editor.stretch_top" | "editor.stretch_bottom");
+            assert_eq!(!entry.disabled, enabled, "{key}");
+        }
+        let before = store::split_weight(&[], 0, 0.5);
+        (item("editor.stretch_top").run.as_ref().unwrap())();
+        let top_weight = store::split_weight(&[], 0, 0.5);
+        assert!(top_weight < before);
+        (item("editor.stretch_bottom").run.as_ref().unwrap())();
+        assert!(store::split_weight(&[], 0, 0.5) > top_weight);
+
+        // A nested split exposes both axes of adjacent splitters.
+        store::split_tab(0, store::SplitDirection::Right);
+        for key in keys {
+            let entry = item(key);
+            assert!(!entry.disabled && entry.run.is_some(), "{key}");
+        }
+        text("Editor stretch menu")
+    }
+
+    #[test]
+    fn editor_stretch_menu_tracks_layout_availability_and_clamps() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<EditorStretchMenu>());
+        Headless::start(config)
+            .expect("editor stretch menu")
+            .wait_for("Editor stretch menu")
+    }
+
+    #[component]
+    fn EditorStretchShortcutUi() -> impl IntoElement {
+        use store::dock::{Mode, Slot, Tool};
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        store::split_tab(0, store::SplitDirection::Right);
+        store::set_split_extent(&[], 800.);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    let state = store::stretch_state();
+                    format!(
+                        "weight={:.3} panel={} active={} l={} r={} t={} b={}",
+                        store::split_weight(&[], 0, 0.5),
+                        store::dock::size(Slot::RightTop).is_some(),
+                        store::dock::active_tool().is_some(),
+                        state.left.enabled(),
+                        state.right.enabled(),
+                        state.top.enabled(),
+                        state.bottom.enabled(),
+                    )
+                })
+                .test_id("stretch-shortcut-state"),
+            )
+            .child(
+                crate::controls::secondary_button("Focus Panel", || {
+                    let previewer = Tool::Right(store::RightPanelTab::Previewer);
+                    previewer.set_mode(Mode::Dock);
+                    store::dock::set_viewport_width(1080.);
+                    store::dock::set_viewport_height(660.);
+                })
+                .test_id("stretch-focus-panel"),
+            )
+            .child(
+                crate::controls::secondary_button("Rotate", store::rotate_root_split_for_test)
+                    .test_id("stretch-rotate"),
+            )
+            .child(expanded_menu())
+    }
+
+    #[test]
+    fn editor_stretch_shortcuts_resize_editor_then_tool_window_and_refresh_rotation()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EditorStretchShortcutUi>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("editor stretch shortcut ui");
+        app.wait_for("weight=0.500 panel=false active=false l=true r=true t=false b=false")?;
+        app.press_key("ctrl+alt+left")?;
+        app.wait_for("weight=0.440 panel=false active=false l=true r=true t=false b=false")?;
+
+        app.press("id:stretch-focus-panel")?;
+        app.wait_for("weight=0.440 panel=false active=true l=true r=true t=false b=false")?;
+        app.press_key("ctrl+alt+left")?;
+        app.wait_for("weight=0.440 panel=true active=true l=true r=true t=false b=false")?;
+
+        app.press("id:stretch-rotate")?;
+        app.wait_for("weight=0.440 panel=true active=true l=false r=false t=true b=true")?;
+        Ok(())
+    }
+
+    #[component]
     fn MaximizeToolWindowMenu() -> impl IntoElement {
         use store::dock::{DockEdge, Mode, Slot, Tool};
         crate::projects::test_scope();

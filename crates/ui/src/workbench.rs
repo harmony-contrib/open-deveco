@@ -307,6 +307,10 @@ actions! {
         "window.resize_right", "ctrl+alt+shift+right", "ctrl+alt+shift+right", || store::dock::can_resize_active(store::dock::ResizeDirection::Right), || store::dock::resize_active(store::dock::ResizeDirection::Right);
         "window.resize_up", "ctrl+alt+shift+up", "ctrl+alt+shift+up", || store::dock::can_resize_active(store::dock::ResizeDirection::Up), || store::dock::resize_active(store::dock::ResizeDirection::Up);
         "window.resize_down", "ctrl+alt+shift+down", "ctrl+alt+shift+down", || store::dock::can_resize_active(store::dock::ResizeDirection::Down), || store::dock::resize_active(store::dock::ResizeDirection::Down);
+        "editor.stretch_left", "ctrl+alt+shift+left", "ctrl+alt+shift+left", || store::can_stretch_focused(store::StretchDirection::Left), || { store::stretch_focused(store::StretchDirection::Left); };
+        "editor.stretch_right", "ctrl+alt+shift+right", "ctrl+alt+shift+right", || store::can_stretch_focused(store::StretchDirection::Right), || { store::stretch_focused(store::StretchDirection::Right); };
+        "editor.stretch_top", "ctrl+alt+shift+up", "ctrl+alt+shift+up", || store::can_stretch_focused(store::StretchDirection::Top), || { store::stretch_focused(store::StretchDirection::Top); };
+        "editor.stretch_bottom", "ctrl+alt+shift+down", "ctrl+alt+shift+down", || store::can_stretch_focused(store::StretchDirection::Bottom), || { store::stretch_focused(store::StretchDirection::Bottom); };
         "window.maximize_tool", "mod+shift+'", "", store::dock::can_maximize_active_tool, store::dock::toggle_maximize_active_tool;
         "window.select_next_tab", "mod+shift+]", "", store::dock::can_select_active_tabs, store::dock::select_next_active_tab;
         "window.select_previous_tab", "mod+shift+[", "", store::dock::can_select_active_tabs, store::dock::select_previous_active_tab;
@@ -505,6 +509,10 @@ pub(crate) fn contextual_shortcut(id: &str) -> bool {
             | "source.type_info"
             | "window.hide_active_tool"
             | "inspection.hide"
+            | "editor.stretch_left"
+            | "editor.stretch_right"
+            | "editor.stretch_top"
+            | "editor.stretch_bottom"
     )
 }
 
@@ -539,28 +547,28 @@ impl Action {
 
     fn resize_key(&self, apple: bool) -> Option<&'static str> {
         Some(match self.id {
-            "window.resize_left" => {
+            "window.resize_left" | "editor.stretch_left" => {
                 if apple {
                     "ctrl+alt+left"
                 } else {
                     "ctrl+alt+shift+left"
                 }
             }
-            "window.resize_right" => {
+            "window.resize_right" | "editor.stretch_right" => {
                 if apple {
                     "ctrl+alt+right"
                 } else {
                     "ctrl+alt+shift+right"
                 }
             }
-            "window.resize_up" => {
+            "window.resize_up" | "editor.stretch_top" => {
                 if apple {
                     "ctrl+alt+up"
                 } else {
                     "ctrl+alt+shift+up"
                 }
             }
-            "window.resize_down" => {
+            "window.resize_down" | "editor.stretch_bottom" => {
                 if apple {
                     "ctrl+alt+down"
                 } else {
@@ -964,6 +972,26 @@ pub(crate) fn editor_only(id: &str) -> bool {
         || (apple && matches!(id, "source.show_api" | "source.this" | "source.types"))
 }
 
+fn panel_resize_for_editor_stretch(id: &str) -> Option<&'static str> {
+    match id {
+        "editor.stretch_left" => Some("window.resize_left"),
+        "editor.stretch_right" => Some("window.resize_right"),
+        "editor.stretch_top" => Some("window.resize_up"),
+        "editor.stretch_bottom" => Some("window.resize_down"),
+        _ => None,
+    }
+}
+
+fn editor_stretch_for_panel_resize(id: &str) -> Option<&'static str> {
+    match id {
+        "window.resize_left" => Some("editor.stretch_left"),
+        "window.resize_right" => Some("editor.stretch_right"),
+        "window.resize_up" => Some("editor.stretch_top"),
+        "window.resize_down" => Some("editor.stretch_bottom"),
+        _ => None,
+    }
+}
+
 pub(crate) fn bind(welcome: bool) {
     // Each effect owns its bindings. A preset change disposes the old ones first.
     effect(move || {
@@ -1000,8 +1028,33 @@ pub(crate) fn bind(welcome: bool) {
             if shared_hide_stroke && action.id == "inspection.hide" {
                 continue;
             }
+            if let Some(editor_id) = editor_stretch_for_panel_resize(action.id)
+                && active
+                    .iter()
+                    .any(|(other, other_key, _)| other.id == editor_id && other_key == key)
+            {
+                // The editor stretch binding dispatches between the focused
+                // editor and an active tool window for the shared shortcut.
+                continue;
+            }
             let action = *action;
-            if action.id == "window.hide_active_tool" {
+            if let Some(panel_id) = panel_resize_for_editor_stretch(action.id) {
+                let panel_shared = active
+                    .iter()
+                    .any(|(other, other_key, _)| other.id == panel_id && other_key == key);
+                crate::bind_main_shortcut(key, move || {
+                    if store::dock::active_tool().is_some() {
+                        if panel_shared {
+                            let panel = crate::workbench::action(panel_id);
+                            if (panel.enabled)() {
+                                (panel.run)();
+                            }
+                        }
+                    } else if (action.enabled)() {
+                        (action.run)();
+                    }
+                });
+            } else if action.id == "window.hide_active_tool" {
                 crate::bind_main_shortcut(key, move || {
                     hide_active_tool_shortcut(shared_hide_stroke);
                 });
@@ -1296,6 +1349,68 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn editor_stretch_shortcuts_mirror_tool_window_resize_and_rebind() {
+        fn action(id: &str) -> &'static Action {
+            ACTIONS.iter().find(|a| a.id == id).unwrap()
+        }
+        assert!(contextual_shortcut("editor.stretch_left"));
+        assert!(contextual_shortcut("editor.stretch_right"));
+        assert!(contextual_shortcut("editor.stretch_top"));
+        assert!(contextual_shortcut("editor.stretch_bottom"));
+        for preset in [
+            KeymapPreset::DevEco,
+            KeymapPreset::VsCode,
+            KeymapPreset::VisualStudio,
+        ] {
+            let prefs = KeymapSettings {
+                preset,
+                ..Default::default()
+            };
+            for apple in [false, true] {
+                for (stretch, resize) in [
+                    ("editor.stretch_left", "window.resize_left"),
+                    ("editor.stretch_right", "window.resize_right"),
+                    ("editor.stretch_top", "window.resize_up"),
+                    ("editor.stretch_bottom", "window.resize_down"),
+                ] {
+                    assert_eq!(
+                        action(stretch).keys(&prefs, apple),
+                        action(resize).keys(&prefs, apple),
+                        "{stretch} vs {resize}"
+                    );
+                }
+            }
+        }
+        let eclipse = KeymapSettings {
+            preset: KeymapPreset::Eclipse,
+            ..Default::default()
+        };
+        for apple in [false, true] {
+            for direction in ["left", "right", "top", "bottom"] {
+                assert!(
+                    action(&format!("editor.stretch_{direction}"))
+                        .keys(&eclipse, apple)
+                        .is_empty()
+                );
+            }
+        }
+        let mut prefs = KeymapSettings::default();
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("editor.stretch_left".into(), "ctrl+alt+9".into());
+        assert_eq!(
+            action("editor.stretch_left").keys(&prefs, true),
+            ["ctrl+alt+9"]
+        );
+        assert_eq!(
+            action("window.resize_left").keys(&prefs, true),
+            ["ctrl+alt+left"]
+        );
     }
 
     #[test]

@@ -227,20 +227,23 @@ fn layout_node(node: store::LayoutNode, path: Vec<usize>) -> AnyElement {
                                 px((total - count.saturating_sub(1) as f32).max(1.0) * ratio)
                             })
                         })
-                        .min_size(px(140.0))
+                        .min_size(px(store::EDITOR_PANE_MIN))
                         .child(layout_node(child, child_path)),
                 );
             }
+            let extent_path = path.clone();
             view()
                 .size_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .on_layout(move |bounds: &Bounds<Points>| {
-                    extent.set(if horizontal {
+                    let value = if horizontal {
                         bounds.size.width.0
                     } else {
                         bounds.size.height.0
-                    });
+                    };
+                    extent.set(value);
+                    store::set_split_extent(&extent_path, value);
                 })
                 .child(group)
                 .into_element()
