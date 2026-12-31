@@ -432,6 +432,7 @@ fn sidebar() -> impl IntoElement {
                         || false,
                         profiles::remove,
                     )
+                    .test_id("run-config.remove")
                     .disabled(move || rows.get().1.len() < 2)
                     .style_when(move || rows.get().1.len() < 2, |s| s.opacity(0.4)),
                 )
@@ -3583,6 +3584,211 @@ mod tests {
                 }]
             );
         }
+        Ok(())
+    }
+
+    fn before_launch_step_label_status() -> String {
+        let draft = profiles::draft();
+        format!(
+            "config={} rows={} steps={}",
+            draft.config.name,
+            profiles::rows().1.len(),
+            draft.config.before_launch.len()
+        )
+    }
+
+    #[component]
+    fn BeforeLaunchStepLabelHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            store::seed_external_tools_for_test(vec![external_tool_fixture("Inspect")]);
+            let mut project = configuration_target_test_project();
+            project.root = external_tool_test_root();
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![
+                        open_deveco_core::RunConfiguration {
+                            name: "entry".into(),
+                            before_launch: vec![
+                                open_deveco_core::BeforeLaunchStep::Build,
+                                open_deveco_core::BeforeLaunchStep::CleanBuild,
+                                open_deveco_core::BeforeLaunchStep::SyncProject,
+                                open_deveco_core::BeforeLaunchStep::HvigorTask {
+                                    name: "assembleHap".into(),
+                                    module: Some("entry".into()),
+                                },
+                                open_deveco_core::BeforeLaunchStep::ExternalTool {
+                                    command: "ide.external:Inspect".into(),
+                                },
+                                open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                                    name: "Other".into(),
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        open_deveco_core::RunConfiguration {
+                            name: "Other".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    active: 0,
+                },
+            );
+            profiles::open();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(before_launch_step_label_status).test_id("before-launch-step-label-status"))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        secondary_button("en", || crate::i18n::apply_locale(LanguageOption::En))
+                            .test_id("locale-en"),
+                    )
+                    .child(
+                        secondary_button("zh-CN", || {
+                            crate::i18n::apply_locale(LanguageOption::ZhCn)
+                        })
+                        .test_id("locale-zh-cn"),
+                    )
+                    .child(
+                        secondary_button("zh-TW", || {
+                            crate::i18n::apply_locale(LanguageOption::ZhTw)
+                        })
+                        .test_id("locale-zh-tw"),
+                    )
+                    .child(
+                        secondary_button("ru", || crate::i18n::apply_locale(LanguageOption::Ru))
+                            .test_id("locale-ru"),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    fn assert_before_launch_remove_labels(
+        app: &Headless,
+        expected: &[&str],
+        config_remove: &str,
+    ) -> Result<(), String> {
+        for (index, label) in expected.iter().enumerate() {
+            let selector = format!("id:run_config.remove_step.{index}");
+            let button = app
+                .screen()
+                .accessibility(Some(&selector))?
+                .ok_or_else(|| format!("missing step remove button {selector}"))?;
+            assert_eq!(
+                button.label.as_deref(),
+                Some(*label),
+                "step {index} remove label"
+            );
+            assert_eq!(
+                app.screen().count(&format!("label:{label}"))?,
+                1,
+                "step {index} remove label must be unique: {label}"
+            );
+        }
+        let configuration = app
+            .screen()
+            .accessibility(Some("id:run-config.remove"))?
+            .ok_or_else(|| "missing configuration delete button".to_owned())?;
+        assert_eq!(configuration.label.as_deref(), Some(config_remove));
+        assert_eq!(
+            app.screen().count(&format!("label:{config_remove}"))?,
+            1,
+            "configuration delete label must be unique: {config_remove}"
+        );
+        assert!(
+            expected.iter().all(|label| *label != config_remove),
+            "step remove labels must stay distinct from configuration delete"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn before_launch_step_remove_labels_are_distinct_and_localized() -> Result<(), String> {
+        let (_guard, _saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<BeforeLaunchStepLabelHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:before-launch-step-label-status")?;
+        app.wait_for("text:/config=entry rows=2 steps=6/")?;
+
+        const EN: [&str; 6] = [
+            "Remove Before-Launch Step: Build",
+            "Remove Before-Launch Step: Clean before build",
+            "Remove Before-Launch Step: Sync dependencies and check project",
+            "Remove Before-Launch Step: Hvigor: entry:assembleHap",
+            "Remove Before-Launch Step: External Tool: Inspect",
+            "Remove Before-Launch Step: Run Another Configuration: Other",
+        ];
+        const ZH_CN: [&str; 6] = [
+            "移除启动前步骤：构建",
+            "移除启动前步骤：构建前清理项目",
+            "移除启动前步骤：先同步依赖并检查项目",
+            "移除启动前步骤：Hvigor: entry:assembleHap",
+            "移除启动前步骤：外部工具: Inspect",
+            "移除启动前步骤：运行其他配置: Other",
+        ];
+        const ZH_TW: [&str; 6] = [
+            "移除啟動前步驟：建置",
+            "移除啟動前步驟：建置前清理專案",
+            "移除啟動前步驟：先同步相依項目並檢查專案",
+            "移除啟動前步驟：Hvigor: entry:assembleHap",
+            "移除啟動前步驟：外部工具: Inspect",
+            "移除啟動前步驟：執行其他設定: Other",
+        ];
+        const RU: [&str; 6] = [
+            "Удалить шаг перед запуском: Сборка",
+            "Удалить шаг перед запуском: Очистить перед сборкой",
+            "Удалить шаг перед запуском: Синхронизировать зависимости и проверить проект",
+            "Удалить шаг перед запуском: Hvigor: entry:assembleHap",
+            "Удалить шаг перед запуском: Внешний инструмент: Inspect",
+            "Удалить шаг перед запуском: Запуск другой конфигурации: Other",
+        ];
+
+        assert_before_launch_remove_labels(&app, &EN, "Remove Configuration")?;
+        app.press("id:locale-zh-cn")?;
+        app.wait_for("label:移除启动前步骤：构建")?;
+        assert_before_launch_remove_labels(&app, &ZH_CN, "移除配置")?;
+        app.press("id:locale-zh-tw")?;
+        app.wait_for("label:移除啟動前步驟：建置")?;
+        assert_before_launch_remove_labels(&app, &ZH_TW, "移除組態")?;
+        app.press("id:locale-ru")?;
+        app.wait_for("label:Удалить шаг перед запуском: Сборка")?;
+        assert_before_launch_remove_labels(&app, &RU, "Удалить конфигурацию")?;
+        app.press("id:locale-en")?;
+        app.wait_for("label:Remove Before-Launch Step: Build")?;
+
+        // Removing one step keeps the run configuration; configuration deletion
+        // remains independently reachable through its own label.
+        app.press("label:Remove Before-Launch Step: Clean before build")?;
+        app.wait_for("text:/config=entry rows=2 steps=5/")?;
+        app.wait_for_gone("label:Remove Before-Launch Step: Clean before build", gone)?;
+        let shifted = app
+            .screen()
+            .accessibility(Some("id:run_config.remove_step.1"))?
+            .ok_or_else(|| "missing shifted step remove button".to_owned())?;
+        assert_eq!(
+            shifted.label.as_deref(),
+            Some("Remove Before-Launch Step: Sync dependencies and check project")
+        );
+        assert_eq!(app.screen().count("label:Remove Configuration")?, 1);
+
+        app.press("label:Remove Configuration")?;
+        app.wait_for("text:/config=Other rows=1 steps=0/")?;
         Ok(())
     }
 }

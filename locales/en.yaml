@@ -504,6 +504,7 @@ run_config:
   step_external: "External Tool"
   step_hvigor: "Hvigor Task"
   edit_step: "Edit Step"
+  remove_step: "Remove Before-Launch Step: %{step}"
   select_hvigor_task: "Select Hvigor Task"
   hvigor_task_project: "Project"
   hvigor_task_empty: "No Hvigor tasks are available. Refresh tasks in the Hvigor tool window."
