@@ -6,6 +6,7 @@ use open_deveco_core::*;
 
 use crate::services::app_services;
 
+use super::configurations::WorkspaceView;
 use super::*;
 
 pub(crate) fn run_action_label(key: &'static str) -> SharedString {
@@ -813,12 +814,33 @@ pub(super) fn before_launch_steps(
     steps
 }
 
-fn before_launch_base_request(
+/// Plain snapshot of engine-thread state needed to execute Before-Launch steps
+/// and nested configurations on a worker thread.
+#[derive(Clone)]
+pub(super) struct BeforeLaunchSnapshot {
+    workspace: configurations::WorkspaceSnapshot,
+    all_configs: Vec<open_deveco_core::RunConfiguration>,
+}
+
+impl BeforeLaunchSnapshot {
+    pub(super) fn capture(s: &IdeState) -> Self {
+        Self {
+            workspace: configurations::WorkspaceSnapshot::capture(s),
+            all_configs: s.profiles.items.clone(),
+        }
+    }
+    fn modules(&self) -> &[open_deveco_core::ModuleInfo] {
+        &self.workspace.project().modules
+    }
+}
+
+fn before_launch_base_request<S: configurations::WorkspaceView + ?Sized>(
+    workspace: &S,
     root: &std::path::Path,
     cfg: &open_deveco_core::RunConfiguration,
 ) -> open_deveco_core::BuildRequest {
-    let toolchain = current_toolchain();
-    let memory = state().with(|s| s.preferences.developer_tools.memory.clone());
+    let toolchain = workspace.toolchain().clone();
+    let memory = workspace.memory().clone();
     open_deveco_core::BuildRequest {
         workspace_root: root.to_owned(),
         module_name: cfg.module_name.clone(),
@@ -841,39 +863,28 @@ pub(super) fn execute_app_before_launch_steps(
     services: &open_deveco_core::AppServices,
     req: &open_deveco_core::BuildRequest,
     cfg: &open_deveco_core::RunConfiguration,
-    all_configs: &[open_deveco_core::RunConfiguration],
-    modules: &[open_deveco_core::ModuleInfo],
+    snapshot: &BeforeLaunchSnapshot,
     cancel: &execution::Cancellation,
 ) -> Result<Vec<String>, String> {
-    execute_before_launch_steps_with_request(services, cfg, all_configs, modules, cancel, req, 0)
+    execute_before_launch_steps_with_request(services, cfg, snapshot, cancel, req, 0)
 }
 
 fn execute_before_launch_steps(
     services: &open_deveco_core::AppServices,
     root: &std::path::Path,
     cfg: &open_deveco_core::RunConfiguration,
-    all_configs: &[open_deveco_core::RunConfiguration],
-    modules: &[open_deveco_core::ModuleInfo],
+    snapshot: &BeforeLaunchSnapshot,
     cancel: &execution::Cancellation,
     depth: usize,
 ) -> Result<Vec<String>, String> {
-    let base_req = before_launch_base_request(root, cfg);
-    execute_before_launch_steps_with_request(
-        services,
-        cfg,
-        all_configs,
-        modules,
-        cancel,
-        &base_req,
-        depth,
-    )
+    let base_req = before_launch_base_request(&snapshot.workspace, root, cfg);
+    execute_before_launch_steps_with_request(services, cfg, snapshot, cancel, &base_req, depth)
 }
 
 fn execute_before_launch_steps_with_request(
     services: &open_deveco_core::AppServices,
     cfg: &open_deveco_core::RunConfiguration,
-    all_configs: &[open_deveco_core::RunConfiguration],
-    modules: &[open_deveco_core::ModuleInfo],
+    snapshot: &BeforeLaunchSnapshot,
     cancel: &execution::Cancellation,
     base_req: &open_deveco_core::BuildRequest,
     depth: usize,
@@ -889,6 +900,8 @@ fn execute_before_launch_steps_with_request(
         return Ok(Vec::new());
     }
     let root = base_req.workspace_root.as_path();
+    let all_configs = snapshot.all_configs.as_slice();
+    let modules = snapshot.modules();
     let mut logs = Vec::new();
     for step in steps {
         if cancel.requested() {
@@ -1002,8 +1015,7 @@ fn execute_before_launch_steps_with_request(
                     services,
                     root,
                     &target,
-                    all_configs,
-                    modules,
+                    snapshot,
                     cancel,
                     depth + 1,
                 )?);
@@ -1023,13 +1035,21 @@ fn execute_before_launch_steps_with_request(
                     }
                     open_deveco_core::RunConfigurationKind::HvigorTask => {
                         logs.extend(super::hvigor::run_configuration_blocking(
-                            services, root, &target, cancel,
+                            services,
+                            root,
+                            &target,
+                            cancel,
+                            &snapshot.workspace,
                         )?);
                     }
                     open_deveco_core::RunConfigurationKind::App
                     | open_deveco_core::RunConfigurationKind::Native => {
                         logs.extend(super::debug::run_configuration_blocking(
-                            services, root, &target, cancel,
+                            services,
+                            root,
+                            &target,
+                            cancel,
+                            &snapshot.workspace,
                         )?);
                     }
                     _ => {
@@ -1149,8 +1169,7 @@ pub(super) fn trigger_plugin_execution(
         }
     }
     let root = current_project_root();
-    let all_configs = state().with_untracked(|s| s.profiles.items.clone());
-    let modules = state().with_untracked(|s| s.project.modules.clone());
+    let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
     let cfg = active.clone();
     let (job, tx) = execution::Job::channel(if debug {
         Activity::Debug
@@ -1158,8 +1177,15 @@ pub(super) fn trigger_plugin_execution(
         Activity::Run
     });
     let cancel = job.token();
-    let mut output_tx = None;
     let output = OutputActivation::from_config(&cfg);
+    let output_tx = Some(run_output::begin(
+        &cfg,
+        &cfg.name,
+        &cfg.module_name,
+        &cfg.plugin_type,
+        output,
+        debug,
+    ));
     state().update(|s| {
         s.job = Some(job);
         build_output::begin(s, None, output);
@@ -1173,30 +1199,20 @@ pub(super) fn trigger_plugin_execution(
                 cfg.plugin_type
             ),
         );
-        let channel = run_output::begin(
-            &cfg,
-            &cfg.name,
-            &cfg.module_name,
-            &cfg.plugin_type,
-            output,
-            debug,
-        );
-        output_tx = Some(channel);
     });
     std::thread::spawn(move || {
         let mut collected_logs = Vec::new();
-        let outcome =
-            execute_before_launch_steps(&services, &root, &cfg, &all_configs, &modules, &cancel, 0)
-                .and_then(|before_logs| {
-                    collected_logs.extend(before_logs);
-                    open_deveco_core::plugin::execute_plugin_run_configuration(
-                        &services.plugins,
-                        &cfg,
-                        &root,
-                        debug,
-                        Some(cancel.flag()),
-                    )
-                });
+        let outcome = execute_before_launch_steps(&services, &root, &cfg, &snapshot, &cancel, 0)
+            .and_then(|before_logs| {
+                collected_logs.extend(before_logs);
+                open_deveco_core::plugin::execute_plugin_run_configuration(
+                    &services.plugins,
+                    &cfg,
+                    &root,
+                    debug,
+                    Some(cancel.flag()),
+                )
+            });
         let plugin_summary = outcome
             .as_ref()
             .map(|o| o.summary.clone())
@@ -2823,14 +2839,9 @@ mod sync_after_create_tests {
                         };
                         let job = execution::Job::new(Activity::Build(BuildTask::Build));
                         let cancel = job.token();
+                        let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
                         let logs = execute_before_launch_steps(
-                            &services,
-                            &root,
-                            &cfg,
-                            std::slice::from_ref(&cfg),
-                            &modules,
-                            &cancel,
-                            0,
+                            &services, &root, &cfg, &snapshot, &cancel, 0,
                         )
                         .expect("before-launch tasks should run");
                         state().update(|s| s.project = original);

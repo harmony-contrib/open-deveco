@@ -21,11 +21,11 @@ pub(super) struct Pending {
 }
 
 fn modules(s: &IdeState) -> Vec<(String, String)> {
-    modules_for(s, &configurations::active(s).product_name)
+    modules_for(&s.project, &configurations::active(s).product_name)
 }
 
-fn modules_for(s: &IdeState, product: &str) -> Vec<(String, String)> {
-    s.project
+fn modules_for(project: &ProjectInfo, product: &str) -> Vec<(String, String)> {
+    project
         .modules
         .iter()
         .flat_map(|module| {
@@ -61,18 +61,18 @@ fn task_request(s: &IdeState, task: &HvigorTask) -> Option<BuildRequest> {
     task_request_for(s, configurations::active(s), task)
 }
 
-fn task_request_for(
-    s: &IdeState,
+fn task_request_for<S: configurations::WorkspaceView + ?Sized>(
+    s: &S,
     config: &RunConfiguration,
     task: &HvigorTask,
 ) -> Option<BuildRequest> {
-    if !task_applies_to(&s.project, &config.product_name, task) {
+    if !task_applies_to(s.project(), &config.product_name, task) {
         return None;
     }
     let mut request = configurations::request_for(s, config, BuildTask::Build);
     if let Some((module_name, target_name)) = &task.module {
         let module = s
-            .project
+            .project()
             .modules
             .iter()
             .find(|module| module.name == *module_name)?;
@@ -213,7 +213,7 @@ fn merge_tasks(defaults: Vec<HvigorTask>, discovered: Vec<HvigorTask>) -> Vec<Hv
 }
 
 fn tasks_for_state(s: &IdeState, config: &RunConfiguration) -> Vec<HvigorTask> {
-    let scopes = modules_for(s, &config.product_name);
+    let scopes = modules_for(&s.project, &config.product_name);
     let defaults = builtin_tasks(s, &scopes);
     match &s.hvigor {
         Some(list) if list.product == config.product_name && list.mode == config.build_mode => {
@@ -438,8 +438,8 @@ pub(crate) fn parse_command(input: &str) -> Option<ParsedCommand> {
     })
 }
 
-pub(super) fn parse_command_for(
-    s: &IdeState,
+pub(super) fn parse_command_for<S: configurations::WorkspaceView + ?Sized>(
+    s: &S,
     config: &RunConfiguration,
     input: &str,
 ) -> Option<ParsedCommand> {
@@ -456,7 +456,7 @@ pub(super) fn parse_command_for(
     }
     let mut task = HvigorTask::default();
     let name = if let Some((module, name)) = rest.trim_start_matches(':').split_once(':') {
-        let scopes = modules_for(s, &config.product_name);
+        let scopes = modules_for(s.project(), &config.product_name);
         task.module = scopes
             .iter()
             .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
@@ -536,6 +536,7 @@ pub(super) fn run_configuration_blocking(
     root: &std::path::Path,
     config: &RunConfiguration,
     cancel: &execution::Cancellation,
+    workspace: &configurations::WorkspaceSnapshot,
 ) -> Result<Vec<String>, String> {
     if cancel.requested() {
         return Err("Before-Launch cancelled".into());
@@ -545,13 +546,11 @@ pub(super) fn run_configuration_blocking(
     } else {
         config.hvigor_task.trim()
     };
-    let parsed = state()
-        .with_untracked(|s| parse_command_for(s, config, cmd))
-        .ok_or_else(|| nsh_core::t!("hvigor.invalid").to_string())?;
+    let parsed = parse_command_for(workspace, config, cmd)
+        .ok_or_else(|| workspace.messages().hvigor_invalid.clone())?;
     match parsed {
         ParsedCommand::Daemon(command) => {
-            let mut request = state()
-                .with_untracked(|s| configurations::request_for(s, config, BuildTask::Build));
+            let mut request = configurations::request_for(workspace, config, BuildTask::Build);
             request.workspace_root = root.to_owned();
             if cancel.requested() {
                 return Err("Before-Launch cancelled".into());
@@ -574,9 +573,8 @@ pub(super) fn run_configuration_blocking(
             Ok(report.logs)
         }
         ParsedCommand::Task(task) => {
-            let mut request = state()
-                .with_untracked(|s| task_request_for(s, config, &task))
-                .ok_or_else(|| nsh_core::t!("hvigor.tasks_stale").to_string())?;
+            let mut request = task_request_for(workspace, config, &task)
+                .ok_or_else(|| workspace.messages().hvigor_tasks_stale.clone())?;
             request.workspace_root = root.to_owned();
             if let Some(target) = task.assembly_target() {
                 request.target = Some(target);

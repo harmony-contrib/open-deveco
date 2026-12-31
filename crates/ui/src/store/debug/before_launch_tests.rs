@@ -341,6 +341,22 @@ fn install_services(
     tool_fail: bool,
     tool_block: bool,
 ) -> (Restore, Arc<BuildDouble>) {
+    install_services_with_plugins(
+        events,
+        fail_hvigor,
+        tool_fail,
+        tool_block,
+        crate::services::test_services().plugins,
+    )
+}
+
+fn install_services_with_plugins(
+    events: &Events,
+    fail_hvigor: bool,
+    tool_fail: bool,
+    tool_block: bool,
+    plugins: Arc<dyn open_deveco_core::plugin::PluginService>,
+) -> (Restore, Arc<BuildDouble>) {
     let original = app_services();
     let build = Arc::new(BuildDouble {
         events: events.clone(),
@@ -362,9 +378,55 @@ fn install_services(
         device,
         dap,
         plugin_tools: tools,
+        plugins,
         ..crate::services::test_services()
     });
     (Restore(original), build)
+}
+
+fn declarative_plugin_service() -> Arc<dyn open_deveco_core::plugin::PluginService> {
+    use open_deveco_core::plugin::{
+        Catalog, Extension, POINT_RUN_CONFIGURATION_TYPE, PluginInfo, PluginService,
+    };
+    struct DeclarativePlugins(Catalog);
+    impl PluginService for DeclarativePlugins {
+        fn catalog(&self) -> Arc<Catalog> {
+            Arc::new(self.0.clone())
+        }
+    }
+    Arc::new(DeclarativePlugins(Catalog {
+        generation: 1,
+        plugins: vec![PluginInfo {
+            id: "demo.plugins".into(),
+            enabled: true,
+            permissions: vec!["extension.run.configurationType".into()],
+            ..Default::default()
+        }],
+        extensions: vec![Extension {
+            id: "demo.plugins.run".into(),
+            plugin_id: "demo.plugins".into(),
+            point: POINT_RUN_CONFIGURATION_TYPE.into(),
+            version: 1,
+            executable: false,
+            config: serde_json::json!({
+                "title": "Declarative Runner",
+                "type_id": "demo.run",
+                "supports_debug": true,
+                "command": "echo demo-run"
+            }),
+        }],
+        ..Default::default()
+    }))
+}
+
+fn plugin_config(name: &str, before_launch: Vec<BeforeLaunchStep>) -> RunConfiguration {
+    RunConfiguration {
+        name: name.into(),
+        kind: RunConfigurationKind::Plugin,
+        plugin_type: "demo.run".into(),
+        before_launch,
+        ..Default::default()
+    }
 }
 
 fn wait_until(ui: &mut Headless, what: &str, events: &Events, marker: &str) -> Result<(), String> {
@@ -466,6 +528,10 @@ fn failing_before_launch_step_prevents_install_and_launch() -> Result<(), String
     ui.wait_until("failure finishes", Duration::from_secs(5), |screen| {
         screen_has(screen, "busy=false")
     })?;
+    assert!(
+        screen_has(ui.screen(), "Before-Launch Hvigor task 'CustomTask' failed"),
+        "failed Before-Launch step must surface a readable notice"
+    );
     assert_eq!(
         events.snapshot(),
         vec!["tool:First", "hvigor:entry:CustomTask"]
@@ -584,5 +650,88 @@ fn listed_sync_and_clean_steps_do_not_duplicate_flags_and_keep_order() -> Result
             "launch"
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn plugin_run_with_empty_before_launch_completes_on_worker() -> Result<(), String> {
+    before_launch_harness!(
+        PluginEmptyRunHarness,
+        RunConfigurations {
+            items: vec![plugin_config("plugin", Vec::new())],
+            active: 0,
+        }
+    );
+    let events = Events::default();
+    let (_restore, _build) =
+        install_services_with_plugins(&events, false, false, false, declarative_plugin_service());
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PluginEmptyRunHarness,
+    >()))
+    .unwrap();
+    ui.wait_for("id:run")?;
+    ui.press("id:run")?;
+    ui.wait_until("plugin run finishes", Duration::from_secs(5), |screen| {
+        screen_has(screen, "busy=false") && screen_has(screen, "echo demo-run")
+    })?;
+    assert!(events.snapshot().is_empty());
+    Ok(())
+}
+
+#[test]
+fn plugin_debug_with_empty_before_launch_completes_on_worker() -> Result<(), String> {
+    before_launch_harness!(
+        PluginEmptyDebugHarness,
+        RunConfigurations {
+            items: vec![plugin_config("plugin", Vec::new())],
+            active: 0,
+        }
+    );
+    let events = Events::default();
+    let (_restore, _build) =
+        install_services_with_plugins(&events, false, false, false, declarative_plugin_service());
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PluginEmptyDebugHarness,
+    >()))
+    .unwrap();
+    ui.wait_for("id:debug")?;
+    ui.press("id:debug")?;
+    ui.wait_until("plugin debug finishes", Duration::from_secs(5), |screen| {
+        screen_has(screen, "busy=false") && screen_has(screen, "echo demo-run")
+    })?;
+    assert!(events.snapshot().is_empty());
+    Ok(())
+}
+
+#[test]
+fn plugin_before_launch_failure_ends_job_with_readable_notice() -> Result<(), String> {
+    before_launch_harness!(
+        PluginFailingStepHarness,
+        RunConfigurations {
+            items: vec![RunConfiguration {
+                module_name: "entry".into(),
+                ..plugin_config("plugin", vec![hvigor_step("CustomTask")])
+            }],
+            active: 0,
+        }
+    );
+    let events = Events::default();
+    let (_restore, _build) =
+        install_services_with_plugins(&events, true, false, false, declarative_plugin_service());
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PluginFailingStepHarness,
+    >()))
+    .unwrap();
+    ui.wait_for("id:run")?;
+    ui.press("id:run")?;
+    ui.wait_until(
+        "plugin failure finishes",
+        Duration::from_secs(5),
+        |screen| {
+            screen_has(screen, "busy=false")
+                && screen_has(screen, "Before-Launch Hvigor task 'CustomTask' failed")
+        },
+    )?;
+    assert_eq!(events.snapshot(), vec!["hvigor:entry:CustomTask"]);
     Ok(())
 }
