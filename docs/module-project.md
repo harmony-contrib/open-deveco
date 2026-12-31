@@ -42,6 +42,8 @@
 
 工程树与磁盘监听均排除 Hvigor 生成的 `.test` 目录，避免[本地测试](module-test.md)的临时入口和报告触发源码刷新。模块下的 `src/test` 与 `src/ohosTest` 仍参与工程索引。
 
+- **EditorConfig 解析缓存**：`ProjectManager::editorconfig_for_file` 按 `(root, file)` 缓存最终 `EditorConfigOptions`，并按 `.editorconfig` 路径缓存解析后的节与实际编译好的 glob 匹配器（缺失或不可读的配置也缓存为不存在，数字范围正则只编译一次）。编辑器缩进、制表宽度、行尾和状态栏等视图求值命中缓存时只做内存查表，不遍历父目录、不读盘也不重新编译匹配器；首次解析或缓存失效后仍按原有规则从文件向上查找到根目录并处理 `root = true` 与覆盖优先级。`.editorconfig` 被修改、增删或重命名/移动时，从该配置所在目录向下失效对应已解析配置与最终结果；文件树和批量操作（写入、创建模板、重命名、删除、移动/复制、比较同步）完成后同步失效受影响路径，磁盘监听批次按配置路径或目录子树失效且空批次视为全量失效，`watch_workspace`/`watch_folders` 切换或重建工作区时清空缓存。缓存条目设有上限，超出时整体清空并重新加载。
+
 - **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。[便携配置](module-core.md)使用 `OPEN_DEVECO_HOME/data/open-deveco.db`。首次打开旧库时按规范路径迁移，重复工程保留最近一次名称和打开时间，历史快照保留原有 ID。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。

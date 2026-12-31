@@ -154,10 +154,6 @@ impl WorkspaceWatcher {
         self.git_changed.swap(false, Ordering::SeqCst)
     }
 
-    pub fn take_changed(&self) -> bool {
-        self.take_changes().is_some()
-    }
-
     pub(crate) fn take_changes(&self) -> Option<Vec<PathBuf>> {
         let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         active

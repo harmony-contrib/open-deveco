@@ -56,6 +56,7 @@ pub struct ProjectManager {
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
     history: history::Tracker,
+    editorconfig: editor_support::EditorConfigCache,
     sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     plugins: std::sync::RwLock<Option<std::sync::Arc<dyn open_deveco_core::plugin::PluginService>>>,
     syntax: std::sync::RwLock<Option<std::sync::Arc<dyn open_deveco_core::SyntaxService>>>,
@@ -110,6 +111,7 @@ impl ProjectManager {
             project_directory: None,
             watcher: WorkspaceWatcher::new(),
             history: Default::default(),
+            editorconfig: Default::default(),
             sdk_cancels: Default::default(),
             plugins: std::sync::RwLock::new(None),
             syntax: std::sync::RwLock::new(None),
@@ -466,11 +468,26 @@ impl ProjectService for ProjectManager {
         entries: &[(PathBuf, PathBuf)],
         copy: bool,
     ) -> CoreResult<()> {
-        scanner::entries::transfer(root, entries, copy)
+        let result = scanner::entries::transfer(root, entries, copy);
+        if result.is_ok() {
+            for (from, to) in entries {
+                self.editorconfig.invalidate_path(&root.join(to));
+                if !copy {
+                    self.editorconfig.invalidate_path(&root.join(from));
+                }
+            }
+        }
+        result
     }
 
     fn delete_project_entries(&self, root: &Path, entries: &[PathBuf]) -> CoreResult<()> {
-        history::delete(self, root, entries)
+        let result = history::delete(self, root, entries);
+        if result.is_ok() {
+            for entry in entries {
+                self.editorconfig.invalidate_path(&root.join(entry));
+            }
+        }
+        result
     }
 
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
@@ -481,9 +498,13 @@ impl ProjectService for ProjectManager {
 
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
         log::info!("Writing project file {}", file_path.display());
-        scanner::write_project_file(file_path, content).inspect_err(|err| {
+        let result = scanner::write_project_file(file_path, content).inspect_err(|err| {
             log::error!("Failed to write file {}: {err}", file_path.display());
-        })
+        });
+        if result.is_ok() && editor_support::is_editorconfig_path(file_path) {
+            self.editorconfig.invalidate_path(file_path);
+        }
+        result
     }
 
     fn prepare_resource(
@@ -507,13 +528,18 @@ impl ProjectService for ProjectManager {
             old_path.display(),
             new_path.display()
         );
-        scanner::rename_project_file(old_path, new_path).inspect_err(|err| {
+        let result = scanner::rename_project_file(old_path, new_path).inspect_err(|err| {
             log::error!(
                 "Failed to rename {} -> {}: {err}",
                 old_path.display(),
                 new_path.display()
             );
-        })
+        });
+        if result.is_ok() {
+            self.editorconfig.invalidate_path(old_path);
+            self.editorconfig.invalidate_path(new_path);
+        }
+        result
     }
 
     fn validate_template_targets(&self, root: &Path, files: &[PathBuf]) -> CoreResult<()> {
@@ -521,7 +547,15 @@ impl ProjectService for ProjectManager {
     }
 
     fn create_template_files(&self, root: &Path, files: &[(PathBuf, String)]) -> CoreResult<()> {
-        scanner::entries::create_template_files(root, files)
+        let result = scanner::entries::create_template_files(root, files);
+        if result.is_ok() {
+            for (path, _) in files {
+                if editor_support::is_editorconfig_path(path) {
+                    self.editorconfig.invalidate_path(&root.join(path));
+                }
+            }
+        }
+        result
     }
 
     fn create_resource_file(&self, root: &Path, relative: &Path, content: &str) -> CoreResult<()> {
@@ -540,12 +574,18 @@ impl ProjectService for ProjectManager {
             relative_path.display(),
             workspace_root.display()
         );
-        scanner::create_project_entry(workspace_root, relative_path, is_dir).inspect_err(|err| {
-            log::error!(
-                "Failed to create entry '{}': {err}",
-                relative_path.display()
-            );
-        })
+        let result = scanner::create_project_entry(workspace_root, relative_path, is_dir)
+            .inspect_err(|err| {
+                log::error!(
+                    "Failed to create entry '{}': {err}",
+                    relative_path.display()
+                );
+            });
+        if result.is_ok() {
+            self.editorconfig
+                .invalidate_path(&workspace_root.join(relative_path));
+        }
+        result
     }
 
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()> {
@@ -1008,6 +1048,7 @@ impl ProjectService for ProjectManager {
 
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
         log::info!("Watching workspace directory {}", workspace_root.display());
+        self.editorconfig.clear();
         self.watcher
             .watch(workspace_root)
             .and_then(|_| {
@@ -1023,6 +1064,7 @@ impl ProjectService for ProjectManager {
     }
 
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        self.editorconfig.clear();
         self.watcher.watch_folders(folders)?;
         self.history.start(&self.db, folders)
     }
@@ -1044,13 +1086,20 @@ impl ProjectService for ProjectManager {
     }
 
     fn take_workspace_changed(&self) -> bool {
-        self.watcher.take_changed()
+        match self.watcher.take_changes() {
+            Some(paths) => {
+                self.editorconfig.invalidate_watch_paths(&paths);
+                true
+            }
+            None => false,
+        }
     }
 
     fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
-        self.watcher
-            .take_changes()
-            .inspect(|paths| self.history.changed(paths))
+        self.watcher.take_changes().inspect(|paths| {
+            self.editorconfig.invalidate_watch_paths(paths);
+            self.history.changed(paths);
+        })
     }
 
     fn resolve_resource(
@@ -1399,7 +1448,16 @@ impl ProjectService for ProjectManager {
         Ok(info)
     }
     fn create_scaffold_files(&self, root: &Path, files: &[(String, String)]) -> CoreResult<()> {
-        scanner::create_scaffold_files(root, files)
+        let result = scanner::create_scaffold_files(root, files);
+        if result.is_ok() {
+            for (path, _) in files {
+                let path = Path::new(path);
+                if editor_support::is_editorconfig_path(path) {
+                    self.editorconfig.invalidate_path(&root.join(path));
+                }
+            }
+        }
+        result
     }
 
     fn project_sdk_health(&self, root: &Path) -> Vec<(u32, open_deveco_core::HealthStatus)> {
@@ -1549,7 +1607,14 @@ impl ProjectService for ProjectManager {
         preview: &open_deveco_core::WorkspaceReplacePreview,
     ) -> CoreResult<open_deveco_core::WorkspaceReplaceReport> {
         let syntax = self.syntax_service();
-        scanner::search::replace(self, root, request, preview, syntax.as_deref())
+        let report = scanner::search::replace(self, root, request, preview, syntax.as_deref())?;
+        for relative in &report.changed_files {
+            let path = Path::new(relative);
+            if editor_support::is_editorconfig_path(path) {
+                self.editorconfig.invalidate_path(&root.join(path));
+            }
+        }
+        Ok(report)
     }
     fn resource_catalog(&self, root: &Path) -> CoreResult<open_deveco_core::ResourceCatalog> {
         scanner::resource_edit::catalog(root)
@@ -1671,7 +1736,7 @@ impl ProjectService for ProjectManager {
         root: &Path,
         file: &Path,
     ) -> open_deveco_core::EditorConfigOptions {
-        editor_support::resolve_editorconfig(root, file)
+        self.editorconfig.resolve(root, file)
     }
     fn load_copyright_settings(
         &self,
@@ -1778,7 +1843,11 @@ impl ProjectService for ProjectManager {
     }
 
     fn sync_comparison_entry(&self, source: &Path, target: &Path) -> CoreResult<()> {
-        editor_support::sync_comparison_entry(source, target)
+        let result = editor_support::sync_comparison_entry(source, target);
+        if result.is_ok() {
+            self.editorconfig.invalidate_path(target);
+        }
+        result
     }
 
     fn write_compare_file(&self, path: &Path, content: &str) -> CoreResult<()> {
@@ -1791,7 +1860,11 @@ impl ProjectService for ProjectManager {
     }
 
     fn write_history_document(&self, root: &Path, path: &Path, content: &str) -> CoreResult<()> {
-        history::review::write(self, root, path, content)
+        let result = history::review::write(self, root, path, content);
+        if result.is_ok() && editor_support::is_editorconfig_path(path) {
+            self.editorconfig.invalidate_path(&root.join(path));
+        }
+        result
     }
     fn review_local_history(
         &self,
@@ -2238,6 +2311,131 @@ mod tests {
         assert!(reopened.preview_presets(&first).unwrap().is_empty());
         drop(reopened);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn editorconfig_cache_invalidates_through_file_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = ProjectManager::with_db_path(root.join("history.db"));
+        let file = root.join("entry/src/Index.ets");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let config = root.join(".editorconfig");
+        fs::write(
+            &config,
+            "root = true\n[*.ets]\nindent_style = space\nindent_size = 2\n",
+        )
+        .unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(2)
+        );
+
+        // Raw disk writes stay invisible until the service or watcher invalidates.
+        fs::write(
+            &config,
+            "root = true\n[*.ets]\nindent_style = space\nindent_size = 4\n",
+        )
+        .unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(2)
+        );
+
+        project
+            .write_project_file(
+                &config,
+                "root = true\n[*.ets]\nindent_style = space\nindent_size = 4\n",
+            )
+            .unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(4)
+        );
+
+        let nested_rel = PathBuf::from("entry/.editorconfig");
+        project
+            .create_project_entry(root, &nested_rel, false)
+            .unwrap();
+        let nested = root.join(&nested_rel);
+        project
+            .write_project_file(
+                &nested,
+                "root = true\n[*.ets]\nindent_style = tab\ntab_width = 3\nindent_size = tab\n",
+            )
+            .unwrap();
+        let nested_options = project.editorconfig_for_file(root, &file);
+        assert_eq!(nested_options.indent_size, Some(3));
+        assert_eq!(
+            nested_options.indent_style,
+            Some(open_deveco_core::IndentStyle::Tab)
+        );
+
+        let backup = root.join("entry/.editorconfig.bak");
+        project.rename_project_file(&nested, &backup).unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(4)
+        );
+        project.rename_project_file(&backup, &nested).unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(3)
+        );
+
+        project.delete_project_entry(root, &nested_rel).unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &file).indent_size,
+            Some(4)
+        );
+
+        let source_rel = PathBuf::from("entry/moved");
+        project
+            .create_project_entry(root, &source_rel, true)
+            .unwrap();
+        let moved_dir = root.join(&source_rel);
+        let moved_config = moved_dir.join(".editorconfig");
+        project
+            .write_project_file(&moved_config, "root = true\n[*.ets]\nindent_size = 5\n")
+            .unwrap();
+        let moved_file = moved_dir.join("Page.ets");
+        assert_eq!(
+            project.editorconfig_for_file(root, &moved_file).indent_size,
+            Some(5)
+        );
+
+        project
+            .transfer_project_entries(
+                root,
+                &[(PathBuf::from("entry/moved"), PathBuf::from("moved"))],
+                true,
+            )
+            .unwrap();
+        let copied_file = root.join("moved/Page.ets");
+        assert_eq!(
+            project
+                .editorconfig_for_file(root, &copied_file)
+                .indent_size,
+            Some(5)
+        );
+        fs::remove_dir_all(root.join("moved")).unwrap();
+        project
+            .transfer_project_entries(
+                root,
+                &[(PathBuf::from("entry/moved"), PathBuf::from("moved"))],
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            project.editorconfig_for_file(root, &moved_file).indent_size,
+            Some(4)
+        );
+        assert_eq!(
+            project
+                .editorconfig_for_file(root, &copied_file)
+                .indent_size,
+            Some(5)
+        );
     }
 
     #[test]

@@ -99,7 +99,7 @@ pub(super) fn encode(formats: &Formats, f: &FileEntry, next: SharedString) -> Sh
     }
 }
 fn editorconfig_for(s: &IdeState, f: &FileEntry) -> open_deveco_core::EditorConfigOptions {
-    let root = s.project.root.clone();
+    let root = &s.project.root;
     if !s.preferences.editor_options.editorconfig
         || root.as_os_str().is_empty()
         || !is_text(&f.full_path)
@@ -108,7 +108,7 @@ fn editorconfig_for(s: &IdeState, f: &FileEntry) -> open_deveco_core::EditorConf
     }
     crate::services::app_services()
         .project
-        .editorconfig_for_file(&root, &f.full_path)
+        .editorconfig_for_file(root, &f.full_path)
 }
 
 /// Apply the first matching per-file/directory encoding rule. Patterns are
