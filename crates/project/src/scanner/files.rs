@@ -42,6 +42,12 @@ pub fn read_project_file(file_path: &Path) -> CoreResult<String> {
     })
 }
 
+/// Read raw file bytes as one immutable snapshot for callers such as
+/// encoding detection and reload.
+pub fn read_file_bytes(file_path: &Path) -> std::io::Result<Vec<u8>> {
+    fs::read(file_path)
+}
+
 /// 将编辑器修改写回本地磁盘文件。
 pub fn write_project_file(file_path: &Path, content: &str) -> CoreResult<()> {
     fs::write(file_path, content).map_err(|err| {
