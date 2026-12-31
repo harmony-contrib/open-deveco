@@ -34,6 +34,10 @@ fn SettingsFixture() -> impl IntoElement {
                     "Apply edits",
                     store::apply_toolchain_draft,
                 ))
+                .child(secondary_button(
+                    "Close settings",
+                    store::close_settings_modal,
+                ))
                 .child(text(|| {
                     if store::settings_changed() {
                         "Unsaved"
@@ -51,6 +55,46 @@ fn SettingsFixture() -> impl IntoElement {
                     format!(
                         "Draft templates {}",
                         draft(|c| c.live_templates.items.len())
+                    )
+                }))
+                .child(text(|| {
+                    format!(
+                        "Draft groups {}",
+                        draft(|c| {
+                            c.live_templates
+                                .groups
+                                .iter()
+                                .map(|g| g.name.clone())
+                                .collect::<Vec<_>>()
+                                .join("|")
+                        })
+                    )
+                }))
+                .child(text(|| {
+                    format!(
+                        "Draft placements {}",
+                        draft(|c| {
+                            c.live_templates
+                                .items
+                                .iter()
+                                .map(|t| format!("{}@{}", t.abbreviation, t.group))
+                                .collect::<Vec<_>>()
+                                .join("|")
+                        })
+                    )
+                }))
+                .child(text(|| {
+                    format!(
+                        "Applied groups {}",
+                        store::editor_pref(|p| {
+                            p.customization
+                                .live_templates
+                                .groups
+                                .iter()
+                                .map(|g| g.name.clone())
+                                .collect::<Vec<_>>()
+                                .join("|")
+                        })
                     )
                 })),
         )
@@ -72,6 +116,8 @@ fn live_templates_and_file_headers_share_the_settings_transaction() -> Result<()
     let mut ui = fixture();
     ui.wait_for("id:template-add")?;
     ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
     ui.type_text("id:customization.abbreviation", "logx")?;
     ui.type_text("id:customization.template_text", "log($END$)")?;
     ui.wait_for("Draft templates 6")?;
@@ -231,5 +277,125 @@ fn validation_rejects_duplicate_outputs_and_disallowed_pattern_references() -> R
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ValidationFixture>());
     let mut ui = Headless::start(config).expect("Template validation");
     ui.wait_for("Validation complete")?;
+    Ok(())
+}
+
+#[test]
+fn live_template_add_menu_offers_template_and_named_group() -> Result<(), String> {
+    let mut ui = fixture();
+    ui.wait_for("id:template-add")?;
+    ui.wait_for("Draft templates 5")?;
+    ui.wait_for("Saved")?;
+
+    // Group checkboxes still toggle every template in that group.
+    ui.press("role:checkbox[TypeScript]")?;
+    ui.wait_for("–  clog   ")?;
+    ui.press("role:checkbox[TypeScript]")?;
+    ui.wait_for("✓  clog   ")?;
+    ui.press("id:template-group-0")?;
+    ui.wait_for("Saved")?;
+
+    // Opening the add menu does not insert anything; escaping it keeps the
+    // draft untouched.
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.wait_for("Template Group…")?;
+    ui.wait_for("Draft templates 5")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("Live Template", std::time::Duration::from_secs(1))?;
+    ui.wait_for("Draft templates 5")?;
+    ui.wait_for("Saved")?;
+
+    // The menu highlights Live Template, so Enter enters a new template
+    // draft, and cancelling edits discards that draft.
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press_key("enter")?;
+    ui.wait_for("Draft templates 6")?;
+    ui.wait_for("Unsaved")?;
+    ui.press_keys(&["k", "b", "d"])?;
+    assert_eq!(
+        ui.screen().input_text("id:customization.abbreviation")?,
+        Some("kbd")
+    );
+    ui.type_text("id:customization.template_text", "kbd($END$)")?;
+    ui.press("Discard edits")?;
+    ui.wait_for("Draft templates 5")?;
+    ui.wait_for("Saved")?;
+    ui.press("View live")?;
+    ui.wait_for("id:template-add")?;
+
+    // The group dialog validates unique names and Cancel leaves the draft
+    // unchanged.
+    ui.press("id:template-add")?;
+    ui.wait_for("Template Group…")?;
+    ui.press("Template Group…")?;
+    ui.wait_for("id:customization.group_name")?;
+    ui.press("id:template-group-cancel")?;
+    ui.wait_for_gone(
+        "id:customization.group_name",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.wait_for("Draft groups ArkTS|TypeScript|C++|Rust")?;
+
+    ui.press("id:template-add")?;
+    ui.wait_for("Template Group…")?;
+    ui.press_key("down")?;
+    ui.press_key("enter")?;
+    ui.wait_for("id:customization.group_name")?;
+    ui.type_text("id:customization.group_name", "ArkTS")?;
+    ui.wait_for("Enter a unique group name.")?;
+    assert!(!ui.screen().enabled("id:template-group-ok")?);
+    ui.clear("id:customization.group_name")?;
+    ui.type_text("id:customization.group_name", "Logging")?;
+    ui.press("id:template-group-ok")?;
+    ui.wait_for_gone(
+        "id:customization.group_name",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.wait_for("Draft groups ArkTS|TypeScript|C++|Rust|Logging")?;
+
+    // A template added after choosing the new group belongs to it.
+    ui.press("id:template-add")?;
+    ui.wait_for("Live Template")?;
+    ui.press("Live Template")?;
+    ui.wait_for("Draft templates 6")?;
+    ui.type_text("id:customization.abbreviation", "logx")?;
+    ui.type_text("id:customization.template_text", "log($END$)")?;
+    ui.wait_for(
+        "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logx@Logging",
+    )?;
+
+    // A second group lets the template move without changing its language
+    // context, and applied groups survive closing and reopening settings.
+    ui.press("id:template-add")?;
+    ui.wait_for("Template Group…")?;
+    ui.press("Template Group…")?;
+    ui.wait_for("id:customization.group_name")?;
+    ui.press_keys(&["o", "t", "h", "e", "r"])?;
+    ui.press_key("enter")?;
+    ui.wait_for_gone(
+        "id:customization.group_name",
+        std::time::Duration::from_secs(1),
+    )?;
+    ui.wait_for("Draft groups ArkTS|TypeScript|C++|Rust|Logging|other")?;
+    ui.press("Logging")?;
+    ui.press("id:customization.group")?;
+    ui.wait_for("role:menuitemradio[other]")?;
+    ui.press("role:menuitemradio[other]")?;
+    ui.wait_for(
+        "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logx@other",
+    )?;
+    ui.press("Apply edits")?;
+    ui.wait_for("Applied templates 6")?;
+    ui.wait_for("Applied groups ArkTS|TypeScript|C++|Rust|Logging|other")?;
+    ui.wait_for("Saved")?;
+    ui.press("Close settings")?;
+    ui.press("View live")?;
+    ui.wait_for("id:template-add")?;
+    ui.wait_for("Draft groups ArkTS|TypeScript|C++|Rust|Logging|other")?;
+    ui.wait_for(
+        "Draft placements logd@ArkTS|arkrow@ArkTS|clog@TypeScript|cout@C++|prln@Rust|logx@other",
+    )?;
     Ok(())
 }

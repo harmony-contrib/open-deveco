@@ -379,6 +379,7 @@ struct PageSelection {
     palette: Signal<&'static str>,
     role: Signal<&'static str>,
     live: Signal<usize>,
+    live_group: Signal<usize>,
     file: Signal<usize>,
     child: Signal<Option<usize>>,
 }
@@ -390,6 +391,7 @@ impl Default for PageSelection {
             palette: signal("arkts"),
             role: signal("keyword"),
             live: signal(0),
+            live_group: signal(0),
             file: signal(0),
             child: signal(None),
         }

@@ -50,18 +50,34 @@ fn overlay_tracker() -> (Signal<OpenOverlays>, Rc<Cell<bool>>) {
 }
 
 fn track_menu(element: nsh_base::MenuElement) -> nsh_base::MenuElement {
+    track_menu_with(element, || {}, || {})
+}
+
+fn track_menu_with(
+    element: nsh_base::MenuElement,
+    opened: impl Fn() + 'static,
+    closed: impl Fn() + 'static,
+) -> nsh_base::MenuElement {
     let (host, counted) = overlay_tracker();
     let change_counted = counted.clone();
     let open_counted = counted.clone();
     let close_counted = counted;
+    let opened = Rc::new(opened);
+    let closed = Rc::new(closed);
     element
         .on_open_change(move |event: &nsh_base::MenuEvent| {
             if let nsh_base::MenuEvent::OpenChange(open, _) = event {
                 set_overlay_counted(host, &change_counted, *open);
             }
         })
-        .on_open(move || set_overlay_counted(host, &open_counted, true))
-        .on_close(move || set_overlay_counted(host, &close_counted, false))
+        .on_open(move || {
+            set_overlay_counted(host, &open_counted, true);
+            opened();
+        })
+        .on_close(move || {
+            set_overlay_counted(host, &close_counted, false);
+            closed();
+        })
 }
 
 fn track_context_menu(element: nsh_base::ContextMenuElement) -> nsh_base::ContextMenuElement {
@@ -1382,7 +1398,18 @@ pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 
 pub(crate) fn popup_menu() -> nsh_base::MenuElement {
-    track_menu(menu()).offset(px(3.)).popup_style(|s| {
+    popup_menu_with(track_menu(menu()))
+}
+
+pub(crate) fn popup_menu_observing(
+    opened: impl Fn() + 'static,
+    closed: impl Fn() + 'static,
+) -> nsh_base::MenuElement {
+    popup_menu_with(track_menu_with(menu(), opened, closed))
+}
+
+fn popup_menu_with(element: nsh_base::MenuElement) -> nsh_base::MenuElement {
+    element.offset(px(3.)).popup_style(|s| {
         s.p_1()
             .min_w(px(196.))
             .max_w(popup_width_limit(196.))
