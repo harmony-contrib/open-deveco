@@ -1,6 +1,6 @@
 //! Editor options share the settings draft. Mounted editors only read committed values.
 use super::*;
-use crate::controls::{config_menu, menu_action, option_checkbox};
+use crate::controls::{config_menu, config_menu_with_test_id, menu_action, option_checkbox};
 use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
@@ -93,6 +93,18 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.brace",
             "editor_options.import_sort",
             "editor_options.imports",
+            "editor_options.blank_lines",
+            "editor_options.blank_in_code",
+            "editor_options.blank_after_imports",
+            "editor_options.blank_around_class",
+            "editor_options.blank_around_field",
+            "editor_options.blank_around_method",
+            "editor_options.blank_around_function",
+            "editor_options.blank_around_field_interface",
+            "editor_options.blank_around_method_interface",
+            "editor_options.blank_around_field_struct",
+            "editor_options.blank_around_method_struct",
+            "editor_options.invalid_blank_lines",
             "editorconfig.enabled",
             "editorconfig.hint",
             "editor_options.detect_indent",
@@ -111,6 +123,21 @@ pub(super) fn validate(options: &open_deveco_core::EditorOptions) -> Result<(), 
     }
     if !(20..=320).contains(&options.general.ruler_column) {
         return Err(nsh_core::t!("editor_options.invalid_ruler"));
+    }
+    let styles = [
+        options.code_style.arkts,
+        options.code_style.typescript,
+        options.code_style.json5,
+        options.code_style.cpp,
+        options.code_style.xml,
+        options.code_style.css,
+    ];
+    if styles
+        .into_iter()
+        .flatten()
+        .any(|style| !style.blank_line_rules().valid())
+    {
+        return Err(nsh_core::t!("editor_options.invalid_blank_lines"));
     }
     Ok(())
 }
@@ -161,6 +188,26 @@ fn number(
             values
                 .iter()
                 .copied()
+                .map(|n| menu_action(n.to_string(), move || set(n)).into_element())
+                .collect(),
+        ),
+    )
+}
+
+fn blank_number(
+    key: &'static str,
+    test_id: &'static str,
+    get: impl Fn() -> u8 + Copy + 'static,
+    set: impl Fn(u8) + Copy + 'static,
+) -> View {
+    form_row(
+        key,
+        config_menu_with_test_id(
+            Lucide::Settings,
+            move || get().to_string().into(),
+            || px(160.),
+            Some(test_id),
+            (0..=open_deveco_core::MAX_BLANK_LINES)
                 .map(|n| menu_action(n.to_string(), move || set(n)).into_element())
                 .collect(),
         ),
@@ -362,6 +409,9 @@ fn update(language: LanguageId, f: impl FnOnce(&mut LanguageStyle)) {
 fn supports_import_sort(language: LanguageId) -> bool {
     matches!(language, LanguageId::ArkTs | LanguageId::TypeScript)
 }
+fn supports_blank_lines(language: LanguageId) -> bool {
+    matches!(language, LanguageId::ArkTs | LanguageId::TypeScript)
+}
 
 fn style_page() -> View {
     use LanguageId::*;
@@ -470,6 +520,97 @@ fn style_page() -> View {
                     .gap_3()
                     .child(heading("editor_options.imports"))
                     .child(toggle!("editor_options.import_sort", import_sort))
+            },
+        ))
+        .child(when(
+            move || supports_blank_lines(selected()),
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("editor_options.blank_lines"))
+                    .child(blank_number(
+                        "editor_options.blank_in_code",
+                        "blank_lines.in_code",
+                        move || style().keep_blank_lines_in_code,
+                        move |n| update(selected(), |s| s.keep_blank_lines_in_code = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_after_imports",
+                        "blank_lines.after_imports",
+                        move || style().blank_lines_after_imports,
+                        move |n| update(selected(), |s| s.blank_lines_after_imports = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_class",
+                        "blank_lines.around_class",
+                        move || style().blank_lines_around_class,
+                        move |n| update(selected(), |s| s.blank_lines_around_class = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_field",
+                        "blank_lines.around_field",
+                        move || style().blank_lines_around_field,
+                        move |n| update(selected(), |s| s.blank_lines_around_field = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_method",
+                        "blank_lines.around_method",
+                        move || style().blank_lines_around_method,
+                        move |n| update(selected(), |s| s.blank_lines_around_method = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_function",
+                        "blank_lines.around_function",
+                        move || style().blank_lines_around_function,
+                        move |n| update(selected(), |s| s.blank_lines_around_function = n),
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_field_interface",
+                        "blank_lines.around_field_interface",
+                        move || style().blank_lines_around_field_in_interface,
+                        move |n| {
+                            update(selected(), |s| s.blank_lines_around_field_in_interface = n)
+                        },
+                    ))
+                    .child(blank_number(
+                        "editor_options.blank_around_method_interface",
+                        "blank_lines.around_method_interface",
+                        move || style().blank_lines_around_method_in_interface,
+                        move |n| {
+                            update(selected(), |s| s.blank_lines_around_method_in_interface = n)
+                        },
+                    ))
+                    .child(when(
+                        move || selected() == ArkTs,
+                        move || {
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_3()
+                                .child(blank_number(
+                                    "editor_options.blank_around_field_struct",
+                                    "blank_lines.around_field_struct",
+                                    move || style().blank_lines_around_field_in_struct,
+                                    move |n| {
+                                        update(selected(), |s| {
+                                            s.blank_lines_around_field_in_struct = n
+                                        })
+                                    },
+                                ))
+                                .child(blank_number(
+                                    "editor_options.blank_around_method_struct",
+                                    "blank_lines.around_method_struct",
+                                    move || style().blank_lines_around_method_in_struct,
+                                    move |n| {
+                                        update(selected(), |s| {
+                                            s.blank_lines_around_method_in_struct = n
+                                        })
+                                    },
+                                ))
+                        },
+                    ))
             },
         ))
         .child(secondary_button(tr("editor_options.inherit"), move || {
@@ -614,6 +755,11 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     } else {
         format!("{value}, {second}")
     };
+    if language == LanguageId::Json5 {
+        return format!(
+            "{{\n{blank}{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}"
+        );
+    }
     let mut imports = Vec::new();
     if supports_import_sort(language) {
         let mut entries = [
@@ -630,18 +776,45 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
             entries.sort_by_key(|(module, _)| *module);
         }
         imports.extend(entries.into_iter().map(|(_, line)| line));
-        imports.push(String::new());
     }
-    let prefix = imports.join("\n");
-    if language == LanguageId::Json5 {
-        format!(
-            "{prefix}{{\n{blank}{indent}devices: [\n{indent}{indent}{row}{comma}\n{indent}]{comma}\n}}"
-        )
+    let extra = if s.keep_indents_on_empty_lines {
+        format!("{indent}{indent}\n").repeat(4)
     } else {
-        format!(
-            "{prefix}function devices() {{\n{blank}{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
-        )
+        "\n".repeat(4)
+    };
+    let mut source = String::new();
+    if !imports.is_empty() {
+        source.push_str(&imports.join("\n"));
+        source.push('\n');
     }
+    source.push_str("abstract class Devices {\n");
+    source.push_str(&format!("{indent}value: number = 1{semi}\n"));
+    source.push_str(&format!("{indent}name: string = {q}HarmonyOS{q}{semi}\n"));
+    source.push_str(&format!(
+        "{indent}devices(): string {{\n{blank}{indent}{indent}const first = 1{semi}\n{extra}{indent}{indent}return this.name{semi}\n{indent}}}\n"
+    ));
+    source.push_str("}\n");
+    source.push_str("interface Device {\n");
+    source.push_str(&format!("{indent}name: string{semi}\n"));
+    source.push_str(&format!("{indent}label(): string{semi}\n"));
+    source.push_str(&format!("{indent}label2(): string{semi}\n"));
+    source.push_str("}\n");
+    if language == LanguageId::ArkTs {
+        source.push_str("@Component\nstruct DeviceItem {\n");
+        source.push_str(&format!(
+            "{indent}@State name: string = {q}HarmonyOS{q}{semi}\n"
+        ));
+        source.push_str(&format!("{indent}@State count: number = 0{semi}\n"));
+        source.push_str(&format!(
+            "{indent}build() {{\n{indent}{indent}Text(this.name){semi}\n{indent}}}\n"
+        ));
+        source.push_str("}\n");
+    }
+    source.push_str(&format!(
+        "function devices() {{\n{blank}{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
+    ));
+    let normalized = open_deveco_core::normalize_blank_lines(&source, &s.blank_line_rules());
+    normalized.trim_end_matches('\n').to_owned()
 }
 
 #[cfg(test)]
@@ -970,6 +1143,24 @@ mod tests {
                     style.is_none_or(|style| style.single_quotes),
                 )
             }))
+            .child(text(|| {
+                let style = store::draft_pref(|p| p.editor_options.code_style.arkts);
+                let style = style.unwrap_or_default();
+                format!(
+                    "ArkBlanks {} {} {}",
+                    style.keep_blank_lines_in_code,
+                    style.blank_lines_after_imports,
+                    style.blank_lines_around_field_in_struct
+                )
+            }))
+            .child(text(|| {
+                let style = store::draft_pref(|p| p.editor_options.code_style.typescript);
+                let style = style.unwrap_or_default();
+                format!(
+                    "TsBlanks {} {}",
+                    style.keep_blank_lines_in_code, style.blank_lines_after_imports
+                )
+            }))
             .child(
                 view()
                     .w_full()
@@ -1063,6 +1254,163 @@ mod tests {
         ui.press("Use Editor Settings")?;
         ui.wait_for("Indent (2, true)")?;
         ui.wait_for("id:status-indent >> 2 spaces")?;
+        Ok(())
+    }
+
+    fn blank_gap_before(text: &str, marker: &str) -> usize {
+        let lines: Vec<&str> = text.lines().collect();
+        let index = lines
+            .iter()
+            .position(|line| line.trim_start().starts_with(marker))
+            .unwrap_or_else(|| panic!("missing marker {marker:?} in:\n{text}"));
+        let mut count = 0;
+        let mut cursor = index;
+        while cursor > 0 && lines[cursor - 1].trim().is_empty() {
+            count += 1;
+            cursor -= 1;
+        }
+        count
+    }
+
+    #[test]
+    fn preview_applies_blank_line_rules_for_imports_and_declarations() {
+        let style = LanguageStyle {
+            keep_blank_lines_in_code: 3,
+            blank_lines_after_imports: 2,
+            blank_lines_around_class: 1,
+            blank_lines_around_field: 1,
+            blank_lines_around_method: 2,
+            blank_lines_around_function: 3,
+            blank_lines_around_field_in_interface: 2,
+            blank_lines_around_method_in_interface: 2,
+            blank_lines_around_field_in_struct: 2,
+            blank_lines_around_method_in_struct: 2,
+            ..Default::default()
+        };
+        let preview = example(LanguageId::ArkTs, style);
+        assert_eq!(
+            blank_gap_before(&preview, "import { alpha }"),
+            0,
+            "{preview}"
+        );
+        assert_eq!(
+            blank_gap_before(&preview, "abstract class Devices"),
+            2,
+            "{preview}"
+        );
+        assert_eq!(
+            blank_gap_before(&preview, "interface Device"),
+            1,
+            "{preview}"
+        );
+        assert_eq!(blank_gap_before(&preview, "@Component"), 1, "{preview}");
+        assert_eq!(
+            blank_gap_before(&preview, "function devices()"),
+            3,
+            "{preview}"
+        );
+        assert_eq!(blank_gap_before(&preview, "name: string ="), 1, "{preview}");
+        assert_eq!(
+            blank_gap_before(&preview, "devices(): string"),
+            2,
+            "{preview}"
+        );
+        assert_eq!(
+            blank_gap_before(&preview, "return this.name"),
+            3,
+            "{preview}"
+        );
+        assert_eq!(
+            blank_gap_before(&preview, "label(): string"),
+            2,
+            "{preview}"
+        );
+        assert_eq!(
+            blank_gap_before(&preview, "label2(): string"),
+            2,
+            "{preview}"
+        );
+        assert_eq!(blank_gap_before(&preview, "@State count"), 2, "{preview}");
+        assert_eq!(blank_gap_before(&preview, "build()"), 2, "{preview}");
+
+        // TypeScript uses the shared rules without ArkUI struct declarations.
+        let ts = example(LanguageId::TypeScript, style);
+        assert_eq!(blank_gap_before(&ts, "abstract class Devices"), 2, "{ts}");
+        assert_eq!(blank_gap_before(&ts, "function devices()"), 3, "{ts}");
+        assert!(!ts.contains("struct DeviceItem"));
+    }
+
+    #[component]
+    fn BlankLineValidationHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut style = LanguageStyle {
+            keep_blank_lines_in_code: open_deveco_core::MAX_BLANK_LINES + 1,
+            ..Default::default()
+        };
+        let mut options = open_deveco_core::EditorOptions {
+            code_style: CodeStyles {
+                arkts: Some(style),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(validate(&options).is_err());
+        style.keep_blank_lines_in_code = open_deveco_core::MAX_BLANK_LINES;
+        style.blank_lines_after_imports = open_deveco_core::MAX_BLANK_LINES;
+        options.code_style.arkts = Some(style);
+        assert!(validate(&options).is_ok());
+        text("blank validation verified")
+    }
+
+    #[test]
+    fn blank_line_draft_validation_rejects_out_of_range_values() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            BlankLineValidationHarness,
+        >()))
+        .expect("blank line validation harness");
+        app.wait_for("blank validation verified")
+    }
+
+    #[test]
+    fn blank_line_drafts_cancel_and_reopen_with_defaults() -> Result<(), String> {
+        let mut ui = code_style_flow();
+        ui.wait_for("Cursor 2:3")?;
+        ui.press("id:status-indent")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("Page CodeStyle")?;
+        ui.wait_for("ArkBlanks 2 1 0")?;
+        ui.wait_for("Blank Lines")?;
+
+        ui.press("id:blank_lines.in_code")?;
+        ui.press("role:menuitem[4]")?;
+        ui.wait_for("ArkBlanks 4 1 0")?;
+        ui.press("id:blank_lines.after_imports")?;
+        ui.press("role:menuitem[5]")?;
+        ui.wait_for("ArkBlanks 4 5 0")?;
+        ui.press("id:blank_lines.around_field_struct")?;
+        ui.press("role:menuitem[6]")?;
+        ui.wait_for("ArkBlanks 4 5 6")?;
+
+        // Drafts stay isolated per language tab while the preview updates live.
+        ui.press("TypeScript")?;
+        ui.wait_for("StyleLang TypeScript")?;
+        ui.wait_for("TsBlanks 2 1")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.press("ArkTS")?;
+        ui.wait_for("StyleLang ArkTs")?;
+        ui.wait_for("ArkBlanks 4 5 6")?;
+
+        // Cancel discards numeric blank-line drafts and reopening restores saved values.
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
+        ui.wait_for("ArkBlanks 2 1 0")?;
+        ui.press("id:status-indent")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("Page CodeStyle")?;
+        ui.wait_for("ArkBlanks 2 1 0")?;
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 

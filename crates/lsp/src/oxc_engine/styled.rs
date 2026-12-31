@@ -82,6 +82,45 @@ fn keep_trailing(path: &Path, language: LanguageId, original: &str, mut output: 
     output
 }
 
+const BLANK_LINE_MARKER: &str = "/*open_deveco_blank_line*/";
+
+fn remove_blank_line_markers(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line, ending, tail) = match rest.find('\n') {
+            Some(position) => {
+                let end = position + 1;
+                let line = &rest[..position];
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let ending = &rest[line.len()..end];
+                (line, ending, &rest[end..])
+            }
+            None => (rest, "", ""),
+        };
+        if line.contains(BLANK_LINE_MARKER) {
+            let mut cleaned = String::with_capacity(line.len());
+            let mut rest_of_line = line;
+            while let Some(position) = rest_of_line.find(BLANK_LINE_MARKER) {
+                cleaned.push_str(&rest_of_line[..position]);
+                rest_of_line = &rest_of_line[position + BLANK_LINE_MARKER.len()..];
+            }
+            cleaned.push_str(rest_of_line);
+            if cleaned.trim().is_empty() {
+                output.push_str(ending);
+            } else {
+                output.push_str(cleaned.trim_end());
+                output.push_str(ending);
+            }
+        } else {
+            output.push_str(line);
+            output.push_str(ending);
+        }
+        rest = tail;
+    }
+    output
+}
+
 pub(crate) fn format_styled(
     path: &Path,
     language: LanguageId,
@@ -89,11 +128,25 @@ pub(crate) fn format_styled(
     style: LanguageStyle,
 ) -> CoreResult<String> {
     if language != LanguageId::Json5 {
-        let formatted = script(path, language, text, style)?;
-        if style.import_sort && matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
-            return Ok(super::sort_imports::sort_imports(
-                path, language, &formatted,
-            ));
+        let scripts = matches!(language, LanguageId::ArkTs | LanguageId::TypeScript);
+        let prepared = scripts.then(|| {
+            open_deveco_core::encode_blank_lines(
+                text,
+                style.keep_blank_lines_in_code,
+                BLANK_LINE_MARKER,
+            )
+        });
+        let input = prepared.as_deref().unwrap_or(text);
+        let mut formatted = script(path, language, input, style)?;
+        if scripts {
+            formatted = remove_blank_line_markers(&formatted);
+        }
+        if style.import_sort && scripts {
+            formatted = super::sort_imports::sort_imports(path, language, &formatted);
+        }
+        if scripts {
+            formatted =
+                open_deveco_core::normalize_blank_lines(&formatted, &style.blank_line_rules());
         }
         return Ok(formatted);
     }

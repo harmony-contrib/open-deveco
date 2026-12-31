@@ -149,8 +149,9 @@ pub use syntax::{LexicalRanges, NoSyntax, SyntaxRegion, SyntaxService, SyntaxStr
 
 #[cfg(feature = "ide")]
 pub use editor_support::{
-    CopyrightSettings, CopyrightUpdate, EditorConfigOptions, EndOfLine, IndentStyle, TodoMatch,
-    TodoPattern, detect_indent,
+    BlankLineRules, CopyrightSettings, CopyrightUpdate, EditorConfigOptions, EndOfLine,
+    IndentStyle, MAX_BLANK_LINES, TodoMatch, TodoPattern, detect_indent, encode_blank_lines,
+    normalize_blank_lines,
 };
 #[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};

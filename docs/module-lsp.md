@@ -76,7 +76,7 @@
 
    Rust、仓颉和 C/C++ 优先用 `rustfmt`、`cjfmt` 和 `clang-format` 格式化缓冲区。找不到命令时，同步文档还可使用已启用的语言服务。若没有提供方接手，`CoreError::MissingFormatter` 会指出缺失的命令。点击通知中的「工具链设置」可直接检查语言与框架页的 `CARGO_HOME`、`CANGJIE_HOME` 或 NDK 路径。配对计算机上的工具需在该计算机上配置。
 
-   当插件语言或纯文本没有可用的格式化提供方，或相关语言服务已禁用，格式化请求返回 `CoreError::UnsupportedFormatting`。仅当格式化器成功返回后才应用 EditorConfig，结果未变化时编辑器提示无需更改，保留原来的修改状态。保存时缺少格式化器不阻止写入，也不丢弃已完成的导入优化和代码清理。语言代码样式分别用 `indent_width` 生成每级缩进、用 `tab_width` 渲染和按制表位转换混合缩进；`.editorconfig` 的 `indent_size` 与 `tab_width` 分别覆盖两者。
+   当插件语言或纯文本没有可用的格式化提供方，或相关语言服务已禁用，格式化请求返回 `CoreError::UnsupportedFormatting`。仅当格式化器成功返回后才应用 EditorConfig，结果未变化时编辑器提示无需更改，保留原来的修改状态。保存时缺少格式化器不阻止写入，也不丢弃已完成的导入优化和代码清理。语言代码样式分别用 `indent_width` 生成每级缩进、用 `tab_width` 渲染和按制表位转换混合缩进；`.editorconfig` 的 `indent_size` 与 `tab_width` 分别覆盖两者。ArkTS/TypeScript 样式格式化在 OXC 格式化与 import 排序后应用 `BlankLineRules`：先通过标记保留 OXC 会折叠的连续空行，再按 `keep_blank_lines_in_code` 截断过量空行，并在导入后、类/接口/结构体声明及方法/字段/函数周围补足配置的最小空行，使实际格式化与设置页预览保持一致。
 
    rust-analyzer 加载工作区时可能对未编辑的文档返回 `ContentModified`。客户端仅在版本未变时于原请求期限内重发悬浮、定义、补全及诊断查询，最多三次。
 
