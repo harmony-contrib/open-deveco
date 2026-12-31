@@ -1047,6 +1047,10 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
 
 pub(super) fn installed(drafts: Drafts) -> AnyElement {
     let query = signal(String::new());
+    crate::windows::settings::register_local_search(
+        move || query.with_untracked(|value| !value.is_empty()),
+        move || query.set(String::new()),
+    );
     let expanded = signal(None::<String>);
     let selected = signal(String::new());
     let locale = computed(crate::store::ui_language);

@@ -4,6 +4,8 @@ mod arkui_x;
 mod customization;
 mod developer_tools;
 mod editor_options;
+mod escape;
+pub(crate) use escape::register_local_search;
 
 pub(crate) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
     editor_options::validate(&prefs.editor_options)?;
@@ -174,16 +176,21 @@ pub fn settings_window() -> impl IntoElement {
 }
 
 fn settings_window_content() -> impl IntoElement {
+    crate::modals::provide_escape_scope();
     let query = signal(String::new());
     let setup = signal(false);
+    let layers = escape::EscapeLayers::new();
+    provide_context(layers.clone());
     crate::modals::dismiss_on_escape(move || {
         if setup.get_untracked() {
             setup.set(false);
             store::arkui_x::probe_tools(store::arkui_x::draft());
-        } else if query.with_untracked(|term| !term.is_empty()) {
-            query.set(String::new());
-        } else {
-            store::close_settings_modal()
+        } else if !layers.clear_innermost() {
+            if query.with_untracked(|term| !term.is_empty()) {
+                query.set(String::new());
+            } else {
+                store::close_settings_modal()
+            }
         }
     });
     view()
@@ -3530,6 +3537,441 @@ mod tests {
                 r#"IconState|Some("{expected_id}")|Some("{expected_id}")"#
             ))?;
         }
+        Ok(())
+    }
+
+    static ESCAPE_LOCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    fn set_escape_locale(locale: crate::i18n::LanguageOption) {
+        let value = match locale {
+            crate::i18n::LanguageOption::ZhCn => 0,
+            crate::i18n::LanguageOption::ZhTw => 1,
+            crate::i18n::LanguageOption::En => 2,
+            crate::i18n::LanguageOption::Ru => 3,
+        };
+        ESCAPE_LOCALE.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn escape_locale() -> crate::i18n::LanguageOption {
+        match ESCAPE_LOCALE.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => crate::i18n::LanguageOption::ZhCn,
+            1 => crate::i18n::LanguageOption::ZhTw,
+            2 => crate::i18n::LanguageOption::En,
+            _ => crate::i18n::LanguageOption::Ru,
+        }
+    }
+
+    struct EscapeRulesService(
+        std::sync::Arc<std::sync::Mutex<Vec<open_deveco_core::LintRuleInfo>>>,
+    );
+
+    impl open_deveco_core::LspService for EscapeRulesService {
+        fn name(&self) -> &'static str {
+            "settings escape rules"
+        }
+        fn open_document(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn lint_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_document(
+            &self,
+            _: &std::path::Path,
+            text: &str,
+        ) -> open_deveco_core::CoreResult<String> {
+            Ok(text.into())
+        }
+        fn load_lint_rules(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::LintRuleInfo>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save_lint_rules(
+            &self,
+            root: &std::path::Path,
+            rules: &[open_deveco_core::LintRuleInfo],
+        ) -> open_deveco_core::CoreResult<std::path::PathBuf> {
+            *self.0.lock().unwrap() = rules.to_vec();
+            Ok(root.join("code-linter.json5"))
+        }
+    }
+
+    struct RestoreSettingsEscapeServices(open_deveco_core::AppServices);
+    impl Drop for RestoreSettingsEscapeServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn escape_rules() -> Vec<open_deveco_core::LintRuleInfo> {
+        [
+            "arkts-no-unused-vars",
+            "arkts-no-unused-imports",
+            "arkts-no-var",
+            "arkts-no-any",
+        ]
+        .into_iter()
+        .map(|code| open_deveco_core::LintRuleInfo {
+            code: code.into(),
+            group: "ArkTS".into(),
+            enabled: true,
+            severity: open_deveco_core::DiagnosticSeverity::Warning,
+            default_enabled: true,
+            default_severity: open_deveco_core::DiagnosticSeverity::Warning,
+            scopes: Vec::new(),
+        })
+        .collect()
+    }
+
+    #[component]
+    fn SettingsEscapeFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(escape_locale());
+        crate::plugins::initialize();
+        store::mcp::test_support::prepare_test_workspace(std::path::PathBuf::from(
+            "/samples/settings-escape",
+        ));
+        store::seed_plugin_editor();
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Inspections);
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(store::show_settings_modal, settings_window_content))
+    }
+
+    fn start_settings_escape_app() -> Result<Headless, String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsEscapeFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1100.), px(820.));
+        Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    fn assert_wait_text(
+        app: &mut Headless,
+        what: &str,
+        selector: &str,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        app.wait_until(what, std::time::Duration::from_secs(2), |screen| {
+            screen.input_text(selector).ok().flatten() == expected
+        })
+    }
+
+    fn profile_escape_labels(
+        locale: crate::i18n::LanguageOption,
+    ) -> (&'static str, &'static str, &'static str, &'static str) {
+        match locale {
+            crate::i18n::LanguageOption::ZhCn => (
+                "管理检查配置文件",
+                "创建副本…",
+                "请输入不重复且不超过 100 个字符的名称。",
+                "项目默认",
+            ),
+            crate::i18n::LanguageOption::ZhTw => (
+                "管理檢查設定檔",
+                "建立副本…",
+                "請輸入不重複且不超過 100 個字元的名稱。",
+                "專案預設",
+            ),
+            crate::i18n::LanguageOption::En => (
+                "Manage Inspection Profiles",
+                "Duplicate…",
+                "Use a unique name of up to 100 characters.",
+                "Project Default",
+            ),
+            crate::i18n::LanguageOption::Ru => (
+                "Управление профилями проверок",
+                "Создать копию…",
+                "Введите уникальное имя длиной до 100 символов.",
+                "По умолчанию для проекта",
+            ),
+        }
+    }
+
+    #[test]
+    fn escape_clears_inspection_filter_then_global_search_then_closes_across_locales()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreSettingsEscapeServices(original.clone());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(escape_rules()));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            lsp: std::sync::Arc::new(EscapeRulesService(state)),
+            ..original
+        });
+
+        for locale in [
+            crate::i18n::LanguageOption::En,
+            crate::i18n::LanguageOption::ZhCn,
+        ] {
+            set_escape_locale(locale);
+            let mut app = start_settings_escape_app()?;
+            app.wait_for("id:settings-footer")?;
+            app.type_text("id:settings-search", "inspections")?;
+            app.wait_for("id:inspections-filter")?;
+            app.wait_for("arkts-no-var")?;
+
+            app.type_text("id:inspections-filter", "unused")?;
+            app.wait_for("arkts-no-unused-vars")?;
+            app.wait_for("arkts-no-unused-imports")?;
+            app.wait_for_gone("arkts-no-var", std::time::Duration::from_secs(1))?;
+
+            // First Escape clears only the local rule filter and keeps focus.
+            app.press_key("escape")?;
+            app.wait_for("arkts-no-var")?;
+            app.wait_for("arkts-no-any")?;
+            assert_wait_text(
+                &mut app,
+                "inspection filter cleared",
+                "id:inspections-filter",
+                Some(""),
+            )?;
+            assert_eq!(
+                app.screen().input_text("id:settings-search")?,
+                Some("inspections")
+            );
+            app.wait_for("id:settings-footer")?;
+            app.press_key("v")?;
+            assert_wait_text(
+                &mut app,
+                "focus stays in the inspection filter",
+                "id:inspections-filter",
+                Some("v"),
+            )?;
+
+            // Second Escape clears that local filter; the global search stays.
+            app.press_key("escape")?;
+            assert_wait_text(
+                &mut app,
+                "inspection filter cleared again",
+                "id:inspections-filter",
+                Some(""),
+            )?;
+            assert_eq!(
+                app.screen().input_text("id:settings-search")?,
+                Some("inspections")
+            );
+            app.wait_for("id:settings-footer")?;
+
+            // Third Escape clears the global search and keeps the page open.
+            app.press_key("escape")?;
+            assert_wait_text(
+                &mut app,
+                "global settings search cleared",
+                "id:settings-search",
+                Some(""),
+            )?;
+            app.wait_for("id:inspections-filter")?;
+            app.wait_for("id:settings-footer")?;
+
+            // Fourth Escape closes settings now that no search layer remains.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        }
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
+
+    #[test]
+    fn escape_cancels_profile_dialog_then_clears_local_and_global_search() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreSettingsEscapeServices(original.clone());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(escape_rules()));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            lsp: std::sync::Arc::new(EscapeRulesService(state)),
+            ..original
+        });
+
+        for locale in [
+            crate::i18n::LanguageOption::En,
+            crate::i18n::LanguageOption::ZhCn,
+        ] {
+            set_escape_locale(locale);
+            let (manage, duplicate, invalid, project) = profile_escape_labels(locale);
+            let mut app = start_settings_escape_app()?;
+            app.wait_for("id:settings-footer")?;
+            app.type_text("id:settings-search", "inspections")?;
+            app.wait_for("id:inspections-filter")?;
+            app.type_text("id:inspections-filter", "unused")?;
+            app.wait_for("arkts-no-unused-vars")?;
+
+            app.press(manage)?;
+            app.press(duplicate)?;
+            app.wait_for("id:inspection.profile.name")?;
+            app.type_text("id:inspection.profile.name", project)?;
+            app.wait_for(invalid)?;
+
+            // IME composition keeps Escape for the input method inside the dialog.
+            app.compose("id:inspection.profile.name", "pin")?;
+            app.press_key("escape")?;
+            app.wait_for("id:inspection.profile.name")?;
+            app.compose("id:inspection.profile.name", "")?;
+
+            // Escape closes only the innermost profile dialog.
+            app.press_key("escape")?;
+            app.wait_for_gone(
+                "id:inspection.profile.name",
+                std::time::Duration::from_secs(1),
+            )?;
+            assert_eq!(
+                app.screen().input_text("id:inspections-filter")?,
+                Some("unused")
+            );
+            assert_eq!(
+                app.screen().input_text("id:settings-search")?,
+                Some("inspections")
+            );
+            app.wait_for("id:settings-footer")?;
+
+            // Then the local filter, global search and window clear one by one.
+            app.press_key("escape")?;
+            assert_wait_text(
+                &mut app,
+                "local filter cleared after profile dialog",
+                "id:inspections-filter",
+                Some(""),
+            )?;
+            assert_eq!(
+                app.screen().input_text("id:settings-search")?,
+                Some("inspections")
+            );
+            app.wait_for("id:settings-footer")?;
+
+            app.press_key("escape")?;
+            assert_wait_text(
+                &mut app,
+                "global search cleared after profile dialog",
+                "id:settings-search",
+                Some(""),
+            )?;
+            app.wait_for("id:settings-footer")?;
+
+            app.press_key("escape")?;
+            app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        }
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
+
+    #[test]
+    fn escape_defers_to_ime_composition_for_settings_searches() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreSettingsEscapeServices(original.clone());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(escape_rules()));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            lsp: std::sync::Arc::new(EscapeRulesService(state)),
+            ..original
+        });
+        set_escape_locale(crate::i18n::LanguageOption::En);
+        let mut app = start_settings_escape_app()?;
+        app.wait_for("id:settings-footer")?;
+        app.type_text("id:settings-search", "inspections")?;
+        app.wait_for("id:inspections-filter")?;
+        app.type_text("id:inspections-filter", "unused")?;
+        app.wait_for("arkts-no-unused-vars")?;
+
+        app.compose("id:inspections-filter", "pin")?;
+        app.press_key("escape")?;
+        app.wait_for("id:settings-footer")?;
+        assert_eq!(
+            app.screen().input_text("id:inspections-filter")?,
+            Some("unused")
+        );
+        app.compose("id:inspections-filter", "")?;
+        app.press_key("escape")?;
+        assert_wait_text(
+            &mut app,
+            "inspection filter cleared after composition ends",
+            "id:inspections-filter",
+            Some(""),
+        )?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("inspections")
+        );
+
+        app.compose("id:settings-search", "xyz")?;
+        app.press_key("escape")?;
+        app.wait_for("id:settings-footer")?;
+        assert_eq!(
+            app.screen().input_text("id:settings-search")?,
+            Some("inspections")
+        );
+        app.compose("id:settings-search", "")?;
+        app.press_key("escape")?;
+        assert_wait_text(
+            &mut app,
+            "global search cleared after composition ends",
+            "id:settings-search",
+            Some(""),
+        )?;
+        app.wait_for("id:settings-footer")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
+
+    #[test]
+    fn escape_clears_keymap_local_filter_before_closing_settings() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreSettingsEscapeServices(original.clone());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(escape_rules()));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            lsp: std::sync::Arc::new(EscapeRulesService(state)),
+            ..original
+        });
+        set_escape_locale(crate::i18n::LanguageOption::En);
+        let mut app = start_settings_escape_app()?;
+        app.wait_for("id:settings-footer")?;
+        app.press("id:workbench.keymap")?;
+        app.wait_for("id:keymap.filter")?;
+        app.type_text("id:keymap.filter", "join")?;
+        assert_wait_text(
+            &mut app,
+            "keymap filter accepts input",
+            "id:keymap.filter",
+            Some("join"),
+        )?;
+
+        app.press_key("escape")?;
+        assert_wait_text(
+            &mut app,
+            "keymap filter cleared",
+            "id:keymap.filter",
+            Some(""),
+        )?;
+        app.wait_for("id:settings-footer")?;
+        app.press_key("a")?;
+        assert_wait_text(
+            &mut app,
+            "focus stays in the keymap filter",
+            "id:keymap.filter",
+            Some("a"),
+        )?;
+
+        app.press_key("escape")?;
+        assert_wait_text(
+            &mut app,
+            "keymap filter cleared again",
+            "id:keymap.filter",
+            Some(""),
+        )?;
+        app.wait_for("id:settings-footer")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        set_escape_locale(crate::i18n::LanguageOption::ZhCn);
         Ok(())
     }
 }

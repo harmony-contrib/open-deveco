@@ -266,6 +266,7 @@ where
             }
         })
         .content(move || {
+            crate::modals::provide_escape_scope();
             // Re-provide the host signals and services without replacing the
             // child's WindowRef or extending the lifetime of its controls.
             if let Some(scope) = &project {

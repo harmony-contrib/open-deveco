@@ -160,6 +160,7 @@ fn root_content() -> impl IntoElement {
 }
 
 fn shell() -> impl IntoElement {
+    crate::modals::provide_escape_scope();
     store::notices::start_clock();
     maintenance::start_monitor();
     // On Workspace, `poll_runtime_streams` already polls OHPM streams every

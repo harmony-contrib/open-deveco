@@ -1,5 +1,53 @@
 //! 模态弹窗模块：原地文件操作与 LSP 交互与核心向导/对比弹窗。
 
+use nsh_core::prelude::*;
+use std::{cell::Cell, rc::Rc};
+
+/// Text inputs in one window report an active IME composition here so Escape
+/// can be left to the input method instead of dismissing a layer behind it.
+#[derive(Clone, Default)]
+pub(crate) struct EscapeScope {
+    composing: Rc<Cell<usize>>,
+}
+
+impl EscapeScope {
+    pub(crate) fn composing(&self) -> bool {
+        self.composing.get() > 0
+    }
+}
+
+/// Gives the current window or dialog its own composition state.
+pub(crate) fn provide_escape_scope() {
+    provide_context(EscapeScope::default());
+}
+
+/// Reports the input's composition state to the nearest [`EscapeScope`].
+pub(crate) fn track_input_composition(input: Input) -> Input {
+    let Some(scope) = use_context::<EscapeScope>() else {
+        return input;
+    };
+    let active = Rc::new(Cell::new(false));
+    let cleanup_active = active.clone();
+    let cleanup_scope = scope.clone();
+    cleanup(move || {
+        if cleanup_active.replace(false) {
+            let count = cleanup_scope.composing.get();
+            cleanup_scope.composing.set(count.saturating_sub(1));
+        }
+    });
+    input.on_composition_change(move |event: &Composition| {
+        let was = active.replace(event.composing);
+        if was != event.composing {
+            let count = scope.composing.get();
+            scope.composing.set(if event.composing {
+                count + 1
+            } else {
+                count.saturating_sub(1)
+            });
+        }
+    })
+}
+
 pub(crate) fn is_open() -> bool {
     crate::projects::asking()
         || crate::store::quick_popups_open()
@@ -54,14 +102,21 @@ pub(crate) fn is_open() -> bool {
 }
 
 /// Bound to the modal's lifetime, including when an input owns focus.
+/// Escape stays with an active input method composition.
 pub(crate) fn dismiss_on_escape(close: impl Fn() + 'static) {
+    let scope = use_context::<EscapeScope>();
     nsh_core::element::on_key_with(
         "escape",
         nsh_core::element::KeyOptions {
             when: nsh_core::keymap::When::Always,
             ..Default::default()
         },
-        move |_| close(),
+        move |_| {
+            if scope.as_ref().is_some_and(EscapeScope::composing) {
+                return;
+            }
+            close();
+        },
     );
 }
 

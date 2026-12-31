@@ -1061,6 +1061,10 @@ pub(crate) fn settings_page() -> impl IntoElement {
     } else {
         String::new()
     });
+    crate::windows::settings::register_local_search(
+        move || query.with_untracked(|value| !value.is_empty()),
+        move || query.set(String::new()),
+    );
     let finding = signal(false);
     let showing_conflicts = signal(false);
     let preset = move |value, label, id: &'static str| {

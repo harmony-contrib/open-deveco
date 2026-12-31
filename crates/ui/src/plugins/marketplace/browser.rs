@@ -974,6 +974,10 @@ pub(super) fn search(page: Signal<Page>, updates_only: bool) -> AnyElement {
         compatible_only: true,
         ..Default::default()
     });
+    crate::windows::settings::register_local_search(
+        move || query.with_untracked(|value| !value.text.is_empty()),
+        move || query.update(|value| value.text.clear()),
+    );
     let current = signal(None::<Selection>);
     view()
         .flex_1()
