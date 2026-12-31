@@ -1331,6 +1331,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn wizard_template_search_empty_state_disables_next_and_restores_selection()
+    -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let _restore = install_mock_services(Arc::new(Mutex::new(MockProjectState::default())));
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(996.), Points(663.)),
+            ..EngineConfig::new(Root::of::<ModalsHarness>())
+        })
+        .map_err(|error| error.to_string())?;
+        app.wait_for("__open_new_project")?;
+        app.press("__open_new_project")?;
+        app.wait_for("id:wizard-search")?;
+        app.wait_for("id:native_cpp")?;
+        app.press("id:native_cpp")?;
+        assert!(app.screen().selected("id:native_cpp")?);
+
+        app.type_text("id:wizard-search", "zzzz")?;
+        app.wait_for("id:wizard-no-matches-title")?;
+        assert!(!app.screen().enabled("id:wizard-next")?);
+
+        app.press("id:wizard-clear")?;
+        app.wait_for_gone("id:wizard-no-matches-title", Duration::from_secs(1))?;
+        assert!(app.screen().selected("id:native_cpp")?);
+        assert!(app.screen().enabled("id:wizard-next")?);
+        Ok(())
+    }
+
     fn assert_wizard_preview(
         app: &Headless,
         expected_content: Option<&str>,

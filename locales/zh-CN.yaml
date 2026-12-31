@@ -1140,6 +1140,8 @@ wizard:
   source: "模板目录、JSON 文件或 HTTPS 地址"
   loaded: "模板清单已加载"
   catalog_error: "无法加载清单，请检查地址和模板定义。"
+  no_matches: "没有匹配的模板"
+  no_matches_hint: "请清除搜索词或设备筛选，以查看全部模板。"
   compile: "编译 SDK"
   compatible: "兼容 SDK"
   compatible_scope: "支持 API %{api} 及以上版本的 %{os} 设备。"

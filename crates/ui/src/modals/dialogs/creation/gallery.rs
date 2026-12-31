@@ -799,7 +799,7 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
     let card = button();
     let card = card.test_id(&meta.id);
     card.selected(move || active.get())
-        .on_press(move || draft().update(|s| s.select(item.clone())))
+        .on_press(move || draft().update(|s| s.choose_template(item.clone())))
         .w(relative(0.19))
         .min_w(px(128.))
         .flex_shrink_0()
@@ -843,7 +843,18 @@ fn card(meta: ProjectTemplateMeta) -> impl IntoElement {
         )
 }
 
-fn category(category: GalleryCategory, query: Signal<String>) -> impl IntoElement {
+fn set_search_query(query: Signal<String>, matches: Memo<Vec<ProjectTemplateMeta>>, value: String) {
+    query.set(value);
+    let searching = query.with(|q| !q.trim().is_empty());
+    let filtered = matches.get();
+    draft().update(|s| s.apply_search(searching, &filtered));
+}
+
+fn category(
+    category: GalleryCategory,
+    query: Signal<String>,
+    matches: Memo<Vec<ProjectTemplateMeta>>,
+) -> impl IntoElement {
     let selected = move || draft().with(|s| s.category == category);
     button()
         .test_id(&format!("wizard-category-{}", category.slug()))
@@ -856,7 +867,7 @@ fn category(category: GalleryCategory, query: Signal<String>) -> impl IntoElemen
         .justify_start()
         .rounded(px(4.))
         .on_press(move || {
-            query.set(String::new());
+            set_search_query(query, matches, String::new());
             if !selected() {
                 draft().update(|s| s.switch_category(category));
             }
@@ -948,6 +959,7 @@ fn market(query: Signal<String>) -> impl IntoElement {
                 Ok(Ok(items)) if !items.is_empty() => {
                     query.set(String::new());
                     draft().update(|s| {
+                        s.search_origin = None;
                         s.category = GalleryCategory::of(&items[0]);
                         s.select(items[0].clone());
                         s.additional = items;
@@ -1017,7 +1029,7 @@ pub(super) fn gallery(
         .border_r_1()
         .border_color(|| theme().border);
     for category_item in GalleryCategory::ALL {
-        categories = categories.child(category(category_item, query));
+        categories = categories.child(category(category_item, query, matches));
     }
     let categories = categories.child(view().flex_1()).child(
         text(move || tr(draft().with(|s| s.category.hint_key()))())
@@ -1064,13 +1076,7 @@ pub(super) fn gallery(
                         .value(move || query.get())
                         .placeholder(tr_string("modals.template_search"))
                         .on_change(move |v: &str| {
-                            query.set(v.to_owned());
-                            let filtered = matches.get();
-                            if let Some(first) = filtered.first()
-                                && !draft().with_untracked(|s| filtered.contains(&s.selected))
-                            {
-                                draft().update(|s| s.select(first.clone()));
-                            }
+                            set_search_query(query, matches, v.to_owned());
                         }),
                 )
                 .child(when(
@@ -1080,8 +1086,9 @@ pub(super) fn gallery(
                             Lucide::X,
                             tr("wizard.clear"),
                             || false,
-                            move || query.set(String::new()),
+                            move || set_search_query(query, matches, String::new()),
                         )
+                        .test_id("wizard-clear")
                     },
                 )),
         );
@@ -1101,9 +1108,28 @@ pub(super) fn gallery(
             .child(when(
                 move || matches.with(Vec::is_empty),
                 || {
-                    text(tr("settings.no_results"))
+                    view()
+                        .test_id("wizard-no-matches")
+                        .w_full()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
                         .p_3()
-                        .text_color(|| theme().muted_foreground)
+                        .child(
+                            text(tr("wizard.no_matches"))
+                                .test_id("wizard-no-matches-title")
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            text(tr("wizard.no_matches_hint"))
+                                .test_id("wizard-no-matches-hint")
+                                .text_size(px(12.))
+                                .text_color(|| theme().muted_foreground)
+                                .text_center()
+                                .whitespace_normal(),
+                        )
                 },
             )),
     );
@@ -1226,16 +1252,37 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::time::Duration;
 
     const EXTENSION_ID: &str = "plugin-extension-template";
     const EXTENSION_NAME: &str = "Enterprise Long Extension Template Name";
 
     static GALLERY_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static GALLERY_TEST_LOCALE: AtomicU8 = AtomicU8::new(2);
+    static GALLERY_SHOW_NEXT: AtomicBool = AtomicBool::new(false);
+
+    fn locale_code(locale: crate::i18n::LanguageOption) -> u8 {
+        match locale {
+            crate::i18n::LanguageOption::ZhCn => 0,
+            crate::i18n::LanguageOption::ZhTw => 1,
+            crate::i18n::LanguageOption::En => 2,
+            crate::i18n::LanguageOption::Ru => 3,
+        }
+    }
+
+    fn gallery_locale() -> crate::i18n::LanguageOption {
+        match GALLERY_TEST_LOCALE.load(Ordering::SeqCst) {
+            0 => crate::i18n::LanguageOption::ZhCn,
+            1 => crate::i18n::LanguageOption::ZhTw,
+            2 => crate::i18n::LanguageOption::En,
+            _ => crate::i18n::LanguageOption::Ru,
+        }
+    }
 
     fn init() {
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::i18n::init_i18n(gallery_locale());
         crate::plugins::initialize();
     }
 
@@ -1268,15 +1315,40 @@ mod tests {
             let term = query.get().trim().to_lowercase();
             state.with(|s| super::super::gallery_templates(s, &term))
         });
-        view()
+        let root = view()
             .w_full()
             .h_full()
             .flex_col()
             .bg(|| theme().background)
-            .child(super::gallery(query, matches))
+            .child(super::gallery(query, matches));
+        if GALLERY_SHOW_NEXT.load(Ordering::SeqCst) {
+            root.child(
+                crate::controls::primary_button(tr("modals.next"), || {})
+                    .test_id("wizard-next")
+                    .disabled(move || matches.with(Vec::is_empty))
+                    .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48)),
+            )
+        } else {
+            root
+        }
     }
 
     fn start(width: f32, height: f32) -> Headless {
+        GALLERY_TEST_LOCALE.store(
+            locale_code(crate::i18n::LanguageOption::En),
+            Ordering::SeqCst,
+        );
+        GALLERY_SHOW_NEXT.store(false, Ordering::SeqCst);
+        start_configured(width, height)
+    }
+
+    fn start_with_locale(width: f32, height: f32, locale: crate::i18n::LanguageOption) -> Headless {
+        GALLERY_TEST_LOCALE.store(locale_code(locale), Ordering::SeqCst);
+        GALLERY_SHOW_NEXT.store(true, Ordering::SeqCst);
+        start_configured(width, height)
+    }
+
+    fn start_configured(width: f32, height: f32) -> Headless {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<GalleryHarness>());
         config.environment.os = Os::MacOs;
         config.environment.idiom = Idiom::Desktop;
@@ -1478,6 +1550,84 @@ mod tests {
         assert!(app.screen().selected("id:wizard-device-all")?);
         app.wait_for_gone("id:wearable_watch_face", Duration::from_secs(1))?;
         app.wait_for("id:native_cpp")?;
+        Ok(())
+    }
+
+    #[test]
+    fn template_search_empty_state_is_localized_and_restores_selection() -> Result<(), String> {
+        let _lock = GALLERY_TEST_LOCK.lock().unwrap();
+        for locale in crate::i18n::LanguageOption::ALL {
+            let tag = locale.tag();
+            let mut app = start_with_locale(932., 640., locale);
+            app.wait_for("id:native_cpp")?;
+            app.wait_for("id:wizard-next")?;
+            app.press("id:native_cpp")?;
+            assert!(app.screen().selected("id:native_cpp")?, "{tag}: select cpp");
+            assert!(
+                app.screen().enabled("id:wizard-next")?,
+                "{tag}: next enabled"
+            );
+
+            app.type_text("id:wizard-search", "zzzz")?;
+            app.wait_for("id:wizard-no-matches-title")?;
+            let title = text_of(&app, "wizard-no-matches-title")?;
+            let hint = text_of(&app, "wizard-no-matches-hint")?;
+            assert_eq!(
+                title,
+                crate::i18n::startup_message(locale, "wizard.no_matches"),
+                "{tag}: template search title"
+            );
+            assert_eq!(
+                hint,
+                crate::i18n::startup_message(locale, "wizard.no_matches_hint"),
+                "{tag}: template search hint"
+            );
+            assert_ne!(
+                title,
+                crate::i18n::startup_message(locale, "settings.no_results"),
+                "{tag}: settings copy must not be reused"
+            );
+            assert!(
+                !app.screen().enabled("id:wizard-next")?,
+                "{tag}: next disabled on no match"
+            );
+
+            app.press("id:wizard-clear")?;
+            app.wait_for_gone("id:wizard-no-matches-title", Duration::from_secs(1))?;
+            assert!(
+                app.screen().selected("id:native_cpp")?,
+                "{tag}: clearing search restores selection"
+            );
+            assert!(
+                app.screen().enabled("id:wizard-next")?,
+                "{tag}: next enabled after clearing search"
+            );
+
+            app.press("id:wizard-device-phone")?;
+            app.type_text("id:wizard-search", "wearable_watch_face")?;
+            app.wait_for("id:wizard-no-matches-title")?;
+            assert!(
+                !app.screen().enabled("id:wizard-next")?,
+                "{tag}: next disabled while device filter hides results"
+            );
+            app.press("id:wizard-device-all")?;
+            app.wait_for("id:wearable_watch_face")?;
+            app.wait_for_gone("id:wizard-no-matches-title", Duration::from_secs(1))?;
+            assert!(
+                app.screen().enabled("id:wizard-next")?,
+                "{tag}: next enabled after clearing device filter"
+            );
+            app.press("id:wizard-clear")?;
+            app.wait_for_gone("id:wearable_watch_face", Duration::from_secs(1))?;
+            assert!(
+                app.screen().selected("id:native_cpp")?,
+                "{tag}: clearing filtered search restores selection"
+            );
+            assert!(
+                app.screen().enabled("id:wizard-next")?,
+                "{tag}: next enabled after filtered search"
+            );
+        }
         Ok(())
     }
 }
