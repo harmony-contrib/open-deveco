@@ -377,8 +377,9 @@ fn before_launch_pipeline() -> View {
                 .enumerate()
                 .map(|(i, step)| {
                     let edit_kind = match &step {
-                        BeforeLaunchStep::ExternalTool { .. } => Some(false),
-                        BeforeLaunchStep::RunConfiguration { .. } => Some(true),
+                        BeforeLaunchStep::ExternalTool { .. } => Some(0),
+                        BeforeLaunchStep::RunConfiguration { .. } => Some(1),
+                        BeforeLaunchStep::HvigorTask { .. } => Some(2),
                         _ => None,
                     };
                     row_view()
@@ -403,7 +404,8 @@ fn before_launch_pipeline() -> View {
                                     tr("run_config.edit_step"),
                                     || false,
                                     move || match edit_kind {
-                                        Some(true) => profiles::open_configuration_picker(Some(i)),
+                                        Some(1) => profiles::open_configuration_picker(Some(i)),
+                                        Some(2) => profiles::open_hvigor_task_picker(Some(i)),
                                         _ => profiles::open_external_tool_picker(Some(i)),
                                     },
                                 )
@@ -492,14 +494,12 @@ fn before_launch_pipeline() -> View {
                         d.config.before_launch.push(BeforeLaunchStep::CleanBuild);
                     })
                 }))
-                .child(menu_action("Hvigor: assembleApp", || {
-                    profiles::update(|d| {
-                        d.config.before_launch.push(BeforeLaunchStep::HvigorTask {
-                            name: "assembleApp".into(),
-                            module: None,
-                        })
+                .child(
+                    menu_action(tr("run_config.step_hvigor"), || {
+                        profiles::open_hvigor_task_picker(None)
                     })
-                }))
+                    .test_id("before-launch-add-hvigor"),
+                )
                 .child(
                     menu_action(tr("run_config.step_external"), || {
                         profiles::open_external_tool_picker(None)

@@ -1,4 +1,5 @@
 //! Project-owned Run/Debug Configurations dialog.
+mod hvigor_picker;
 mod pages;
 mod target_picker;
 mod tool_picker;
@@ -78,12 +79,16 @@ fn content() -> impl IntoElement {
             profiles::cancel_external_tool_picker();
         } else if profiles::configuration_picker().is_some() {
             profiles::cancel_configuration_picker();
+        } else if profiles::hvigor_task_picker().is_some() {
+            profiles::cancel_hvigor_task_picker();
         } else {
             profiles::close();
         }
     });
     let blocked = move || {
-        profiles::external_tool_picker().is_some() || profiles::configuration_picker().is_some()
+        profiles::external_tool_picker().is_some()
+            || profiles::configuration_picker().is_some()
+            || profiles::hvigor_task_picker().is_some()
     };
     view()
         .relative()
@@ -152,6 +157,10 @@ fn content() -> impl IntoElement {
         .child(when(
             move || profiles::configuration_picker().is_some(),
             target_picker::modal,
+        ))
+        .child(when(
+            move || profiles::hvigor_task_picker().is_some(),
+            hvigor_picker::modal,
         ))
 }
 
@@ -3239,6 +3248,233 @@ mod tests {
                 name: "Renamed Target".into(),
             }]
         );
+        Ok(())
+    }
+    fn hvigor_picker_project() -> open_deveco_core::ProjectInfo {
+        let module = |name: &str| open_deveco_core::ModuleInfo {
+            name: name.into(),
+            kind: open_deveco_core::ModuleKind::Entry,
+            root: format!("demo/{name}").into(),
+            targets: vec![open_deveco_core::ModuleTargetInfo {
+                name: "default".into(),
+                apply_to_products: vec!["default".into()],
+            }],
+            abilities: Vec::new(),
+            device_types: Vec::new(),
+        };
+        open_deveco_core::ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: "demo".into(),
+            bundle_name: Some("com.example.demo".into()),
+            modules: vec![module("entry"), module("feature")],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                ..Default::default()
+            }],
+            build_modes: vec!["debug".into(), "release".into()],
+        }
+    }
+
+    fn hvigor_picker_status() -> String {
+        let draft = profiles::draft();
+        let steps = if draft.config.before_launch.is_empty() {
+            "none".to_owned()
+        } else {
+            draft
+                .config
+                .before_launch
+                .iter()
+                .map(|step| match step {
+                    open_deveco_core::BeforeLaunchStep::HvigorTask { name, module } => {
+                        format!("hvigor:{}:{name}", module.as_deref().unwrap_or("project"))
+                    }
+                    open_deveco_core::BeforeLaunchStep::Build => "build".into(),
+                    _ => "other".into(),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let picker = profiles::hvigor_task_picker().map_or_else(
+            || "closed".to_owned(),
+            |picker| {
+                let editing = picker
+                    .editing
+                    .map_or_else(|| "new".to_owned(), |index| index.to_string());
+                let selected = if picker.name.is_empty() {
+                    "none".to_owned()
+                } else {
+                    format!(
+                        "{}:{}",
+                        picker.module.as_deref().unwrap_or("project"),
+                        picker.name
+                    )
+                };
+                format!("editing={editing} selected={selected}")
+            },
+        );
+        format!("steps={steps} picker={picker}")
+    }
+
+    #[component]
+    fn HvigorTaskPickerHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            profiles::seed_profiles_for_test(
+                hvigor_picker_project(),
+                open_deveco_core::RunConfigurations {
+                    items: vec![open_deveco_core::RunConfiguration {
+                        name: "entry".into(),
+                        module_name: "entry".into(),
+                        product_name: "default".into(),
+                        target_name: "default".into(),
+                        ..Default::default()
+                    }],
+                    active: 0,
+                },
+            );
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("OpenConfig", profiles::open).test_id("open-config-hvigor"))
+            .child(text(hvigor_picker_status).test_id("hvigor-step-status"))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    #[test]
+    fn before_launch_hvigor_task_picker_selects_module_tasks_edits_cancels_and_persists()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HvigorTaskPickerHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:open-config-hvigor")?;
+        app.press("id:open-config-hvigor")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/steps=none picker=closed/")?;
+
+        // Opening Hvigor Task shows project and per-module choices without
+        // inserting a placeholder, and cancelling leaves the pipeline intact.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-hvigor")?;
+        app.press("id:before-launch-add-hvigor")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.wait_for("text:/picker=editing=new selected=none/")?;
+        assert!(!app.screen().enabled("id:hvigor-task-picker-ok")?);
+        app.wait_for("id:hvigor-task-choice:@project:assembleApp")?;
+        app.wait_for("id:hvigor-task-choice:entry:assembleHap")?;
+        app.wait_for("id:hvigor-task-choice:feature:assembleHap")?;
+        app.press("id:hvigor-task-choice:feature:assembleHap")?;
+        app.wait_for("text:/picker=editing=new selected=feature:assembleHap/")?;
+        assert!(
+            app.screen()
+                .selected("id:hvigor-task-choice:feature:assembleHap")?
+        );
+        assert!(app.screen().enabled("id:hvigor-task-picker-ok")?);
+        app.press("id:hvigor-task-picker-cancel")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
+        app.wait_for("text:/steps=none picker=closed/")?;
+
+        // Confirm a module-level task and show its module in the step row.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-hvigor")?;
+        app.press("id:before-launch-add-hvigor")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.press("id:hvigor-task-choice:feature:assembleHap")?;
+        app.wait_for("text:/picker=editing=new selected=feature:assembleHap/")?;
+        app.press("id:hvigor-task-picker-ok")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
+        app.wait_for("text:/steps=hvigor:feature:assembleHap picker=closed/")?;
+        app.wait_for("text:/Hvigor: feature:assembleHap/")?;
+
+        // Adding a project-level task preserves the existing module step.
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-hvigor")?;
+        app.press("id:before-launch-add-hvigor")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.press("id:hvigor-task-choice:@project:assembleApp")?;
+        app.wait_for("text:/picker=editing=new selected=project:assembleApp/")?;
+        app.press("id:hvigor-task-picker-ok")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
+        app.wait_for(
+            "text:/steps=hvigor:feature:assembleHap,hvigor:project:assembleApp picker=closed/",
+        )?;
+        app.wait_for("text:/Hvigor: assembleApp/")?;
+
+        // Re-editing preselects the saved module/task; cancel keeps it and
+        // confirming another module replaces only that step.
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=feature:assembleHap/")?;
+        assert!(
+            app.screen()
+                .selected("id:hvigor-task-choice:feature:assembleHap")?
+        );
+        app.press("id:hvigor-task-choice:entry:assembleHap")?;
+        app.wait_for("text:/picker=editing=0 selected=entry:assembleHap/")?;
+        app.press("id:hvigor-task-picker-cancel")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
+        app.wait_for(
+            "text:/steps=hvigor:feature:assembleHap,hvigor:project:assembleApp picker=closed/",
+        )?;
+        app.wait_for("text:/Hvigor: feature:assembleHap/")?;
+
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.press("id:hvigor-task-choice:entry:assembleHap")?;
+        app.wait_for("text:/picker=editing=0 selected=entry:assembleHap/")?;
+        app.press("id:hvigor-task-picker-ok")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
+        app.wait_for(
+            "text:/steps=hvigor:entry:assembleHap,hvigor:project:assembleApp picker=closed/",
+        )?;
+        app.wait_for("text:/Hvigor: entry:assembleHap/")?;
+
+        // Apply persists both steps; reopening resolves the same module/task.
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:before-launch-add", gone)?;
+        {
+            let recorded = saved.lock().unwrap();
+            let last = recorded.last().expect("persisted configuration");
+            assert_eq!(
+                last.items[0].before_launch,
+                vec![
+                    open_deveco_core::BeforeLaunchStep::HvigorTask {
+                        name: "assembleHap".into(),
+                        module: Some("entry".into()),
+                    },
+                    open_deveco_core::BeforeLaunchStep::HvigorTask {
+                        name: "assembleApp".into(),
+                        module: None,
+                    },
+                ]
+            );
+        }
+        app.press("id:open-config-hvigor")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for(
+            "text:/steps=hvigor:entry:assembleHap,hvigor:project:assembleApp picker=closed/",
+        )?;
+        app.wait_for("text:/Hvigor: entry:assembleHap/")?;
+        app.wait_for("text:/Hvigor: assembleApp/")?;
+        app.press("id:run_config.edit_step.0")?;
+        app.wait_for("id:hvigor-task-picker")?;
+        app.wait_for("text:/picker=editing=0 selected=entry:assembleHap/")?;
+        assert!(
+            app.screen()
+                .selected("id:hvigor-task-choice:entry:assembleHap")?
+        );
+        app.press("id:hvigor-task-picker-cancel")?;
+        app.wait_for_gone("id:hvigor-task-picker", gone)?;
         Ok(())
     }
 }
