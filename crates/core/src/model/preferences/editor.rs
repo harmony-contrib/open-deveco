@@ -270,6 +270,20 @@ pub struct LanguageStyle {
     pub semicolons: bool,
     pub trailing_comma: TrailingComma,
     pub bracket_spacing: bool,
+    /// ArkTS: insert a space before parentheses in function, component and
+    /// method declarations and function expressions.
+    pub space_before_declaration_parentheses: bool,
+    /// ArkTS: insert a space before parentheses in function and component
+    /// calls.
+    pub space_before_call_parentheses: bool,
+    /// ArkTS: insert a space before parentheses in control conditions
+    /// (`if`, `for`, `while`, `do ... while`, `switch`, `catch`, `with`).
+    pub space_before_control_parentheses: bool,
+    /// ArkTS: insert spaces around binary, assignment, arrow and type
+    /// operators.
+    pub space_around_operators: bool,
+    /// ArkTS: insert a space before block and declaration left braces.
+    pub space_before_left_brace: bool,
     pub brace_next_line: bool,
     pub import_sort: bool,
     pub line_width: u16,
@@ -306,6 +320,11 @@ impl Default for LanguageStyle {
             semicolons: true,
             trailing_comma: TrailingComma::Keep,
             bracket_spacing: true,
+            space_before_declaration_parentheses: false,
+            space_before_call_parentheses: false,
+            space_before_control_parentheses: true,
+            space_around_operators: true,
+            space_before_left_brace: true,
             brace_next_line: false,
             import_sort: false,
             line_width: 100,
@@ -335,6 +354,11 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             semicolons: bool,
             trailing_comma: TrailingComma,
             bracket_spacing: bool,
+            space_before_declaration_parentheses: bool,
+            space_before_call_parentheses: bool,
+            space_before_control_parentheses: bool,
+            space_around_operators: bool,
+            space_before_left_brace: bool,
             brace_next_line: bool,
             import_sort: bool,
             line_width: u16,
@@ -361,6 +385,12 @@ impl<'de> Deserialize<'de> for LanguageStyle {
                     semicolons: default.semicolons,
                     trailing_comma: default.trailing_comma,
                     bracket_spacing: default.bracket_spacing,
+                    space_before_declaration_parentheses: default
+                        .space_before_declaration_parentheses,
+                    space_before_call_parentheses: default.space_before_call_parentheses,
+                    space_before_control_parentheses: default.space_before_control_parentheses,
+                    space_around_operators: default.space_around_operators,
+                    space_before_left_brace: default.space_before_left_brace,
                     brace_next_line: default.brace_next_line,
                     import_sort: default.import_sort,
                     line_width: default.line_width,
@@ -398,6 +428,11 @@ impl<'de> Deserialize<'de> for LanguageStyle {
             semicolons: raw.semicolons,
             trailing_comma: raw.trailing_comma,
             bracket_spacing: raw.bracket_spacing,
+            space_before_declaration_parentheses: raw.space_before_declaration_parentheses,
+            space_before_call_parentheses: raw.space_before_call_parentheses,
+            space_before_control_parentheses: raw.space_before_control_parentheses,
+            space_around_operators: raw.space_around_operators,
+            space_before_left_brace: raw.space_before_left_brace,
             brace_next_line: raw.brace_next_line,
             import_sort: raw.import_sort,
             line_width: raw.line_width,
@@ -594,6 +629,59 @@ mod tests {
         style.keep_blank_lines_in_code = 2;
         style.blank_lines_around_field_in_struct = crate::MAX_BLANK_LINES + 1;
         assert!(!style.valid());
+    }
+
+    #[test]
+    fn arkts_spacing_defaults_serialize_and_migrate_legacy_profiles() {
+        let defaults = LanguageStyle::default();
+        assert!(!defaults.space_before_declaration_parentheses);
+        assert!(!defaults.space_before_call_parentheses);
+        assert!(defaults.space_before_control_parentheses);
+        assert!(defaults.space_around_operators);
+        assert!(defaults.space_before_left_brace);
+        assert!(defaults.bracket_spacing);
+
+        let legacy: LanguageStyle =
+            serde_json::from_str(r#"{"tab_width":4,"spaces":true,"bracket_spacing":false}"#)
+                .unwrap();
+        assert_eq!(
+            (
+                legacy.tab_width,
+                legacy.indent_width,
+                legacy.bracket_spacing,
+                legacy.space_before_declaration_parentheses,
+                legacy.space_before_call_parentheses,
+                legacy.space_before_control_parentheses,
+                legacy.space_around_operators,
+                legacy.space_before_left_brace,
+            ),
+            (4, 4, false, false, false, true, true, true)
+        );
+
+        let style = LanguageStyle {
+            space_before_declaration_parentheses: true,
+            space_before_call_parentheses: true,
+            space_before_control_parentheses: false,
+            space_around_operators: false,
+            space_before_left_brace: false,
+            bracket_spacing: false,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(style).unwrap();
+        assert_eq!(saved["space_before_declaration_parentheses"], true);
+        assert_eq!(saved["space_before_call_parentheses"], true);
+        assert_eq!(saved["space_before_control_parentheses"], false);
+        assert_eq!(saved["space_around_operators"], false);
+        assert_eq!(saved["space_before_left_brace"], false);
+        let restored: LanguageStyle = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, style);
+
+        let mut options = EditorOptions::default();
+        options.code_style.arkts = Some(style);
+        let reopened: EditorOptions =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(reopened.code_style.arkts, Some(style));
+        assert!(reopened.valid());
     }
 }
 

@@ -1,6 +1,8 @@
 //! Editor options share the settings draft. Mounted editors only read committed values.
 use super::*;
-use crate::controls::{config_menu, config_menu_with_test_id, menu_action, option_checkbox};
+use crate::controls::{
+    button, config_menu, config_menu_with_test_id, lucide_icon, menu_action, option_checkbox,
+};
 use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
@@ -89,6 +91,15 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.semicolons",
             "editor_options.single",
             "editor_options.spacing",
+            "editor_options.spaces",
+            "editor_options.spaces_before_parentheses",
+            "editor_options.space_before_declaration_parentheses",
+            "editor_options.space_before_call_parentheses",
+            "editor_options.space_before_control_parentheses",
+            "editor_options.spaces_around_operators",
+            "editor_options.space_around_operators",
+            "editor_options.spaces_before_left_brace",
+            "editor_options.space_before_left_brace",
             "editor_options.comma",
             "editor_options.brace",
             "editor_options.import_sort",
@@ -246,6 +257,61 @@ fn heading(key: &'static str) -> impl IntoElement {
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(|| theme().foreground)
+}
+
+fn spacing_group(
+    id: &'static str,
+    label_key: &'static str,
+    open: Signal<bool>,
+    body: impl Fn() -> View + 'static,
+) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().border)
+        .child(
+            button()
+                .test_id(id)
+                .w_full()
+                .h(px(30.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .accessibility_label(crate::controls::disclosure_label(tr(label_key)))
+                .expanded(move || Some(open.get()))
+                .on_press(move || open.update(|value| *value = !*value))
+                .child(lucide_icon(
+                    move || {
+                        if open.get() {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        }
+                    },
+                    13.,
+                    || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(tr(label_key))
+                        .text_size(px(13.))
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_2()
+                    .px_5()
+                    .py_2()
+                    .child(body())
+            },
+        ))
 }
 
 pub(super) fn page(page: SettingsPage) -> AnyElement {
@@ -417,6 +483,9 @@ fn style_page() -> View {
     use LanguageId::*;
     let selected = store::code_style_language;
     let style = move || profile(selected());
+    let before_parentheses_open = signal(true);
+    let around_operators_open = signal(true);
+    let before_left_brace_open = signal(true);
     macro_rules! toggle {
         ($key:literal,$field:ident) => {
             option_checkbox(
@@ -498,7 +567,10 @@ fn style_page() -> View {
                         move || toggle!("editor_options.semicolons", semicolons),
                     ))
                     .child(toggle!("editor_options.single", single_quotes))
-                    .child(toggle!("editor_options.spacing", bracket_spacing))
+                    .child(when(
+                        move || selected() != ArkTs,
+                        move || toggle!("editor_options.spacing", bracket_spacing),
+                    ))
                     .child(choice(
                         "editor_options.comma",
                         [
@@ -509,6 +581,62 @@ fn style_page() -> View {
                         move || style().trailing_comma,
                         move |v| update(selected(), |s| s.trailing_comma = v),
                     ))
+            },
+        ))
+        .child(when(
+            move || selected() == ArkTs,
+            move || {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading("editor_options.spaces"))
+                    .child(spacing_group(
+                        "code_style.spaces_before_parentheses",
+                        "editor_options.spaces_before_parentheses",
+                        before_parentheses_open,
+                        move || {
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_2()
+                                .child(toggle!(
+                                    "editor_options.space_before_declaration_parentheses",
+                                    space_before_declaration_parentheses
+                                ))
+                                .child(toggle!(
+                                    "editor_options.space_before_call_parentheses",
+                                    space_before_call_parentheses
+                                ))
+                                .child(toggle!(
+                                    "editor_options.space_before_control_parentheses",
+                                    space_before_control_parentheses
+                                ))
+                        },
+                    ))
+                    .child(spacing_group(
+                        "code_style.spaces_around_operators",
+                        "editor_options.spaces_around_operators",
+                        around_operators_open,
+                        move || {
+                            view().w_full().flex_col().gap_2().child(toggle!(
+                                "editor_options.space_around_operators",
+                                space_around_operators
+                            ))
+                        },
+                    ))
+                    .child(spacing_group(
+                        "code_style.spaces_before_left_brace",
+                        "editor_options.spaces_before_left_brace",
+                        before_left_brace_open,
+                        move || {
+                            view().w_full().flex_col().gap_2().child(toggle!(
+                                "editor_options.space_before_left_brace",
+                                space_before_left_brace
+                            ))
+                        },
+                    ))
+                    .child(toggle!("editor_options.spacing", bracket_spacing))
             },
         ))
         .child(when(
@@ -712,6 +840,23 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     let q = if s.single_quotes { "'" } else { "\"" };
     let semi = if s.semicolons { ";" } else { "" };
     let gap = if s.bracket_spacing { " " } else { "" };
+    let decl_gap = if s.space_before_declaration_parentheses {
+        " "
+    } else {
+        ""
+    };
+    let call_gap = if s.space_before_call_parentheses {
+        " "
+    } else {
+        ""
+    };
+    let control_gap = if s.space_before_control_parentheses {
+        " "
+    } else {
+        ""
+    };
+    let op_gap = if s.space_around_operators { " " } else { "" };
+    let brace_gap = if s.space_before_left_brace { " " } else { "" };
     let comma = if s.trailing_comma == TrailingComma::Remove {
         ""
     } else {
@@ -787,32 +932,54 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
         source.push_str(&imports.join("\n"));
         source.push('\n');
     }
-    source.push_str("abstract class Devices {\n");
-    source.push_str(&format!("{indent}value: number = 1{semi}\n"));
-    source.push_str(&format!("{indent}name: string = {q}HarmonyOS{q}{semi}\n"));
-    source.push_str(&format!(
-        "{indent}devices(): string {{\n{blank}{indent}{indent}const first = 1{semi}\n{extra}{indent}{indent}return this.name{semi}\n{indent}}}\n"
-    ));
-    source.push_str("}\n");
-    source.push_str("interface Device {\n");
-    source.push_str(&format!("{indent}name: string{semi}\n"));
-    source.push_str(&format!("{indent}label(): string{semi}\n"));
-    source.push_str(&format!("{indent}label2(): string{semi}\n"));
-    source.push_str("}\n");
     if language == LanguageId::ArkTs {
-        source.push_str("@Component\nstruct DeviceItem {\n");
+        source.push_str("abstract class Devices {\n");
+        source.push_str(&format!("{indent}value: number = 1{semi}\n"));
+        source.push_str(&format!("{indent}name: string = {q}HarmonyOS{q}{semi}\n"));
+        source.push_str(&format!(
+            "{indent}devices(): string {{\n{blank}{indent}{indent}const first = 1{semi}\n{extra}{indent}{indent}return this.name{semi}\n{indent}}}\n"
+        ));
+        source.push_str("}\n");
+        source.push_str("interface Device {\n");
+        source.push_str(&format!("{indent}name: string{semi}\n"));
+        source.push_str(&format!("{indent}label(): string{semi}\n"));
+        source.push_str(&format!("{indent}label2(): string{semi}\n"));
+        source.push_str("}\n");
+        source.push_str("@Component\n");
+        source.push_str(&format!("struct DeviceItem{brace_gap}{{\n"));
         source.push_str(&format!(
             "{indent}@State name: string = {q}HarmonyOS{q}{semi}\n"
         ));
         source.push_str(&format!("{indent}@State count: number = 0{semi}\n"));
         source.push_str(&format!(
-            "{indent}build() {{\n{indent}{indent}Text(this.name){semi}\n{indent}}}\n"
+            "{indent}build{decl_gap}(){brace_gap}{{\n{indent}{indent}Text{call_gap}(this.name){semi}\n{indent}}}\n"
         ));
         source.push_str("}\n");
+        source.push_str(&format!("struct Preview{brace_gap}{{\n"));
+        source.push_str(&format!(
+            "{indent}build{decl_gap}(){brace_gap}{{\n{indent}{indent}Column{call_gap}(){brace_gap}{{\n{indent}{indent}{indent}Text{call_gap}({q}HarmonyOS{q})\n{indent}{indent}}}\n{indent}}}\n"
+        ));
+        source.push_str("}\n");
+        source.push_str(&format!(
+            "function devices{decl_gap}(count: number){brace_gap}{{\n{indent}let item{op_gap}={op_gap}{value}{semi}\n{indent}let total{op_gap}={op_gap}count{op_gap}+{op_gap}1{semi}\n{indent}if{control_gap}(total{op_gap}>{op_gap}0){brace_gap}{{\n{indent}{indent}devices{call_gap}(total){semi}\n{indent}}}\n{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}\n"
+        ));
+    } else {
+        source.push_str("abstract class Devices {\n");
+        source.push_str(&format!("{indent}value: number = 1{semi}\n"));
+        source.push_str(&format!("{indent}name: string = {q}HarmonyOS{q}{semi}\n"));
+        source.push_str(&format!(
+            "{indent}devices(): string {{\n{blank}{indent}{indent}const first = 1{semi}\n{extra}{indent}{indent}return this.name{semi}\n{indent}}}\n"
+        ));
+        source.push_str("}\n");
+        source.push_str("interface Device {\n");
+        source.push_str(&format!("{indent}name: string{semi}\n"));
+        source.push_str(&format!("{indent}label(): string{semi}\n"));
+        source.push_str(&format!("{indent}label2(): string{semi}\n"));
+        source.push_str("}\n");
+        source.push_str(&format!(
+            "function devices() {{\n{blank}{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
+        ));
     }
-    source.push_str(&format!(
-        "function devices() {{\n{blank}{indent}return [\n{indent}{indent}{row}{comma}\n{indent}]{semi}\n}}"
-    ));
     let normalized = open_deveco_core::normalize_blank_lines(&source, &s.blank_line_rules());
     normalized.trim_end_matches('\n').to_owned()
 }
@@ -821,6 +988,17 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
 mod tests {
     use super::*;
     use nsh_testing::Headless;
+
+    fn spacing_flags(s: LanguageStyle) -> String {
+        format!(
+            "{}{}{}{}{}",
+            s.space_before_declaration_parentheses as u8,
+            s.space_before_call_parentheses as u8,
+            s.space_before_control_parentheses as u8,
+            s.space_around_operators as u8,
+            s.space_before_left_brace as u8,
+        )
+    }
 
     #[component]
     fn EditorOptionsFixture() -> impl IntoElement {
@@ -899,6 +1077,18 @@ mod tests {
                                 e.sticky_lines.max_lines
                             )
                         })
+                    }))
+                    .child(text(|| {
+                        let style = store::editor_pref(|prefs| {
+                            prefs.editor_options.code_style.get(LanguageId::ArkTs)
+                        });
+                        format!("spacing saved {}", spacing_flags(style.unwrap_or_default()))
+                    }))
+                    .child(text(|| {
+                        let style = store::draft_pref(|prefs| {
+                            prefs.editor_options.code_style.get(LanguageId::ArkTs)
+                        });
+                        format!("spacing draft {}", spacing_flags(style.unwrap_or_default()))
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -954,6 +1144,228 @@ mod tests {
         ui.press("Styles page")?;
         ui.wait_for("profiles 00")?;
         ui.wait_for("flags 01100")
+    }
+
+    #[test]
+    fn arkts_preview_exposes_syntax_position_spacing_rules() {
+        let base = LanguageStyle::default();
+        let preview = example(LanguageId::ArkTs, base);
+        for expected in [
+            "function devices(count: number) {",
+            "build() {",
+            "Column() {",
+            "Text('HarmonyOS')",
+            "if (total > 0) {",
+            "devices(total);",
+            "let total = count + 1;",
+            "let item = { name: 'HarmonyOS' };",
+            "struct Preview {",
+        ] {
+            assert!(preview.contains(expected), "{expected}: {preview}");
+        }
+
+        let declaration = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                space_before_declaration_parentheses: true,
+                ..base
+            },
+        );
+        assert!(
+            declaration.contains("function devices (count: number) {"),
+            "{declaration}"
+        );
+        assert!(declaration.contains("build () {"), "{declaration}");
+        assert!(declaration.contains("Column() {"), "{declaration}");
+        assert!(declaration.contains("if (total > 0) {"), "{declaration}");
+
+        let call = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                space_before_call_parentheses: true,
+                ..base
+            },
+        );
+        assert!(call.contains("Column () {"), "{call}");
+        assert!(call.contains("Text ('HarmonyOS')"), "{call}");
+        assert!(call.contains("devices (total);"), "{call}");
+        assert!(call.contains("function devices(count: number) {"), "{call}");
+        assert!(call.contains("build() {"), "{call}");
+        assert!(call.contains("if (total > 0) {"), "{call}");
+
+        let control = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                space_before_control_parentheses: false,
+                ..base
+            },
+        );
+        assert!(control.contains("if(total > 0) {"), "{control}");
+        assert!(
+            control.contains("function devices(count: number) {"),
+            "{control}"
+        );
+        assert!(control.contains("devices(total);"), "{control}");
+
+        let operators = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                space_around_operators: false,
+                ..base
+            },
+        );
+        assert!(operators.contains("let total=count+1;"), "{operators}");
+        assert!(operators.contains("if (total>0) {"), "{operators}");
+        assert!(
+            operators.contains("let item={ name: 'HarmonyOS' };"),
+            "{operators}"
+        );
+        assert!(
+            operators.contains("function devices(count: number) {"),
+            "{operators}"
+        );
+        assert!(operators.contains("Column() {"), "{operators}");
+
+        let brace = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                space_before_left_brace: false,
+                ..base
+            },
+        );
+        assert!(
+            brace.contains("function devices(count: number){"),
+            "{brace}"
+        );
+        assert!(brace.contains("build(){"), "{brace}");
+        assert!(brace.contains("Column(){"), "{brace}");
+        assert!(brace.contains("if (total > 0){"), "{brace}");
+        assert!(brace.contains("struct Preview{"), "{brace}");
+        assert!(
+            brace.contains("let item = { name: 'HarmonyOS' };"),
+            "{brace}"
+        );
+
+        let object_literal = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                bracket_spacing: false,
+                ..base
+            },
+        );
+        assert!(
+            object_literal.contains("let item = {name: 'HarmonyOS'};"),
+            "{object_literal}"
+        );
+        assert!(
+            object_literal.contains("function devices(count: number) {"),
+            "{object_literal}"
+        );
+        assert!(
+            object_literal.contains("if (total > 0) {"),
+            "{object_literal}"
+        );
+    }
+
+    #[test]
+    fn arkts_spacing_rules_leave_other_language_previews_unchanged() {
+        let base = LanguageStyle::default();
+        let changed = LanguageStyle {
+            space_before_declaration_parentheses: true,
+            space_before_call_parentheses: true,
+            space_before_control_parentheses: false,
+            space_around_operators: false,
+            space_before_left_brace: false,
+            ..base
+        };
+        assert_ne!(
+            example(LanguageId::ArkTs, base),
+            example(LanguageId::ArkTs, changed)
+        );
+        for language in [
+            LanguageId::TypeScript,
+            LanguageId::Json5,
+            LanguageId::Cpp,
+            LanguageId::Hml,
+            LanguageId::Css,
+        ] {
+            assert_eq!(
+                example(language, base),
+                example(language, changed),
+                "{language:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn arkts_spacing_groups_expand_collapse_and_edit_the_draft() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1200.), px(1800.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
+        })
+        .expect("editor options");
+        ui.wait_for("Show line numbers")?;
+        ui.wait_for("spacing draft 00111")?;
+        ui.press("Styles page")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.wait_for("Function/Component declaration parentheses")?;
+        ui.wait_for("Spaces around operators")?;
+        ui.wait_for("Spaces before left brace")?;
+
+        ui.press("id:code_style.spaces_before_parentheses")?;
+        ui.wait_for_gone(
+            "Function/Component declaration parentheses",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.wait_for("spacing draft 00111")?;
+        ui.press("id:code_style.spaces_before_parentheses")?;
+        ui.wait_for("Function/Component declaration parentheses")?;
+        ui.press("Function/Component declaration parentheses")?;
+        ui.wait_for("spacing draft 10111")?;
+        ui.wait_for("spacing saved 00111")?;
+
+        ui.press("id:code_style.spaces_around_operators")?;
+        ui.wait_for_gone("Spaces around operators", std::time::Duration::from_secs(1))?;
+        ui.press("id:code_style.spaces_around_operators")?;
+        ui.wait_for("Spaces around operators")?;
+        ui.press("id:code_style.spaces_before_left_brace")?;
+        ui.wait_for_gone(
+            "Spaces before left brace",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("id:code_style.spaces_before_left_brace")?;
+        ui.wait_for("Spaces before left brace")
+    }
+
+    #[test]
+    fn arkts_spacing_settings_save_and_reopen() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1200.), px(1800.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditorOptionsFixture>())
+        })
+        .expect("editor options");
+        ui.wait_for("Show line numbers")?;
+        ui.wait_for("spacing saved 00111")?;
+        ui.press("Styles page")?;
+        ui.wait_for("id:code-style-preview")?;
+        ui.wait_for("spacing draft 00111")?;
+        ui.press("Function/Component declaration parentheses")?;
+        ui.press("Function/Component call parentheses")?;
+        ui.press("Control condition parentheses")?;
+        ui.press("Spaces around operators")?;
+        ui.press("Spaces before left brace")?;
+        ui.wait_for("spacing draft 11000")?;
+        ui.wait_for("spacing saved 00111")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("spacing saved 11000")?;
+        ui.wait_for("spacing draft 11000")?;
+        ui.wait_for("Saved")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone("id:code-style-preview", std::time::Duration::from_secs(1))?;
+        ui.press("Styles page")?;
+        ui.wait_for("spacing draft 11000")?;
+        ui.wait_for("spacing saved 11000")?;
+        ui.wait_for("Saved")
     }
 
     #[test]
@@ -1305,7 +1717,7 @@ mod tests {
         );
         assert_eq!(blank_gap_before(&preview, "@Component"), 1, "{preview}");
         assert_eq!(
-            blank_gap_before(&preview, "function devices()"),
+            blank_gap_before(&preview, "function devices(count: number)"),
             3,
             "{preview}"
         );

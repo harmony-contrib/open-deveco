@@ -308,3 +308,55 @@ fn script_formatting_applies_blank_line_rules_like_the_settings_preview() {
         "{compact}"
     );
 }
+
+#[test]
+fn arkts_spacing_style_is_wired_through_format_with_style() {
+    use open_deveco_core::model::LanguageStyle;
+
+    let lsp = LspManager::in_process();
+    let options = EditorConfigOptions::default();
+    let source = concat!(
+        "function clamp(value: number) {\n",
+        "  if (value > 0) {\n",
+        "    return helper(value + 1);\n",
+        "  }\n",
+        "  return 0;\n",
+        "}\n",
+    );
+    let base = LanguageStyle::default();
+    let custom = LanguageStyle {
+        space_before_declaration_parentheses: true,
+        space_before_call_parentheses: true,
+        space_before_control_parentheses: false,
+        space_around_operators: false,
+        space_before_left_brace: false,
+        ..base
+    };
+    let arkts = Path::new("Index.ets");
+    let off = lsp
+        .format_with_style(arkts, source, &options, Some(base), true)
+        .unwrap();
+    let on = lsp
+        .format_with_style(arkts, source, &options, Some(custom), true)
+        .unwrap();
+    assert!(off.contains("function clamp(value: number) {"), "{off}");
+    assert!(off.contains("if (value > 0) {"), "{off}");
+    assert!(off.contains("helper(value + 1)"), "{off}");
+    assert!(on.contains("function clamp (value: number){"), "{on}");
+    assert!(on.contains("if(value>0){"), "{on}");
+    assert!(on.contains("helper (value+1)"), "{on}");
+    assert_eq!(
+        lsp.format_with_style(arkts, &on, &options, Some(custom), true)
+            .unwrap(),
+        on
+    );
+
+    let typescript = Path::new("Index.ts");
+    let ts_off = lsp
+        .format_with_style(typescript, source, &options, Some(base), true)
+        .unwrap();
+    let ts_on = lsp
+        .format_with_style(typescript, source, &options, Some(custom), true)
+        .unwrap();
+    assert_eq!(ts_off, ts_on);
+}
