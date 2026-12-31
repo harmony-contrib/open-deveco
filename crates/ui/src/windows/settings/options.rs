@@ -88,6 +88,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.delete_profile",
             "editor_options.export_profile",
             "editor_options.import_profile",
+            "editor_options.restore_profile_defaults",
         ],
         Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         ArkUiX => &[
@@ -2097,6 +2098,40 @@ mod tests {
         ui.press("Discard edits")?;
         ui.press("View inspections")?;
         ui.wait_for("Project Default")
+    }
+
+    #[test]
+    fn inspection_profile_restore_defaults_confirms_and_cancels_in_the_draft() -> Result<(), String>
+    {
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("arkts-no-var")?;
+        ui.press("Warning")?;
+        ui.press("Error")?;
+        ui.wait_for("Error")?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Restore Defaults")?;
+        ui.wait_for("id:inspection.profile.confirm")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.wait_for("Error")?;
+        ui.press("Manage Inspection Profiles")?;
+        ui.press("Restore Defaults")?;
+        ui.wait_for("id:inspection.profile.confirm")?;
+        ui.press("id:inspection.profile.confirm")?;
+        ui.wait_for_gone(
+            "id:inspection.profile.confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.wait_for("Warning")?;
+        ui.press("Discard edits")?;
+        ui.wait_for("Saved")?;
+        ui.press("View inspections")?;
+        ui.wait_for("Warning")
     }
 
     #[test]

@@ -296,6 +296,54 @@ pub(crate) fn set_disable_new(rules: Rules, disable: bool) {
     save(profiles, ide);
 }
 
+/// Restore the active profile's rules to their factory defaults in the draft.
+/// Other profiles, new-rule policies, rule scopes and scope definitions stay
+/// unchanged until the settings are applied.
+pub(crate) fn restore_defaults(rules: Rules) {
+    let mut profiles = current();
+    let mut ide = ide();
+    let id = profiles.active.clone();
+    let disable_new = disable_new_rules(&profiles, &ide, &id);
+    let (known, snapshot) = rules.with_untracked(|draft| {
+        let mut restored = draft.value.clone();
+        for rule in &mut restored {
+            rule.enabled = rule.default_enabled;
+            rule.severity = rule.default_severity;
+        }
+        (
+            restored
+                .iter()
+                .map(|rule| rule.code.clone())
+                .collect::<std::collections::BTreeSet<_>>(),
+            capture(&restored, disable_new),
+        )
+    });
+    rules.update(|draft| {
+        for rule in &mut draft.value {
+            rule.enabled = rule.default_enabled;
+            rule.severity = rule.default_severity;
+        }
+    });
+    if let InspectionProfile::Ide(name) = &id {
+        match ide.overrides_mut(name) {
+            Some(slot) => merge_snapshot(slot, &known, snapshot),
+            None => {
+                ide.named.insert(name.clone(), snapshot);
+            }
+        }
+    } else {
+        match profiles.overrides_mut(&id) {
+            Some(slot) => merge_snapshot(slot, &known, snapshot),
+            None => {
+                if let InspectionProfile::Named(name) = &id {
+                    profiles.named.insert(name.clone(), snapshot);
+                }
+            }
+        }
+    }
+    save(profiles, ide);
+}
+
 pub(crate) fn select(rules: Rules, id: InspectionProfile) {
     let mut profiles = current();
     let mut ide = ide();
@@ -1292,6 +1340,163 @@ mod tests {
         merge_profiles(&mut draft, &other, &incoming);
         assert!(draft.ide_inspection_profiles.named["Shared"].contains_key("arkts-no-var"));
         assert!(draft.ide_inspection_profiles.named.contains_key("Mine"));
+    }
+
+    #[component]
+    fn RestoreDefaultsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::select_settings_page(SettingsPage::Inspections);
+        let done = signal(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::controls::secondary_button(
+                "Exercise restore defaults",
+                move || {
+                    let mobile = InspectionProfile::Named("Mobile".into());
+                    let scoped = open_deveco_core::LintRuleScope {
+                        files: vec!["tests/**".into()],
+                        enabled: false,
+                        severity: Hint,
+                    };
+                    let prepare = |draft: Rules| {
+                        set_disable_new(draft, true);
+                        draft.update(|d| {
+                            for rule in &mut d.value {
+                                match rule.code.as_str() {
+                                    "arkts-no-var" => {
+                                        rule.enabled = false;
+                                        rule.severity = Error;
+                                        rule.scopes = vec![scoped.clone()];
+                                    }
+                                    "arkts-no-any" => rule.severity = Error,
+                                    _ => {}
+                                }
+                            }
+                        });
+                        create(draft, "Mobile", false);
+                        assert_eq!(current().active, mobile);
+                        set_disable_new(draft, false);
+                        assert!(!current().disable_new_rules(&mobile));
+                    };
+
+                    // Restoring only changes the active profile's draft rules.
+                    let draft = super::super::inspections();
+                    assert_eq!(rule(draft, "arkts-no-var").severity, Error);
+                    assert_eq!(rule(draft, "arkts-no-any").severity, Hint);
+                    prepare(draft);
+                    let project_snapshot = current().project.clone();
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    draft.update(|d| {
+                        for rule in &mut d.value {
+                            if rule.code == "arkts-no-var" {
+                                rule.enabled = true;
+                                rule.severity = Hint;
+                            } else if rule.code == "arkts-no-any" {
+                                rule.enabled = false;
+                                rule.severity = Warning;
+                            }
+                        }
+                    });
+                    restore_defaults(draft);
+                    let restored = rule(draft, "arkts-no-var");
+                    assert!(restored.enabled);
+                    assert_eq!(restored.severity, Warning);
+                    assert_eq!(restored.scopes, vec![scoped.clone()]);
+                    let restored_other = rule(draft, "arkts-no-any");
+                    assert!(restored_other.enabled);
+                    assert_eq!(restored_other.severity, Warning);
+                    assert!(!current().disable_new_rules(&mobile));
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    assert_eq!(current().project, project_snapshot);
+                    let snapshot = current().overrides(&mobile).cloned().unwrap();
+                    assert_eq!(snapshot["arkts-no-var"].severity, Warning);
+                    assert_eq!(snapshot["arkts-no-var"].scopes, vec![scoped.clone()]);
+                    assert!(!snapshot.contains_key("arkts-no-any"));
+                    assert!(super::super::changed(SettingsPage::Inspections));
+
+                    // Cancel discards both rule and profile draft changes.
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert_eq!(current(), InspectionProfiles::default());
+                    assert_eq!(rule(draft, "arkts-no-var").severity, Error);
+                    assert_eq!(rule(draft, "arkts-no-any").severity, Hint);
+
+                    // Apply persists the restored current profile and policies.
+                    prepare(draft);
+                    let project_snapshot = current().project.clone();
+                    restore_defaults(draft);
+                    store::apply_toolchain_draft();
+                    assert!(!store::settings_page_modified(SettingsPage::Inspections));
+                    store::close_settings_modal();
+                    store::select_settings_page(SettingsPage::Inspections);
+                    let draft = super::super::inspections();
+                    assert_eq!(current().active, mobile);
+                    assert!(!current().disable_new_rules(&mobile));
+                    assert!(current().disable_new_rules(&InspectionProfile::Project));
+                    assert_eq!(current().project, project_snapshot);
+                    let restored = rule(draft, "arkts-no-var");
+                    assert!(restored.enabled);
+                    assert_eq!(restored.severity, Warning);
+                    assert_eq!(restored.scopes, vec![scoped]);
+                    let restored_other = rule(draft, "arkts-no-any");
+                    assert!(restored_other.enabled);
+                    assert_eq!(restored_other.severity, Warning);
+                    let disk = app_services()
+                        .lsp
+                        .load_lint_rules(&store::current_project_root())
+                        .unwrap();
+                    assert_eq!(disk[0].severity, Warning);
+                    assert_eq!(disk[1].severity, Warning);
+                    done.set(true);
+                },
+            ))
+            .child(when(
+                move || done.get(),
+                || text("Restore defaults verified"),
+            ))
+    }
+
+    #[test]
+    fn restore_defaults_is_draft_only_per_profile_and_keeps_policies_and_scopes()
+    -> Result<(), String> {
+        let old = app_services();
+        let _restore = Restore(old.clone());
+        let rules = vec![
+            LintRuleInfo {
+                code: "arkts-no-var".into(),
+                group: "ArkTS".into(),
+                severity: Error,
+                default_severity: Warning,
+                enabled: true,
+                default_enabled: true,
+                scopes: Vec::new(),
+            },
+            LintRuleInfo {
+                code: "arkts-no-any".into(),
+                group: "ArkTS".into(),
+                severity: Hint,
+                default_severity: Warning,
+                enabled: true,
+                default_enabled: true,
+                scopes: Vec::new(),
+            },
+        ];
+        set_app_services(AppServices {
+            lsp: Arc::new(Policy(Mutex::new(rules))),
+            ..old
+        });
+        let mut ui = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<RestoreDefaultsFixture>(),
+        ))
+        .expect("restore defaults");
+        ui.wait_for("Exercise restore defaults")?;
+        ui.press("Exercise restore defaults")?;
+        ui.wait_for("Restore defaults verified")
     }
 
     #[test]

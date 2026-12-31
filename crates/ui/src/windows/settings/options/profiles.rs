@@ -48,6 +48,7 @@ enum Action {
     Copy,
     Rename,
     Delete,
+    RestoreDefaults,
     Export,
     Import,
 }
@@ -58,6 +59,7 @@ impl Action {
             Self::Copy => "editor_options.copy_profile",
             Self::Rename => "editor_options.rename_profile",
             Self::Delete => "editor_options.delete_profile",
+            Self::RestoreDefaults => "editor_options.restore_profile_defaults",
             Self::Export => "editor_options.export_profile",
             Self::Import => "editor_options.import_profile",
         }
@@ -106,6 +108,7 @@ pub(super) fn bar(rules: Rules) -> View {
         Action::Copy,
         Action::Rename,
         Action::Delete,
+        Action::RestoreDefaults,
     ]
     .into_iter()
     .enumerate()
@@ -117,7 +120,7 @@ pub(super) fn bar(rules: Rules) -> View {
             Action::CopyToIde => ide_active(),
             Action::Copy => false,
             Action::Rename | Action::Delete => !named(),
-            Action::Export | Action::Import => true,
+            Action::RestoreDefaults | Action::Export | Action::Import => false,
         };
         menu = menu.child(
             menu_action(tr(action.key()), move || open.set(Some(action))).disabled(disabled),
@@ -133,17 +136,22 @@ pub(super) fn bar(rules: Rules) -> View {
         }));
     view()
         .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(text(tr("editor_options.profile")).text_size(px(13.)))
-        .child(view().min_w(px(0.)).child(selector))
-        .child(menu)
+        .flex_col()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(text(tr("editor_options.profile")).text_size(px(13.)))
+                .child(view().min_w(px(0.)).child(selector))
+                .child(menu),
+        )
         .child(transfer::dialog(rules))
         .child(tool_window(
             "settings-inspection-profile",
             WindowKind::Dialog,
-            (360., 232.),
+            (400., 240.),
             move || tr_string(open.get().unwrap_or(Action::Copy).key())(),
             move || open.get().is_some(),
             move |v| {
@@ -206,7 +214,9 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
         let ignored = ignore.get();
         model::name_issue(&input.get(), target_ide, ignored.as_deref())
     };
-    let invalid = move || action != Action::Delete && issue().is_some();
+    let invalid = move || {
+        matches!(action, Action::CopyToIde | Action::Copy | Action::Rename) && issue().is_some()
+    };
     let confirm = move || {
         if invalid() {
             return;
@@ -214,6 +224,10 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
         let confirmed = match action {
             Action::Delete => {
                 model::delete(rules);
+                true
+            }
+            Action::RestoreDefaults => {
+                model::restore_defaults(rules);
                 true
             }
             Action::Copy => {
@@ -231,32 +245,37 @@ fn dialog(rules: Rules, open: Signal<Option<Action>>) -> View {
             close();
         }
     };
-    let mut body = view()
-        .w_full()
-        .flex_col()
-        .flex_1()
-        .min_h(px(0.))
-        .gap_1()
-        .child(text(tr("editor_options.profile_name")).text_size(px(13.)));
-    let hint = match action {
-        Action::CopyToIde => Some("editor_options.ide_scope_hint"),
-        Action::Copy => Some("editor_options.project_scope_hint"),
-        Action::Rename if target_ide => Some("editor_options.ide_scope_hint"),
-        Action::Rename => Some("editor_options.project_scope_hint"),
-        Action::Delete | Action::Export | Action::Import => None,
-    };
-    if let Some(key) = hint {
+    let mut body = view().w_full().flex_col().flex_1().min_h(px(0.)).gap_1();
+    if action == Action::RestoreDefaults {
         body = body.child(
-            text(tr(key))
+            text(tr("editor_options.restore_profile_defaults_hint"))
                 .w_full()
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground)
                 .whitespace_normal(),
         );
+    } else {
+        body = body.child(text(tr("editor_options.profile_name")).text_size(px(13.)));
+        let hint = match action {
+            Action::CopyToIde => Some("editor_options.ide_scope_hint"),
+            Action::Copy => Some("editor_options.project_scope_hint"),
+            Action::Rename if target_ide => Some("editor_options.ide_scope_hint"),
+            Action::Rename => Some("editor_options.project_scope_hint"),
+            Action::Delete | Action::RestoreDefaults | Action::Export | Action::Import => None,
+        };
+        if let Some(key) = hint {
+            body = body.child(
+                text(tr(key))
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
+                    .whitespace_normal(),
+            );
+        }
     }
     if action == Action::Delete {
         body = body.child(text(original).text_size(px(13.)).whitespace_normal());
-    } else {
+    } else if action != Action::RestoreDefaults {
         let dialog = nsh_core::element::desktop::current_window();
         let field = element_ref();
         let opened = std::cell::Cell::new(false);

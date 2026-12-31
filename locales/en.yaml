@@ -6042,6 +6042,8 @@ editor_options:
   ide_profile_conflict: "An IDE profile with this name already exists."
   rename_profile: "Rename…"
   delete_profile: "Delete Profile…"
+  restore_profile_defaults: "Restore Defaults"
+  restore_profile_defaults_hint: "Reset all rules in the current profile to their default enabled state and severity? Other profiles, new-rule policies, and file scopes are kept. The reset stays in this draft until you apply the settings."
   profile_name: "Profile name:"
   invalid_profile: "Use a unique name of up to 100 characters."
   export_profile: "Export Profile…"
