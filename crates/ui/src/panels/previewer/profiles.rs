@@ -216,20 +216,37 @@ impl Draft {
             corner_radius,
         })
     }
+    fn validate(&self, items: &[PreviewPreset]) -> Result<PreviewPreset, &'static str> {
+        let value = self.value().ok_or("profiles.invalid")?;
+        if items
+            .iter()
+            .any(|i| i.id == value.id && Some(&i.id) != self.original.as_ref())
+        {
+            return Err("profiles.invalid");
+        }
+        Ok(value)
+    }
+    fn revalidate(&mut self, items: &[PreviewPreset]) {
+        self.error = match self.validate(items) {
+            Ok(_) => String::new(),
+            Err(key) => tr(key)().to_string(),
+        };
+    }
 }
-fn custom(panel: Panel, list: Vec<PreviewPreset>) -> bool {
+fn custom(panel: Panel, list: Vec<PreviewPreset>) -> Result<(), String> {
     match app_services()
         .project
         .save_preview_presets(&store::current_project_root(), &list)
     {
         Ok(()) => {
             panel.custom.set(list);
-            true
+            Ok(())
         }
         Err(e) => {
-            store::preview::append(0, e.to_string());
+            let error = e.to_string();
+            store::preview::append(0, error.clone());
             store::preview::open_tool();
-            false
+            Err(error)
         }
     }
 }
@@ -341,25 +358,19 @@ fn submit(panel: Panel) {
     let Some(draft) = panel.draft.get_untracked() else {
         return;
     };
-    let invalid = || {
-        panel.draft.update(|d| {
-            if let Some(d) = d {
-                d.error = tr("profiles.invalid")().to_string()
-            }
-        })
-    };
-    let Some(value) = draft.value() else {
-        invalid();
-        return;
-    };
     let mut items = panel.custom.get_untracked();
-    if items
-        .iter()
-        .any(|i| i.id == value.id && Some(&i.id) != draft.original.as_ref())
-    {
-        invalid();
-        return;
-    }
+    let value = match draft.validate(&items) {
+        Ok(value) => value,
+        Err(key) => {
+            let error = tr(key)().to_string();
+            panel.draft.update(|d| {
+                if let Some(d) = d {
+                    d.error = error
+                }
+            });
+            return;
+        }
+    };
     if let Some(item) = items
         .iter_mut()
         .find(|i| Some(&i.id) == draft.original.as_ref())
@@ -368,7 +379,12 @@ fn submit(panel: Panel) {
     } else {
         items.push(value.clone())
     }
-    if !custom(panel, items) {
+    if let Err(error) = custom(panel, items) {
+        panel.draft.update(|d| {
+            if let Some(d) = d {
+                d.error = error
+            }
+        });
         return;
     }
     panel.draft.set(None);
@@ -397,14 +413,24 @@ fn row() -> View {
 }
 fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
     let update = move |cb: &dyn Fn(&mut Draft)| {
+        let items = panel.custom.get_untracked();
         panel.draft.update(|d| {
             if let Some(d) = d {
-                cb(d)
+                cb(d);
+                d.revalidate(&items);
             }
         })
     };
     let field = move |i: usize| {
+        let test_id = [
+            "profiles.name",
+            "profiles.width",
+            "profiles.height",
+            "profiles.dpi",
+            "profiles.radius",
+        ][i];
         text_field()
+            .test_id(test_id)
             .h(px(30.))
             .min_w(px(0.))
             .flex_1()
@@ -421,7 +447,7 @@ fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
         .flex_col()
         .gap_1p5()
         .child(label("profiles.id"))
-        .child(row().child(field(0).test_id("profiles.name").auto_focus(true)))
+        .child(row().child(field(0).auto_focus(true)))
         .child(label("profiles.device"))
         .child(config_menu(
             Lucide::Smartphone,
@@ -482,15 +508,23 @@ fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
         .child(row().child(field(3)))
         .child(label("profiles.radius"))
         .child(row().child(field(4)))
-        .child(
-            text(move || {
+        .child(when(
+            move || {
                 panel
                     .draft
-                    .with(|d| d.as_ref().map(|v| v.error.clone()).unwrap_or_default())
-            })
-            .text_size(px(11.))
-            .text_color(|| theme().destructive),
-        )
+                    .with(|d| d.as_ref().is_some_and(|v| !v.error.is_empty()))
+            },
+            move || {
+                text(move || {
+                    panel
+                        .draft
+                        .with(|d| d.as_ref().map(|v| v.error.clone()).unwrap_or_default())
+                })
+                .test_id("profiles.error")
+                .text_size(px(11.))
+                .text_color(|| theme().destructive)
+            },
+        ))
         .child(
             row()
                 .flex_wrap()
@@ -498,7 +532,9 @@ fn editor(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                 .child(secondary_button(tr("modals.cancel"), move || {
                     panel.draft.set(None)
                 }))
-                .child(primary_button(tr("profiles.ok"), move || submit(panel))),
+                .child(
+                    primary_button(tr("profiles.ok"), move || submit(panel)).test_id("profiles.ok"),
+                ),
         )
 }
 
@@ -691,7 +727,7 @@ fn confirm_delete(panel: Panel, deleting: Signal<Option<String>>) -> impl IntoEl
                         };
                         let mut items = panel.custom.get_untracked();
                         items.retain(|p| p.id != id);
-                        if custom(panel, items) {
+                        if custom(panel, items).is_ok() {
                             deleting.set(None);
                         }
                     })
