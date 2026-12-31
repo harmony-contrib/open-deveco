@@ -106,6 +106,7 @@ pub(super) struct Draft {
     template_values: BTreeMap<String, String>,
     category: GalleryCategory,
     device_filter: Vec<ProjectDevice>,
+    search_origin: Option<ProjectTemplateMeta>,
     sdk: Vec<ProjectSdkVersion>,
     api_distributions: Vec<ApiVersionDistribution>,
     missing: Vec<&'static str>,
@@ -196,6 +197,7 @@ impl Default for Draft {
             template_values: BTreeMap::new(),
             category: GalleryCategory::Application,
             device_filter: Vec::new(),
+            search_origin: None,
             sdk: vec![],
             api_distributions: vec![],
             missing: vec![],
@@ -388,6 +390,41 @@ impl Draft {
             self.device_filter.remove(index);
         } else {
             self.device_filter.push(device);
+        }
+    }
+
+    fn choose_template(&mut self, preset: ProjectTemplateMeta) {
+        if self.search_origin.is_some() {
+            self.search_origin = Some(preset.clone());
+        }
+        self.select(preset);
+    }
+
+    /// Track the template selected before a search so clearing the query can
+    /// restore it even if intermediate matches were auto-selected while typing.
+    fn apply_search(&mut self, searching: bool, filtered: &[ProjectTemplateMeta]) {
+        if searching {
+            if self.search_origin.is_none() {
+                self.search_origin = Some(self.selected.clone());
+            }
+            if let Some(first) = filtered.first()
+                && !filtered.contains(&self.selected)
+            {
+                self.select(first.clone());
+            }
+            return;
+        }
+        let Some(origin) = self.search_origin.take() else {
+            return;
+        };
+        if filtered.contains(&origin) {
+            if self.selected != origin {
+                self.select(origin);
+            }
+        } else if let Some(first) = filtered.first()
+            && !filtered.contains(&self.selected)
+        {
+            self.select(first.clone());
         }
     }
 

@@ -1140,6 +1140,8 @@ wizard:
   source: "範本目錄、JSON 檔案或 HTTPS 網址"
   loaded: "範本清單已載入"
   catalog_error: "無法載入清單，請檢查位址和範本定義。"
+  no_matches: "沒有符合的範本"
+  no_matches_hint: "請清除搜尋關鍵字或裝置篩選，以查看全部範本。"
   compile: "編譯 SDK"
   compatible: "相容 SDK"
   compatible_scope: "支援 API %{api} 及以上版本的 %{os} 裝置。"

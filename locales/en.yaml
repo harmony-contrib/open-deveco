@@ -1140,6 +1140,8 @@ wizard:
   source: "Catalog folder, JSON file or HTTPS URL"
   loaded: "Catalog loaded"
   catalog_error: "Cannot load the catalog. Check the address and template definitions."
+  no_matches: "No matching templates"
+  no_matches_hint: "Clear the search or device filter to see all templates."
   compile: "Compile SDK"
   compatible: "Compatible SDK"
   compatible_scope: "Supports %{os} devices with API %{api} or later."
