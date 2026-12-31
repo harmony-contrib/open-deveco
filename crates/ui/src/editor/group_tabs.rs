@@ -9,7 +9,10 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::{LineHeight, prelude::*};
-use open_deveco_core::{model::TabsLayout, plugin::ChangeKind};
+use open_deveco_core::{
+    model::{CloseButtonPosition, TabsLayout},
+    plugin::ChangeKind,
+};
 
 #[derive(Clone, Copy)]
 struct Tab {
@@ -86,6 +89,63 @@ fn tab_row_height() -> f32 {
     }
 }
 
+fn unsaved_dot(group: GroupId) -> impl IntoElement {
+    view()
+        .test_id(&tab_id(group, "tab-unsaved"))
+        .accessible(true)
+        .label(tr("editor.unsaved"))
+        .w(px(7.))
+        .h(px(7.))
+        .rounded_full()
+        .bg(|| theme().ring)
+}
+
+fn close_button(
+    tab: Tab,
+    title: Memo<SharedString>,
+    active: Memo<bool>,
+    dirty: Memo<bool>,
+    hovered: Signal<bool>,
+) -> impl IntoElement {
+    let dot = move || dirty.get() && !hovered.get();
+    nsh_base::button()
+        .test_id(&tab_id(tab.group, &format!("close-tab-{}", tab.index)))
+        .accessibility_label(move || {
+            SharedString::from(format!("{} {}", tr("editor.close_tab")(), title.get()))
+        })
+        .tooltip(controls::hint_tooltip_with_shortcut("editor.close_tab"))
+        .style_when(
+            move || !active.get() && !hovered.get() && !dirty.get(),
+            |s| s.opacity(0.),
+        )
+        .on_press(move || tab.close())
+        .w(px(18.))
+        .h(px(18.))
+        .flex_shrink_0()
+        .focus_visible(|s| s.opacity(1.).outline(px(2.)).outline_color(|| theme().ring))
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .hover(|s| s.bg(|| theme().secondary))
+        .child(when(dot, move || unsaved_dot(tab.group)))
+        .child(when(
+            move || !dot(),
+            || lucide_icon(Lucide::X, 12., || color(theme().muted_foreground)),
+        ))
+}
+
+/// Reserve the close-button slot when the button is hidden so dirty
+/// indicators and title bounds stay stable across edits and preference changes.
+fn hidden_close_status(group: GroupId, dirty: Memo<bool>) -> impl IntoElement {
+    view()
+        .w(px(18.))
+        .h(px(18.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(when(move || dirty.get(), move || unsaved_dot(group)))
+}
+
 fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement {
     let Tab { index, group } = tab;
     let active =
@@ -99,9 +159,11 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         }
     });
     let dirty = computed(move || store::is_tab_dirty(index));
-    let dot = move || dirty.get() && !hovered.get();
     let title = computed(move || store::tab_title(index));
     let language = computed(move || store::tab_language(index));
+    let close_position = computed(move || {
+        store::editor_pref(|p| p.editor_options.editor_tabs.close_button_position)
+    });
     let file_icon = when(
         || store::editor_pref(|p| p.editor_options.editor_tabs.icons),
         move || {
@@ -149,6 +211,15 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                 }
             })
         })
+        .child(when(
+            move || close_position.get() == CloseButtonPosition::Left,
+            move || {
+                view()
+                    .pl_1p5()
+                    .flex_shrink_0()
+                    .child(close_button(tab, title, active, dirty, hovered))
+            },
+        ))
         .child(
             view()
                 .test_id(&tab_id(group, &format!("editor-tab-{index}")))
@@ -230,40 +301,14 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                         }),
                 ),
         )
-        .child(
-            nsh_base::button()
-                .test_id(&tab_id(group, &format!("close-tab-{index}")))
-                .accessibility_label(move || {
-                    SharedString::from(format!("{} {}", tr("editor.close_tab")(), title.get()))
-                })
-                .tooltip(controls::hint_tooltip_with_shortcut("editor.close_tab"))
-                .style_when(
-                    move || !active.get() && !hovered.get() && !dirty.get(),
-                    |s| s.opacity(0.),
-                )
-                .on_press(move || tab.close())
-                .w(px(18.))
-                .h(px(18.))
-                .focus_visible(|s| s.opacity(1.).outline(px(2.)).outline_color(|| theme().ring))
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .hover(|s| s.bg(|| theme().secondary))
-                .child(when(dot, move || {
-                    view()
-                        .test_id(&tab_id(group, "tab-unsaved"))
-                        .accessible(true)
-                        .label(tr("editor.unsaved"))
-                        .w(px(7.))
-                        .h(px(7.))
-                        .rounded_full()
-                        .bg(|| theme().ring)
-                }))
-                .child(when(
-                    move || !dot(),
-                    || lucide_icon(Lucide::X, 12., || color(theme().muted_foreground)),
-                )),
-        )
+        .child(when(
+            move || close_position.get() == CloseButtonPosition::Right,
+            move || close_button(tab, title, active, dirty, hovered),
+        ))
+        .child(when(
+            move || close_position.get() == CloseButtonPosition::None,
+            move || hidden_close_status(group, dirty),
+        ))
         .child(when(
             move || active.get(),
             || {
@@ -1466,6 +1511,211 @@ mod tests {
         }
 
         assert_ne!(light_tabs_bg, dark_tabs_bg);
+        Ok(())
+    }
+
+    fn set_close_position(position: CloseButtonPosition) {
+        store::quick_preference(move |p| {
+            p.editor_options.editor_tabs.close_button_position = position;
+        });
+    }
+
+    #[component]
+    fn CloseButtonHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("a.ets", "alpha", false, false),
+            ("b.ets", "beta", false, false),
+            ("c.ets", "gamma", false, false),
+        ]);
+        store::select_file(0);
+        store::split_tab_in(2, GroupId::PRIMARY, SplitDirection::Right, true);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Close Left", || {
+                        set_close_position(CloseButtonPosition::Left)
+                    }))
+                    .child(crate::controls::secondary_button("Close Right", || {
+                        set_close_position(CloseButtonPosition::Right)
+                    }))
+                    .child(crate::controls::secondary_button("Close None", || {
+                        set_close_position(CloseButtonPosition::None)
+                    }))
+                    .child(crate::controls::secondary_button("Edit Primary", || {
+                        store::focus_group(GroupId::PRIMARY);
+                        store::update_active_content("edited".into());
+                    }))
+                    .child(crate::controls::secondary_button("Edit Split", || {
+                        store::focus_group(GroupId::SPLIT);
+                        store::update_active_content("edited".into());
+                    })),
+            )
+            .child(text(|| {
+                format!(
+                    "close {:?} tabs {:?} {:?}",
+                    store::editor_pref(|p| p.editor_options.editor_tabs.close_button_position),
+                    store::group_tabs(false),
+                    store::group_tabs(true)
+                )
+            }))
+            .child(text(|| {
+                format!(
+                    "focus {} active {:?}",
+                    store::focused_group().index(),
+                    store::active_file_index()
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    fn start_close_button_harness() -> Result<Headless, String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CloseButtonHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1300.), px(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("close Right tabs [0, 1] [2]")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        app.wait_for("id:split-editor-tab-2")?;
+        Ok(app)
+    }
+
+    #[test]
+    fn close_button_position_left_right_none_applies_in_all_split_groups() -> Result<(), String> {
+        let mut app = start_close_button_harness()?;
+        app.wait_for("id:close-tab-0")?;
+        app.wait_for("id:close-tab-1")?;
+        app.wait_for("id:split-close-tab-2")?;
+
+        let pairs = [
+            ("id:close-tab-0", "id:editor-tab-0"),
+            ("id:close-tab-1", "id:editor-tab-1"),
+            ("id:split-close-tab-2", "id:split-editor-tab-2"),
+        ];
+        for (close, tab) in pairs {
+            let close_bounds = app.screen().layout(close)?.unwrap().bounds;
+            let tab_bounds = app.screen().layout(tab)?.unwrap().bounds;
+            assert!(
+                tab_bounds.right() <= close_bounds.left() + px(1.),
+                "default right close must trail {tab}: {tab_bounds:?} {close_bounds:?}"
+            );
+        }
+
+        app.press("Close Left")?;
+        app.wait_for("close Left tabs [0, 1] [2]")?;
+        for (close, tab) in pairs {
+            let close_bounds = app.screen().layout(close)?.unwrap().bounds;
+            let tab_bounds = app.screen().layout(tab)?.unwrap().bounds;
+            assert!(
+                close_bounds.right() <= tab_bounds.left() + px(1.),
+                "left close must lead {tab}: {close_bounds:?} {tab_bounds:?}"
+            );
+        }
+
+        app.press("Close None")?;
+        app.wait_for("close None tabs [0, 1] [2]")?;
+        for (close, _) in pairs {
+            app.wait_for_gone(close, std::time::Duration::from_secs(1))?;
+        }
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        app.wait_for("id:split-editor-tab-2")?;
+
+        app.press("Close Right")?;
+        app.wait_for("close Right tabs [0, 1] [2]")?;
+        for (close, tab) in pairs {
+            app.wait_for(close)?;
+            let close_bounds = app.screen().layout(close)?.unwrap().bounds;
+            let tab_bounds = app.screen().layout(tab)?.unwrap().bounds;
+            assert!(tab_bounds.right() <= close_bounds.left() + px(1.));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_close_keeps_dirty_indicators_accessibility_and_title_layout() -> Result<(), String> {
+        let mut app = start_close_button_harness()?;
+        let title_bounds = app.screen().layout("id:tab-title-0")?.unwrap().bounds;
+        let split_title_bounds = app.screen().layout("id:split-tab-title-2")?.unwrap().bounds;
+
+        app.press("Edit Primary")?;
+        app.wait_for("id:tab-unsaved")?;
+        let edited_title = app.screen().layout("id:tab-title-0")?.unwrap().bounds;
+        assert_eq!(title_bounds.origin, edited_title.origin);
+        assert_eq!(title_bounds.size.width.0, edited_title.size.width.0);
+        assert_eq!(title_bounds.size.height.0, edited_title.size.height.0);
+
+        app.press("Close None")?;
+        app.wait_for("close None tabs [0, 1] [2]")?;
+        app.wait_for_gone("id:close-tab-0", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:split-close-tab-2", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:tab-unsaved")?;
+        let hidden_title = app.screen().layout("id:tab-title-0")?.unwrap().bounds;
+        assert_eq!(title_bounds.origin, hidden_title.origin);
+        assert_eq!(title_bounds.size.width.0, hidden_title.size.width.0);
+        assert_eq!(title_bounds.size.height.0, hidden_title.size.height.0);
+
+        let dirty = app.screen().accessibility(Some("id:tab-unsaved"))?.unwrap();
+        assert!(dirty.name.contains("Unsaved changes"));
+        let tab = app
+            .screen()
+            .accessibility(Some("id:editor-tab-0"))?
+            .unwrap();
+        assert_eq!(tab.role, Some(AccessibilityRole::Tab));
+        assert!(tab.selected);
+        assert!(!tab.name.is_empty());
+
+        app.press("Edit Split")?;
+        app.wait_for("focus 1 active Some(2)")?;
+        app.wait_for("id:split-tab-unsaved")?;
+        let edited_split_title = app.screen().layout("id:split-tab-title-2")?.unwrap().bounds;
+        assert_eq!(split_title_bounds.origin, edited_split_title.origin);
+        assert_eq!(
+            split_title_bounds.size.width.0,
+            edited_split_title.size.width.0
+        );
+        assert_eq!(
+            split_title_bounds.size.height.0,
+            edited_split_title.size.height.0
+        );
+        let split_dirty = app
+            .screen()
+            .accessibility(Some("id:split-tab-unsaved"))?
+            .unwrap();
+        assert!(split_dirty.name.contains("Unsaved changes"));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_close_still_closes_from_context_menu_and_shortcut() -> Result<(), String> {
+        let mut app = start_close_button_harness()?;
+        app.press("Close None")?;
+        app.wait_for("close None tabs [0, 1] [2]")?;
+        app.wait_for_gone("id:close-tab-1", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:split-close-tab-2", std::time::Duration::from_secs(1))?;
+
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Close Tab")?;
+        app.press("Close Tab")?;
+        app.wait_for("close None tabs [0] [2]")?;
+
+        app.press("id:split-editor-tab-2")?;
+        app.wait_for("focus 1 active Some(2)")?;
+        app.press_key("cmd+w")?;
+        app.wait_for("close None tabs [0] []")?;
         Ok(())
     }
 }

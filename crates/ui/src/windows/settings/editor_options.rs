@@ -8,8 +8,8 @@ use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
 use open_deveco_core::model::{
-    AfterClose, CodeStyles, LanguageStyle, TabPolicy, TabPosition, TabsLayout, TrailingComma,
-    WrapStrategy,
+    AfterClose, CloseButtonPosition, CodeStyles, LanguageStyle, TabPolicy, TabPosition, TabsLayout,
+    TrailingComma, WrapStrategy,
 };
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -61,6 +61,10 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.tab_bottom",
             "editor_options.tab_none",
             "editor_options.tab_bar_hidden",
+            "editor_options.close_button_position",
+            "editor_options.close_left",
+            "editor_options.close_right",
+            "editor_options.close_none",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -488,6 +492,25 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 ],
                 || store::draft_pref(|p| p.editor_options.editor_tabs.position),
                 |v| store::edit_pref(|p| p.editor_options.editor_tabs.position = v),
+            ))
+            .child(choice_with_state(
+                "editor_options.close_button_position",
+                Some("editor_options.close_button_position"),
+                || !store::draft_pref(|p| p.editor_options.editor_tabs.appearance_enabled()),
+                [
+                    (CloseButtonPosition::Left, "editor_options.close_left"),
+                    (CloseButtonPosition::Right, "editor_options.close_right"),
+                    (CloseButtonPosition::None, "editor_options.close_none"),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.close_button_position),
+                |v| {
+                    store::edit_pref(|p| {
+                        let tabs = &mut p.editor_options.editor_tabs;
+                        if tabs.appearance_enabled() {
+                            tabs.close_button_position = v;
+                        }
+                    })
+                },
             ))
             .child(when(
                 || store::draft_pref(|p| p.editor_options.editor_tabs.position.is_hidden()),
@@ -1359,6 +1382,14 @@ mod tests {
                             "tabs closing draft {:?} {:?} {}",
                             tabs.policy, tabs.after_close, tabs.limit
                         )
+                    }))
+                    .child(text(|| {
+                        let tabs = store::editor_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("close saved {:?}", tabs.close_button_position)
+                    }))
+                    .child(text(|| {
+                        let tabs = store::draft_pref(|prefs| prefs.editor_options.editor_tabs);
+                        format!("close draft {:?}", tabs.close_button_position)
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -1430,7 +1461,7 @@ mod tests {
 
     fn choose_tabs_menu(ui: &mut Headless, control: &str, option: &str) -> Result<(), String> {
         ui.press(&format!("id:{control}"))?;
-        ui.press(option)
+        ui.press(&format!("role:menuitem[{option}]"))
     }
 
     #[test]
@@ -1667,6 +1698,61 @@ mod tests {
         ui.wait_for("tabs appearance saved 011101")?;
         ui.wait_for("tabs closing saved Unchanged Right 30")?;
         ui.wait_for("Saved")
+    }
+
+    #[test]
+    fn close_button_position_apply_cancel_and_reopen_match_saved_settings() -> Result<(), String> {
+        let mut ui = tabs_settings_app()?;
+        ui.wait_for("close saved Right")?;
+        ui.wait_for("close draft Right")?;
+        assert!(
+            ui.screen()
+                .enabled("id:editor_options.close_button_position")?
+        );
+
+        choose_tabs_menu(&mut ui, "editor_options.close_button_position", "Left")?;
+        ui.wait_for("close draft Left")?;
+        ui.wait_for("close saved Right")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.close_button_position",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("close saved Right")?;
+        ui.wait_for("close draft Right")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.close_button_position", "Left")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("close saved Left")?;
+        ui.wait_for("close draft Left")?;
+        ui.wait_for("Saved")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.close_button_position", "None")?;
+        ui.wait_for("close draft None")?;
+        ui.wait_for("close saved Left")?;
+        ui.press("Discard edits")?;
+        ui.wait_for_gone(
+            "id:editor_options.close_button_position",
+            std::time::Duration::from_secs(1),
+        )?;
+        ui.press("Tabs page")?;
+        ui.wait_for("close saved Left")?;
+        ui.wait_for("close draft Left")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.close_button_position", "None")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("close saved None")?;
+        ui.wait_for("close draft None")?;
+        ui.press("Discard edits")?;
+        ui.press("Tabs page")?;
+        ui.wait_for("close saved None")?;
+        ui.wait_for("close draft None")?;
+
+        choose_tabs_menu(&mut ui, "editor_options.close_button_position", "Right")?;
+        ui.press("Apply edits")?;
+        ui.wait_for("close saved Right")?;
+        ui.wait_for("close draft Right")
     }
 
     #[test]
