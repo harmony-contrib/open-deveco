@@ -308,7 +308,14 @@ fn step_label(step: &open_deveco_core::BeforeLaunchStep) -> String {
         },
         BeforeLaunchStep::ExternalTool { command } => super::tool_picker::step_label(command),
         BeforeLaunchStep::RunConfiguration { name } => {
-            format!("{}: {name}", nsh_core::t!("run_config.step_config"))
+            let reference = name.trim();
+            if reference.is_empty() {
+                nsh_core::t!("run_config.step_config_missing")
+            } else if profiles::configuration_target_available(reference) {
+                format!("{}: {reference}", nsh_core::t!("run_config.step_config"))
+            } else {
+                nsh_core::t!("run_config.step_config_deleted", name = reference)
+            }
         }
     }
 }
@@ -369,7 +376,11 @@ fn before_launch_pipeline() -> View {
                 .into_iter()
                 .enumerate()
                 .map(|(i, step)| {
-                    let external_tool = matches!(step, BeforeLaunchStep::ExternalTool { .. });
+                    let edit_kind = match &step {
+                        BeforeLaunchStep::ExternalTool { .. } => Some(false),
+                        BeforeLaunchStep::RunConfiguration { .. } => Some(true),
+                        _ => None,
+                    };
                     row_view()
                         .w_full()
                         .gap_1()
@@ -385,13 +396,16 @@ fn before_launch_pipeline() -> View {
                             .text_size(px(12.)),
                         )
                         .child(when(
-                            move || external_tool,
+                            move || edit_kind.is_some(),
                             move || {
                                 icon_button(
                                     Lucide::Pencil,
                                     tr("run_config.edit_step"),
                                     || false,
-                                    move || profiles::open_external_tool_picker(Some(i)),
+                                    move || match edit_kind {
+                                        Some(true) => profiles::open_configuration_picker(Some(i)),
+                                        _ => profiles::open_external_tool_picker(Some(i)),
+                                    },
                                 )
                                 .test_id(&format!("run_config.edit_step.{i}"))
                             },
@@ -494,20 +508,10 @@ fn before_launch_pipeline() -> View {
                 )
                 .child(
                     menu_action(tr("run_config.step_config"), || {
-                        let other = profiles::rows()
-                            .1
-                            .into_iter()
-                            .find(|n| *n != profiles::draft().config.name)
-                            .unwrap_or_default();
-                        if !other.is_empty() {
-                            profiles::update(|d| {
-                                d.config
-                                    .before_launch
-                                    .push(BeforeLaunchStep::RunConfiguration { name: other })
-                            });
-                        }
+                        profiles::open_configuration_picker(None)
                     })
-                    .disabled(move || profiles::rows().1.len() < 2),
+                    .test_id("before-launch-add-config")
+                    .disabled(move || profiles::configuration_targets().is_empty()),
                 ),
         ))
 }

@@ -101,6 +101,24 @@ pub(crate) struct ExternalToolPicker {
     pub selected: String,
 }
 
+/// A run configuration that can be chosen as the target of a Before-Launch
+/// "Run Another Configuration" step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigurationTarget {
+    pub name: String,
+    pub kind: open_deveco_core::RunConfigurationKind,
+}
+
+/// Pending choice for a Before-Launch "Run Another Configuration" step.
+/// Selection stays outside the configuration draft until confirmed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfigurationPicker {
+    /// Step index being edited; `None` when adding a new step.
+    pub editing: Option<usize>,
+    /// Configuration name selected in the picker.
+    pub selected: String,
+}
+
 #[derive(Clone)]
 pub(super) struct Editor {
     rows: Vec<Draft>,
@@ -111,6 +129,7 @@ pub(super) struct Editor {
     next_nonce: u64,
     pending_launch: Option<PendingLaunch>,
     external_tool_picker: Option<ExternalToolPicker>,
+    configuration_picker: Option<ConfigurationPicker>,
     origin: crate::controls::viewport::InputFocus,
 }
 
@@ -125,6 +144,7 @@ impl Editor {
             next_nonce: 0,
             pending_launch: None,
             external_tool_picker: None,
+            configuration_picker: None,
             origin: crate::controls::viewport::InputFocus::capture(),
         }
     }
@@ -1317,6 +1337,153 @@ pub(crate) fn confirm_external_tool_picker() {
     });
 }
 
+fn configuration_targets_in(rows: &[Draft], selected: usize) -> Vec<ConfigurationTarget> {
+    let mut seen = std::collections::HashSet::new();
+    rows.iter()
+        .enumerate()
+        .filter(|(index, _)| *index != selected)
+        .filter_map(|(_, row)| {
+            let name = row.config.name.trim();
+            (!name.is_empty() && seen.insert(name.to_owned())).then(|| ConfigurationTarget {
+                name: name.to_owned(),
+                kind: row.config.kind,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn configuration_targets() -> Vec<ConfigurationTarget> {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .map(|e| configuration_targets_in(&e.rows, e.selected))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn configuration_target_available(name: &str) -> bool {
+    let reference = name.trim();
+    !reference.is_empty()
+        && configuration_targets()
+            .iter()
+            .any(|target| target.name == reference)
+}
+
+fn configuration_picker_state(
+    rows: &[Draft],
+    selected: usize,
+    editing: Option<usize>,
+) -> Option<ConfigurationPicker> {
+    let reference = match editing {
+        Some(index) => match rows.get(selected)?.config.before_launch.get(index)? {
+            open_deveco_core::BeforeLaunchStep::RunConfiguration { name } => Some(name.clone()),
+            _ => return None,
+        },
+        None => None,
+    };
+    let targets = configuration_targets_in(rows, selected);
+    let selected = reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|reference| targets.iter().any(|target| target.name == *reference))
+        .unwrap_or_default()
+        .to_owned();
+    Some(ConfigurationPicker { editing, selected })
+}
+
+pub(crate) fn configuration_picker() -> Option<ConfigurationPicker> {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .and_then(|e| e.configuration_picker.clone())
+    })
+}
+
+pub(crate) fn open_configuration_picker(editing: Option<usize>) {
+    edit(|e, _| {
+        if let Some(picker) = configuration_picker_state(&e.rows, e.selected, editing) {
+            e.configuration_picker = Some(picker);
+        }
+    });
+}
+
+pub(crate) fn select_configuration_target(name: &str) {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor
+            && let Some(picker) = &mut editor.configuration_picker
+        {
+            picker.selected = name.to_owned();
+        }
+    });
+}
+
+pub(crate) fn cancel_configuration_picker() {
+    state().update(|s| {
+        if let Some(editor) = &mut s.profile_editor {
+            editor.configuration_picker = None;
+        }
+    });
+}
+
+pub(crate) fn configuration_picker_selection_valid() -> bool {
+    let Some(picker) = configuration_picker() else {
+        return false;
+    };
+    !picker.selected.trim().is_empty()
+        && configuration_targets()
+            .iter()
+            .any(|target| target.name == picker.selected.trim())
+}
+
+fn apply_configuration_picker_target(
+    row: &mut Draft,
+    picker: &ConfigurationPicker,
+    target: &str,
+) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if let Some(index) = picker.editing {
+        match row.config.before_launch.get_mut(index) {
+            Some(open_deveco_core::BeforeLaunchStep::RunConfiguration { name }) => {
+                *name = target.to_owned();
+                true
+            }
+            _ => false,
+        }
+    } else {
+        row.config
+            .before_launch
+            .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: target.to_owned(),
+            });
+        true
+    }
+}
+
+pub(crate) fn confirm_configuration_picker() {
+    let Some(picker) = configuration_picker() else {
+        return;
+    };
+    let target = picker.selected.trim().to_owned();
+    if target.is_empty() || !configuration_picker_selection_valid() {
+        return;
+    }
+    state().update(|s| {
+        let Some(editor) = &mut s.profile_editor else {
+            return;
+        };
+        let applied = editor
+            .rows
+            .get_mut(editor.selected)
+            .is_some_and(|row| apply_configuration_picker_target(row, &picker, &target));
+        if applied {
+            editor.configuration_picker = None;
+        }
+    });
+}
+
 pub(crate) fn select(i: usize) {
     edit(|e, _| {
         if i < e.rows.len() {
@@ -2142,6 +2309,90 @@ mod tests {
         assert_eq!(
             collect(&editor, &s.project).unwrap().items[0].lldb_port,
             65535
+        );
+    }
+
+    #[test]
+    fn configuration_picker_lists_other_configs_and_applies_only_confirmed_targets() {
+        let cfg = |name: &str| RunConfiguration {
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut rows: Vec<Draft> = vec![
+            cfg("entry").into(),
+            cfg("Attach").into(),
+            cfg("Task").into(),
+        ];
+        rows[1]
+            .config
+            .before_launch
+            .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "entry".into(),
+            });
+        assert_eq!(
+            configuration_targets_in(&rows, 1)
+                .into_iter()
+                .map(|target| target.name)
+                .collect::<Vec<_>>(),
+            ["entry", "Task"]
+        );
+
+        let add = configuration_picker_state(&rows, 1, None).expect("add picker");
+        assert_eq!(add.selected, "");
+        assert!(!apply_configuration_picker_target(&mut rows[1], &add, ""));
+        assert_eq!(rows[1].config.before_launch.len(), 1);
+        assert!(apply_configuration_picker_target(
+            &mut rows[1],
+            &add,
+            "Task"
+        ));
+        assert_eq!(
+            rows[1].config.before_launch.last(),
+            Some(&open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Task".into()
+            })
+        );
+
+        let edit = configuration_picker_state(&rows, 1, Some(0)).expect("edit picker");
+        assert_eq!(edit.selected, "entry");
+        assert!(apply_configuration_picker_target(
+            &mut rows[1],
+            &edit,
+            "Task"
+        ));
+        assert_eq!(
+            rows[1].config.before_launch.first(),
+            Some(&open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Task".into()
+            })
+        );
+        assert!(
+            configuration_targets_in(&rows, 1)
+                .iter()
+                .any(|target| target.name == "entry")
+        );
+        assert!(configuration_picker_state(&rows, 1, Some(9)).is_none());
+
+        rows[2].config.name = "Task Renamed".into();
+        assert_eq!(
+            configuration_targets_in(&rows, 1)
+                .into_iter()
+                .map(|target| target.name)
+                .collect::<Vec<_>>(),
+            ["entry", "Task Renamed"]
+        );
+        let edit = configuration_picker_state(&rows, 1, Some(0)).expect("edit picker");
+        assert_eq!(edit.selected, "");
+        assert!(apply_configuration_picker_target(
+            &mut rows[1],
+            &edit,
+            "Task Renamed"
+        ));
+        assert_eq!(
+            rows[1].config.before_launch.first(),
+            Some(&open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Task Renamed".into()
+            })
         );
     }
 
