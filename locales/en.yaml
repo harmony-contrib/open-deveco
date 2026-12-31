@@ -1417,6 +1417,7 @@ workbench:
   export: "Export Keymap"
   exported: "Keymap exported"
   no_match: "No action uses this shortcut"
+  no_matches: "No matching built-in commands, extension actions, or shortcuts. Clear the filter or press a shortcut combination to find an action."
   saved: "Keymap saved"
   pending: "Keymap changes are pending; use Apply or OK to save"
   show_system_conflicts: "Show conflicts with system shortcuts"

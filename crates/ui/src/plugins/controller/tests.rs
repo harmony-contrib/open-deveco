@@ -1276,6 +1276,90 @@ fn quick_pick_skips_disabled_rows_and_uses_the_highlighted_command() -> Result<(
     ui.wait_for("Inspection")
 }
 
+#[component]
+fn LocalePickerHarness() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                plugin_id: "example.tools".into(),
+                id: "example.tools.picker".into(),
+                point: "ui.quickPick".into(),
+                version: 1,
+                config: json!({"title":"Pick a tool","actions":["example.tools.upper"]}),
+                ..Default::default()
+            });
+    });
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(
+            view()
+                .flex_row()
+                .gap_1()
+                .child(crate::controls::secondary_button("Lang En", || {
+                    crate::store::set_ui_language(LanguageOption::En)
+                }))
+                .child(crate::controls::secondary_button("Lang ZhCn", || {
+                    crate::store::set_ui_language(LanguageOption::ZhCn)
+                }))
+                .child(crate::controls::secondary_button("Lang ZhTw", || {
+                    crate::store::set_ui_language(LanguageOption::ZhTw)
+                }))
+                .child(crate::controls::secondary_button("Lang Ru", || {
+                    crate::store::set_ui_language(LanguageOption::Ru)
+                })),
+        )
+        .child(crate::controls::top_menu(
+            "Tools",
+            plugins::tool_windows()
+                .into_iter()
+                .map(crate::app_menu::Item::custom)
+                .collect(),
+        ))
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn plugin_picker_keeps_its_empty_message_across_locales() -> Result<(), String> {
+    let expected = [
+        (LanguageOption::En, "Lang En", "No matching plugin commands"),
+        (LanguageOption::ZhCn, "Lang ZhCn", "当前没有匹配的插件命令"),
+        (LanguageOption::ZhTw, "Lang ZhTw", "目前沒有符合的外掛指令"),
+        (LanguageOption::Ru, "Lang Ru", "Подходящих команд нет"),
+    ];
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<LocalePickerHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(1040.0), px(880.0));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("Lang En")?;
+    for (lang, button, text) in expected {
+        ui.press(button)?;
+        ui.wait_for("Tools")?;
+        ui.press("Tools")?;
+        ui.wait_for("Pick a tool · example.tools")?;
+        ui.press("Pick a tool · example.tools")?;
+        ui.wait_for("id:plugin-picker-query")?;
+        ui.type_text("id:plugin-picker-query", "ZQQZ")?;
+        ui.wait_for(text)?;
+        let keymap_text = crate::i18n::startup_message(lang, "workbench.no_matches");
+        assert_ne!(text, keymap_text);
+        assert!(
+            !ui.screen()
+                .texts()
+                .iter()
+                .any(|shown| shown.contains(&keymap_text)),
+            "{} plugin commands must keep their own empty state",
+            lang.tag()
+        );
+        let done = crate::i18n::startup_message(lang, "plugins.done");
+        ui.press(&done)?;
+        ui.wait_for_gone("id:plugin-picker-query", Duration::from_secs(1))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn signed_releases_share_search_and_install_into_the_active_catalog() -> Result<(), String> {
     let mut ui = Headless::start(EngineConfig {

@@ -1560,7 +1560,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                     }
                     if rows.is_empty() {
                         let message = if !conflicts_only {
-                            tr_string("plugins.no_matches")()
+                            tr_string("workbench.no_matches")()
                         } else if !any_conflicts {
                             tr_string("workbench.no_system_conflicts")()
                         } else {
@@ -2007,6 +2007,87 @@ mod tests {
             "Duplicate Line keeps its binding: {:?}",
             app.screen().texts()
         );
+        Ok(())
+    }
+
+    #[component]
+    fn KeymapLocaleHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(KeymapSettings::default());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En)
+                    }))
+                    .child(secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn)
+                    }))
+                    .child(secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw)
+                    }))
+                    .child(secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru)
+                    })),
+            )
+            .child(settings_page())
+    }
+
+    #[test]
+    fn keymap_empty_state_describes_all_actions_across_locales() -> Result<(), String> {
+        let expected = [
+            (
+                LanguageOption::En,
+                "Lang En",
+                "No matching built-in commands, extension actions, or shortcuts. Clear the filter or press a shortcut combination to find an action.",
+            ),
+            (
+                LanguageOption::ZhCn,
+                "Lang ZhCn",
+                "没有匹配的内置命令、扩展动作或快捷键。请清除筛选，或按下快捷键组合查找操作。",
+            ),
+            (
+                LanguageOption::ZhTw,
+                "Lang ZhTw",
+                "沒有符合的內建命令、擴充動作或快速鍵。請清除篩選，或按下快速鍵組合尋找動作。",
+            ),
+            (
+                LanguageOption::Ru,
+                "Lang Ru",
+                "Нет подходящих встроенных команд, действий расширений или сочетаний клавиш. Сбросьте фильтр или нажмите сочетание клавиш, чтобы найти действие.",
+            ),
+        ];
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KeymapLocaleHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(900.), px(760.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:keymap.filter")?;
+        for (lang, button, text) in expected {
+            app.press(button)?;
+            app.wait_for("id:keymap.filter")?;
+            app.clear("id:keymap.filter")?;
+            app.type_text("id:keymap.filter", "ZQQZ")?;
+            app.wait_for(text)?;
+            let plugin_command_text = crate::i18n::startup_message(lang, "plugins.no_matches");
+            assert_ne!(text, plugin_command_text);
+            assert!(
+                !app.screen()
+                    .texts()
+                    .iter()
+                    .any(|shown| shown.contains(&plugin_command_text)),
+                "{} must not reuse the plugin command empty state",
+                lang.tag()
+            );
+        }
         Ok(())
     }
 
