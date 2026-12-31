@@ -60,6 +60,8 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "memory.daemon",
             "memory.xms",
             "memory.xmx",
+            "memory.xms_unavailable",
+            "memory.restart_hint",
             "memory.hint",
             "developer.invalid_memory",
         ],
@@ -68,7 +70,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 }
 
 pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
-    if !prefs.developer_tools.memory.valid_editable() {
+    if !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
     Ok(())
@@ -675,6 +677,7 @@ fn clangd_page() -> View {
 fn memory_field(
     id: &'static str,
     label: &'static str,
+    enabled: bool,
     get: fn(&open_deveco_core::IdePreferences) -> u32,
     set: fn(&mut open_deveco_core::IdePreferences, u32),
 ) -> impl IntoElement {
@@ -688,6 +691,7 @@ fn memory_field(
                 text_field()
                     .test_id(id)
                     .w(px(120.))
+                    .disabled(!enabled)
                     .value(move || store::draft_pref(get).to_string())
                     .on_change(move |value: &str| {
                         let parsed = value.trim().parse::<u32>().unwrap_or(0);
@@ -720,8 +724,8 @@ fn memory_group(
         .border_1()
         .border_color(|| theme().border)
         .child(heading(title))
-        .child(memory_field(xms_id, "memory.xms", xms, set_xms))
-        .child(memory_field(xmx_id, "memory.xmx", xmx, set_xmx))
+        .child(memory_field(xms_id, "memory.xms", false, xms, set_xms))
+        .child(memory_field(xmx_id, "memory.xmx", true, xmx, set_xmx))
 }
 
 fn memory_settings_page() -> View {
@@ -765,8 +769,10 @@ fn memory_settings_page() -> View {
             |p| p.developer_tools.memory.daemon_xmx_mb,
             |p, v| p.developer_tools.memory.daemon_xmx_mb = v,
         ))
+        .child(note("memory.xms_unavailable"))
+        .child(note("memory.restart_hint"))
         .child(when(
-            || !store::draft_pref(|p| p.developer_tools.memory.valid_editable()),
+            || !store::draft_pref(|p| p.developer_tools.memory.valid_applied()),
             || {
                 text(tr("developer.invalid_memory"))
                     .text_size(px(12.))
@@ -829,7 +835,7 @@ mod tests {
     fn memory_settings_explains_unavailable_ide_heap_and_keeps_build_tool_limits_editable()
     -> Result<(), String> {
         let mut app = Headless::start(nsh_engine::EngineConfig {
-            viewport: nsh_engine::Size::new(px(900.), px(900.)),
+            viewport: nsh_engine::Size::new(px(900.), px(1100.)),
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MemorySettingsFixture>())
         })
         .expect("memory settings");
@@ -850,19 +856,57 @@ mod tests {
     }
 
     #[test]
-    fn memory_validation_checks_build_tool_limits_only() {
+    fn memory_settings_disable_unsupported_initial_heaps_with_explanation() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(900.), px(1100.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MemorySettingsFixture>())
+        })
+        .expect("memory settings");
+        app.wait_for("id:memory.hvigor_xms")?;
+        app.wait_for(
+            "Initial heap is not supported by Hvigor or its daemon; these values are disabled and not passed to builds.",
+        )?;
+        app.wait_for(
+            "Daemon heap changes take effect when Hvigor starts a new daemon; normal builds use the Hvigor heap.",
+        )?;
+        for disabled in ["id:memory.hvigor_xms", "id:memory.daemon_xms"] {
+            assert!(
+                app.screen()
+                    .accessibility(Some(disabled))?
+                    .unwrap()
+                    .disabled
+            );
+        }
+        for enabled in ["id:memory.hvigor_xmx", "id:memory.daemon_xmx"] {
+            assert!(!app.screen().accessibility(Some(enabled))?.unwrap().disabled);
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn MemoryValidationHarness() -> impl IntoElement {
         let mut prefs = open_deveco_core::IdePreferences::default();
         prefs.developer_tools.memory.ide_xms_mb = 0;
         prefs.developer_tools.memory.ide_xmx_mb = 0;
         assert!(super::super::validate(&prefs).is_ok());
 
+        // Disabled initial-heap values are retained for compatibility and do
+        // not block saving unrelated settings.
         prefs.developer_tools.memory.hvigor_xms_mb = 2048;
         prefs.developer_tools.memory.hvigor_xmx_mb = 1024;
-        assert!(super::super::validate(&prefs).is_err());
+        assert!(super::super::validate(&prefs).is_ok());
 
-        prefs.developer_tools.memory.hvigor_xms_mb = 128;
-        prefs.developer_tools.memory.hvigor_xmx_mb = 1536;
         prefs.developer_tools.memory.daemon_xmx_mb = 8;
         assert!(super::super::validate(&prefs).is_err());
+        text("memory-validation-ok")
+    }
+
+    #[test]
+    fn memory_validation_checks_applied_build_tool_limits() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            MemoryValidationHarness,
+        >()))
+        .unwrap();
+        app.wait_for("memory-validation-ok")
     }
 }

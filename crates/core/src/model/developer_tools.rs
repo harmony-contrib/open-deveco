@@ -117,11 +117,28 @@ impl Default for GraphicsProfilerPreferences {
     }
 }
 
+fn valid_heap_max(max: u32) -> bool {
+    (16..=65536).contains(&max)
+}
+
+fn valid_heap_pair(min: u32, max: u32) -> bool {
+    valid_heap_max(min) && valid_heap_max(max) && min <= max
+}
+
 impl MemorySettings {
     /// Every stored heap size stays within a sane range and starts no higher
     /// than its maximum, including legacy IDE values.
     pub fn valid(&self) -> bool {
-        valid_heap_pair(self.ide_xms_mb, self.ide_xmx_mb) && self.valid_editable()
+        valid_heap_pair(self.ide_xms_mb, self.ide_xmx_mb)
+            && valid_heap_pair(self.hvigor_xms_mb, self.hvigor_xmx_mb)
+            && valid_heap_pair(self.daemon_xms_mb, self.daemon_xmx_mb)
+    }
+
+    /// Limits that Settings can apply: maximum heaps for Hvigor and its daemon.
+    /// Legacy IDE heap and initial-heap values are retained for configuration
+    /// compatibility but do not block saving.
+    pub fn valid_applied(&self) -> bool {
+        valid_heap_max(self.hvigor_xmx_mb) && valid_heap_max(self.daemon_xmx_mb)
     }
 
     /// Heap limits exposed in Settings stay within range with `-Xms <= -Xmx`.
@@ -131,10 +148,6 @@ impl MemorySettings {
         valid_heap_pair(self.hvigor_xms_mb, self.hvigor_xmx_mb)
             && valid_heap_pair(self.daemon_xms_mb, self.daemon_xmx_mb)
     }
-}
-
-fn valid_heap_pair(min: u32, max: u32) -> bool {
-    (16..=65536).contains(&min) && (16..=65536).contains(&max) && min <= max
 }
 
 impl GraphicsProfilerPreferences {
@@ -413,6 +426,23 @@ mod memory_tests {
 
         let missing: MemorySettings = serde_json::from_str("{}").unwrap();
         assert_eq!(missing, MemorySettings::default());
+    }
+
+    #[test]
+    fn applied_limits_ignore_stored_initial_heaps() {
+        let mut memory = MemorySettings {
+            hvigor_xmx_mb: 512,
+            daemon_xmx_mb: 768,
+            ..Default::default()
+        };
+        assert!(memory.valid() && memory.valid_applied());
+        memory.hvigor_xms_mb = 1024;
+        assert!(!memory.valid());
+        assert!(memory.valid_applied());
+        memory.daemon_xmx_mb = 0;
+        assert!(!memory.valid_applied());
+        let old: MemorySettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, MemorySettings::default());
     }
 }
 

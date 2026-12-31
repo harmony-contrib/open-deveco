@@ -77,6 +77,7 @@ pub(super) fn append(req: &BuildRequest, args: &mut Vec<String>) -> CoreResult<(
         args.extend(["-p".into(), "ohos-test-coverage=true".into()]);
     }
     args.extend(options);
+    super::memory_args(&req.memory, daemon, args)?;
     Ok(())
 }
 

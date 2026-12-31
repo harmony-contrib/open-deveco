@@ -795,6 +795,7 @@ fn execute_before_launch_steps(
     }
     let mut logs = Vec::new();
     let toolchain = current_toolchain();
+    let memory = state().with(|s| s.preferences.developer_tools.memory.clone());
     let base_req = open_deveco_core::BuildRequest {
         workspace_root: root.to_owned(),
         module_name: cfg.module_name.clone(),
@@ -806,6 +807,7 @@ fn execute_before_launch_steps(
         extra_args: cfg.extra_args.clone(),
         environment: cfg.environment.clone(),
         toolchain: toolchain.clone(),
+        memory,
         ..Default::default()
     };
     for step in &cfg.before_launch {
@@ -2111,6 +2113,7 @@ pub(crate) fn release_products(
     }
     let root = current_project_root();
     let tools = current_toolchain();
+    let memory = state().with(|s| s.preferences.developer_tools.memory.clone());
     let services = app_services();
     super::cloud::begin_release();
     let job = execution::Job::new(Activity::Build(BuildTask::Build));
@@ -2134,7 +2137,9 @@ pub(crate) fn release_products(
                     services.project.validate_syscap(request, cancel.flag())
                 })?;
                 cancel.check()?;
-                services.build.release(&root, &tools, &plans)
+                services
+                    .build
+                    .release_with_memory(&root, &tools, &plans, &memory)
             })
             .await
             .map_err(|e| e.to_string())

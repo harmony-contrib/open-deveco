@@ -9,6 +9,7 @@ use crate::{
     runner::{push_stream_line, resolve_executable, toolchain_env_and_paths},
     signing::release_profile,
 };
+use open_deveco_core::model::MemorySettings;
 use open_deveco_core::{
     CoreError, CoreResult, ModuleKind, ReleaseArchive, ReleaseModule, ReleasePlan, SigningConfig,
     SigningProvider, ToolchainSettings,
@@ -76,11 +77,13 @@ fn libraries(plan: &ReleasePlan) -> impl Iterator<Item = &ReleaseModule> {
         .filter(move |m| m.kind == ModuleKind::Har || (!app && m.kind == ModuleKind::Hsp))
 }
 
-fn arguments(plan: &ReleasePlan) -> CoreResult<Vec<Vec<String>>> {
+fn arguments(plan: &ReleasePlan, memory: &MemorySettings) -> CoreResult<Vec<Vec<String>>> {
     identifier(&plan.build_mode)?;
     if plan.build_mode.eq_ignore_ascii_case("debug") {
         return Err(invalid("Debug builds cannot be published"));
     }
+    let mut memory_args = Vec::new();
+    crate::hvigor::memory_args(memory, false, &mut memory_args)?;
     let mut tasks = vec![];
     let app = plan.modules.iter().any(|m| m.kind == ModuleKind::Entry);
     if app {
@@ -116,10 +119,9 @@ fn arguments(plan: &ReleasePlan) -> CoreResult<Vec<Vec<String>>> {
                 format!("product={}", plan.product),
                 "-p".into(),
                 format!("buildMode={}", plan.build_mode),
-                "--no-incremental".into(),
-                "--no-daemon".into(),
-                task.into(),
             ]);
+            args.extend(memory_args.iter().cloned());
+            args.extend(["--no-incremental".into(), "--no-daemon".into(), task.into()]);
             args
         })
         .collect())
@@ -200,6 +202,7 @@ impl BuildRunner {
         root: &Path,
         tools: &ToolchainSettings,
         plans: &[ReleasePlan],
+        memory: &MemorySettings,
     ) -> CoreResult<Vec<ReleaseArchive>> {
         self.cancel_flag.store(false, Ordering::SeqCst);
         let root = root.canonicalize().map_err(io)?;
@@ -243,7 +246,7 @@ impl BuildRunner {
             let result = self.execute(
                 &source,
                 &tools,
-                arguments(plan)?
+                arguments(plan, memory)?
                     .into_iter()
                     .map(|args| (program.clone(), args))
                     .collect(),

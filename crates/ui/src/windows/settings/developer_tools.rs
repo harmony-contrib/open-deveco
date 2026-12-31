@@ -121,7 +121,7 @@ pub(super) fn validate(prefs: &DeveloperToolPreferences) -> Result<(), String> {
     if prefs.debugger.lldb_port == Some(0) {
         return Err(nsh_core::t!("run_config.invalid_port"));
     }
-    if !prefs.memory.valid_editable() {
+    if !prefs.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
     let mut names = HashSet::new();

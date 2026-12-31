@@ -401,6 +401,7 @@ pub(super) fn request_for(s: &IdeState, c: &RunConfiguration, task: BuildTask) -
         binxo: native && c.binxo,
         debug_line: c.debug_line && c.supports_debug_line(s.toolchain.build_backend),
         black_coverage: native && c.black_coverage,
+        memory: s.preferences.developer_tools.memory.clone(),
     }
 }
 
@@ -2073,6 +2074,16 @@ mod tests {
         assert!(arkdown.binxo && arkdown.black_coverage);
         assert_eq!(arkdown.sanitizer, Some(Sanitizer::Address));
         assert!(s.profiles.items[0].debug_line);
+    }
+
+    #[test]
+    fn build_requests_capture_applied_memory_limits() {
+        let mut s = IdeState::default();
+        s.preferences.developer_tools.memory.hvigor_xmx_mb = 2560;
+        s.preferences.developer_tools.memory.daemon_xmx_mb = 4096;
+        let memory = request(&s, BuildTask::Build).memory;
+        assert_eq!(memory.hvigor_xmx_mb, 2560);
+        assert_eq!(memory.daemon_xmx_mb, 4096);
     }
 
     #[test]
