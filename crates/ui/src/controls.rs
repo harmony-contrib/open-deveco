@@ -1470,28 +1470,49 @@ pub(crate) fn icon_menu_with_state(
     size: f32,
     disabled: impl Fn() -> bool + 'static,
 ) -> nsh_base::MenuElement {
+    icon_menu_impl(icon, key, size, disabled, None)
+}
+
+pub(crate) fn icon_menu_with_test_id(
+    icon: Lucide,
+    key: &'static str,
+    size: f32,
+    test_id: &'static str,
+) -> nsh_base::MenuElement {
+    icon_menu_impl(icon, key, size, || false, Some(test_id))
+}
+
+fn icon_menu_impl(
+    icon: Lucide,
+    key: &'static str,
+    size: f32,
+    disabled: impl Fn() -> bool + 'static,
+    test_id: Option<&'static str>,
+) -> nsh_base::MenuElement {
     let label = crate::i18n::tr(key);
-    popup_menu().trigger(
-        view()
-            .w(px(size))
-            .h(px(size))
-            .flex_shrink_0()
-            .disabled(disabled)
-            .disabled_style(|s| s.opacity(0.45))
-            .accessible(true)
-            .label(label)
-            .focusable(true)
-            .cursor_pointer()
-            .items_center()
-            .justify_center()
-            .rounded(|| theme().radius)
-            .hover(|s| s.bg(|| theme().accent))
-            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .tooltip(hint_tooltip_with_shortcut(key))
-            .child(lucide_icon(icon, size * 0.6, || {
-                color(theme().sidebar_foreground)
-            })),
-    )
+    let mut trigger = view()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.45))
+        .accessible(true)
+        .label(label)
+        .focusable(true)
+        .cursor_pointer()
+        .items_center()
+        .justify_center()
+        .rounded(|| theme().radius)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .tooltip(hint_tooltip_with_shortcut(key))
+        .child(lucide_icon(icon, size * 0.6, || {
+            color(theme().sidebar_foreground)
+        }));
+    if let Some(id) = test_id {
+        trigger = trigger.test_id(id);
+    }
+    popup_menu().trigger(trigger)
 }
 
 /// 顶部下拉菜单封装。
