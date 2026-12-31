@@ -1061,6 +1061,7 @@ fn select_location(mut location: SettingsLocation) {
             s.toolchain_draft = s.toolchain.clone();
             s.toolchain_base = s.toolchain.clone();
             s.pref_draft = s.preferences.clone();
+            s.memory_draft = MemoryDraft::from_settings(&s.preferences.developer_tools.memory);
             s.preference_error = None;
             location.query.clear();
             s.settings_query.clear();
@@ -1368,8 +1369,10 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
             s.pref_draft.developer_tools.clangd_index != s.preferences.developer_tools.clangd_index
                 || s.toolchain_draft.clangd != s.toolchain.clangd
         }),
-        MemorySettings => state()
-            .with(|s| s.pref_draft.developer_tools.memory != s.preferences.developer_tools.memory),
+        MemorySettings => state().with(|s| {
+            s.pref_draft.developer_tools.memory != s.preferences.developer_tools.memory
+                || s.memory_draft.dirty(&s.preferences.developer_tools.memory)
+        }),
         ActionsOnSave => state().with(|s| s.pref_draft.save_actions != s.preferences.save_actions),
         Git => state().with(|s| {
             s.pref_draft.git != s.preferences.git || s.pref_draft.pull != s.preferences.pull
@@ -1602,6 +1605,7 @@ pub(crate) fn revert_settings_page(page: SettingsPage) {
             }
             MemorySettings => {
                 s.pref_draft.developer_tools.memory = saved.developer_tools.memory.clone();
+                s.memory_draft = MemoryDraft::from_settings(&saved.developer_tools.memory);
             }
             ActionsOnSave => {
                 s.pref_draft.save_actions = saved.save_actions.clone();
@@ -1907,9 +1911,229 @@ pub(crate) fn editor_pref<T>(get: impl FnOnce(&IdePreferences) -> T) -> T {
 pub(crate) fn draft_pref<T>(get: impl FnOnce(&IdePreferences) -> T) -> T {
     state().with(|s| get(&s.pref_draft))
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryField {
+    IdeXms,
+    IdeXmx,
+    HvigorXms,
+    HvigorXmx,
+    DaemonXms,
+    DaemonXmx,
+}
+
+impl MemoryField {
+    const ALL: [Self; 6] = [
+        Self::IdeXms,
+        Self::IdeXmx,
+        Self::HvigorXms,
+        Self::HvigorXmx,
+        Self::DaemonXms,
+        Self::DaemonXmx,
+    ];
+
+    /// Only build-tool maximum heaps are editable and validated here; legacy
+    /// IDE values and unsupported initial heaps never block saving.
+    pub(crate) fn is_applied(self) -> bool {
+        matches!(self, Self::HvigorXmx | Self::DaemonXmx)
+    }
+
+    fn value(self, memory: &open_deveco_core::model::developer_tools::MemorySettings) -> u32 {
+        match self {
+            Self::IdeXms => memory.ide_xms_mb,
+            Self::IdeXmx => memory.ide_xmx_mb,
+            Self::HvigorXms => memory.hvigor_xms_mb,
+            Self::HvigorXmx => memory.hvigor_xmx_mb,
+            Self::DaemonXms => memory.daemon_xms_mb,
+            Self::DaemonXmx => memory.daemon_xmx_mb,
+        }
+    }
+
+    fn set_value(
+        self,
+        memory: &mut open_deveco_core::model::developer_tools::MemorySettings,
+        value: u32,
+    ) {
+        match self {
+            Self::IdeXms => memory.ide_xms_mb = value,
+            Self::IdeXmx => memory.ide_xmx_mb = value,
+            Self::HvigorXms => memory.hvigor_xms_mb = value,
+            Self::HvigorXmx => memory.hvigor_xmx_mb = value,
+            Self::DaemonXms => memory.daemon_xms_mb = value,
+            Self::DaemonXmx => memory.daemon_xmx_mb = value,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryDraftError {
+    Empty,
+    NotInteger,
+    OutOfRange,
+}
+
+impl MemoryDraftError {
+    pub(crate) fn locale_key(self) -> &'static str {
+        match self {
+            Self::Empty => "memory.error_empty",
+            Self::NotInteger => "memory.error_not_integer",
+            Self::OutOfRange => "memory.error_out_of_range",
+        }
+    }
+}
+
+const MEMORY_MIN_MB: u32 = 16;
+const MEMORY_MAX_MB: u32 = 65536;
+
+fn parse_memory_value(raw: &str) -> Result<u32, MemoryDraftError> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(MemoryDraftError::Empty);
+    }
+    if let Some(rest) = text.strip_prefix('-') {
+        if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(MemoryDraftError::NotInteger);
+        }
+        return Err(MemoryDraftError::OutOfRange);
+    }
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(MemoryDraftError::NotInteger);
+    }
+    match text.parse::<u64>() {
+        Ok(value) if (u64::from(MEMORY_MIN_MB)..=u64::from(MEMORY_MAX_MB)).contains(&value) => {
+            Ok(value as u32)
+        }
+        _ => Err(MemoryDraftError::OutOfRange),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MemoryDraft {
+    ide_xms: String,
+    ide_xmx: String,
+    hvigor_xms: String,
+    hvigor_xmx: String,
+    daemon_xms: String,
+    daemon_xmx: String,
+}
+
+impl Default for MemoryDraft {
+    fn default() -> Self {
+        Self::from_settings(&open_deveco_core::model::developer_tools::MemorySettings::default())
+    }
+}
+
+impl MemoryDraft {
+    pub(crate) fn from_settings(
+        memory: &open_deveco_core::model::developer_tools::MemorySettings,
+    ) -> Self {
+        Self {
+            ide_xms: memory.ide_xms_mb.to_string(),
+            ide_xmx: memory.ide_xmx_mb.to_string(),
+            hvigor_xms: memory.hvigor_xms_mb.to_string(),
+            hvigor_xmx: memory.hvigor_xmx_mb.to_string(),
+            daemon_xms: memory.daemon_xms_mb.to_string(),
+            daemon_xmx: memory.daemon_xmx_mb.to_string(),
+        }
+    }
+
+    pub(crate) fn text(&self, field: MemoryField) -> &str {
+        match field {
+            MemoryField::IdeXms => &self.ide_xms,
+            MemoryField::IdeXmx => &self.ide_xmx,
+            MemoryField::HvigorXms => &self.hvigor_xms,
+            MemoryField::HvigorXmx => &self.hvigor_xmx,
+            MemoryField::DaemonXms => &self.daemon_xms,
+            MemoryField::DaemonXmx => &self.daemon_xmx,
+        }
+    }
+
+    fn set_text(&mut self, field: MemoryField, raw: String) {
+        match field {
+            MemoryField::IdeXms => self.ide_xms = raw,
+            MemoryField::IdeXmx => self.ide_xmx = raw,
+            MemoryField::HvigorXms => self.hvigor_xms = raw,
+            MemoryField::HvigorXmx => self.hvigor_xmx = raw,
+            MemoryField::DaemonXms => self.daemon_xms = raw,
+            MemoryField::DaemonXmx => self.daemon_xmx = raw,
+        }
+    }
+
+    pub(crate) fn error(&self, field: MemoryField) -> Option<MemoryDraftError> {
+        field
+            .is_applied()
+            .then(|| parse_memory_value(self.text(field)).err())
+            .flatten()
+    }
+
+    pub(crate) fn has_error(&self) -> bool {
+        MemoryField::ALL
+            .into_iter()
+            .any(|field| self.error(field).is_some())
+    }
+
+    pub(crate) fn dirty(
+        &self,
+        saved: &open_deveco_core::model::developer_tools::MemorySettings,
+    ) -> bool {
+        MemoryField::ALL
+            .into_iter()
+            .filter(|field| field.is_applied())
+            .any(|field| match parse_memory_value(self.text(field)) {
+                Ok(value) => value != field.value(saved),
+                Err(_) => true,
+            })
+    }
+
+    fn sync_saved(
+        &mut self,
+        previous: &open_deveco_core::model::developer_tools::MemorySettings,
+        next: &open_deveco_core::model::developer_tools::MemorySettings,
+    ) {
+        for field in MemoryField::ALL {
+            let untouched = if field.is_applied() {
+                parse_memory_value(self.text(field)).ok() == Some(field.value(previous))
+            } else {
+                self.text(field) == field.value(previous).to_string()
+            };
+            if untouched {
+                self.set_text(field, field.value(next).to_string());
+            }
+        }
+    }
+}
+
+pub(crate) fn draft_memory_text(field: MemoryField) -> String {
+    state().with(|s| s.memory_draft.text(field).to_owned())
+}
+
+pub(crate) fn set_draft_memory_text(field: MemoryField, raw: String) {
+    state().update(|s| {
+        s.memory_draft.set_text(field, raw.clone());
+        if field.is_applied()
+            && let Ok(value) = parse_memory_value(&raw)
+        {
+            field.set_value(&mut s.pref_draft.developer_tools.memory, value);
+        }
+        s.preference_error = None;
+    });
+}
+
+pub(crate) fn memory_field_error(field: MemoryField) -> Option<MemoryDraftError> {
+    state().with(|s| s.memory_draft.error(field))
+}
+
+pub(crate) fn memory_draft_invalid() -> bool {
+    state().with(|s| s.memory_draft.has_error())
+}
+
 pub(crate) fn edit_pref(f: impl FnOnce(&mut IdePreferences)) {
     state().update(|s| {
+        let before = s.pref_draft.developer_tools.memory.clone();
         f(&mut s.pref_draft);
+        if s.pref_draft.developer_tools.memory != before {
+            s.memory_draft = MemoryDraft::from_settings(&s.pref_draft.developer_tools.memory);
+        }
         s.preference_error = None;
     })
 }
@@ -1939,7 +2163,11 @@ pub(crate) fn settings_changed() -> bool {
                 || p.log.is_some()
                 || p.keys.is_some()
         })
-        || state().with(|s| s.pref_draft != s.preferences || s.toolchain_draft != s.toolchain)
+        || state().with(|s| {
+            s.pref_draft != s.preferences
+                || s.memory_draft.dirty(&s.preferences.developer_tools.memory)
+                || s.toolchain_draft != s.toolchain
+        })
 }
 
 pub fn toolchain_changed() -> bool {
@@ -1958,6 +2186,7 @@ pub fn close_settings_modal() {
         s.show_settings_modal = false;
         s.preference_error = None;
         s.pref_draft = s.preferences.clone();
+        s.memory_draft = MemoryDraft::from_settings(&s.preferences.developer_tools.memory);
         s.toolchain_draft = s.toolchain.clone();
         s.toolchain_base = s.toolchain.clone();
         s.settings_query.clear();
@@ -2310,6 +2539,7 @@ fn persist_toolchain(close: bool) {
                 s.pref_persisted = db_prefs.clone();
                 s.preferences = prefs.clone();
                 s.pref_draft = prefs;
+                s.memory_draft = MemoryDraft::from_settings(&s.preferences.developer_tools.memory);
                 s.preference_error = None;
                 if let Some(lang) = changes.language {
                     s.ui_language = lang;
@@ -2787,8 +3017,11 @@ fn effective_latest_preferences(
 }
 
 fn update_remote_preferences(s: &mut IdeState, incoming: &IdePreferences) {
+    let previous_memory = s.preferences.developer_tools.memory.clone();
     merge_preferences(&mut s.pref_draft, &s.preferences, incoming);
     s.preferences = incoming.clone();
+    let next_memory = s.pref_draft.developer_tools.memory.clone();
+    s.memory_draft.sync_saved(&previous_memory, &next_memory);
 }
 
 fn sync_windows(reload_sdk: bool) {
@@ -2858,9 +3091,12 @@ pub(crate) fn try_quick_preference(
         let mut draft = s.pref_draft.clone();
         change(&mut draft);
         merge_preferences(&mut draft, &base, &next);
+        let next_memory = draft.developer_tools.memory.clone();
         s.pref_persisted = db.clone();
         s.preferences = next;
         s.pref_draft = draft;
+        s.memory_draft
+            .sync_saved(&base.developer_tools.memory, &next_memory);
     });
     super::notices::sync_preferences(&notice_prefs);
     sync_settings();

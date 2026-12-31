@@ -6926,6 +6926,9 @@ memory:
   xmx: "最大堆積 (-Xmx)"
   xms_unavailable: "Hvigor 及其常駐程序不支援初始堆積，這些值已停用，不會傳入建置程序。"
   restart_hint: "常駐程序堆積大小在下一次啟動 Hvigor 常駐程序時生效；一般建置使用 Hvigor 堆積大小。"
+  error_empty: "請輸入堆積記憶體大小（MB）。"
+  error_not_integer: "請輸入整數（MB）。"
+  error_out_of_range: "請輸入 16 到 65536 MB 之間的堆積記憶體大小。"
   hint: "Hvigor 與 Hvigor 常駐程序的堆積上限，單位為 MB。"
 
 editorconfig:

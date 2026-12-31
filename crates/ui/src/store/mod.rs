@@ -566,6 +566,10 @@ pub(super) struct IdeState {
     toolchain_persisted: ToolchainSettings,
     preferences: IdePreferences,
     pref_draft: IdePreferences,
+    /// Raw text for editable Memory Settings heap fields. Kept separately from
+    /// the parsed preference draft so empty and non-integer input stays visible
+    /// until the user corrects it.
+    memory_draft: settings::MemoryDraft,
     /// Last shared preferences read from or written to durable storage.
     pref_persisted: IdePreferences,
     preference_error: Option<SharedString>,
@@ -933,6 +937,8 @@ impl Default for IdeState {
         power_save::seed_from_preferences(preferences.power_save_mode);
 
         let profiles = configurations::defaults(&project);
+        let memory_draft =
+            settings::MemoryDraft::from_settings(&preferences.developer_tools.memory);
         Self {
             ui_language,
             log_level,
@@ -965,6 +971,7 @@ impl Default for IdeState {
             outline: Vec::new(),
             pref_draft: preferences.clone(),
             preferences,
+            memory_draft,
             pref_persisted,
             preference_error: None,
             toolchain_base: toolchain.clone(),
@@ -1226,6 +1233,8 @@ pub(crate) fn seed_welcome_inspections_state(recent: Vec<RecentProject>) {
         s.project.root = PathBuf::from("/previous/project");
         s.preferences = IdePreferences::default();
         s.pref_draft = IdePreferences::default();
+        s.memory_draft =
+            settings::MemoryDraft::from_settings(&s.preferences.developer_tools.memory);
         s.pref_persisted = IdePreferences::default();
         s.recent_projects = recent;
     });
