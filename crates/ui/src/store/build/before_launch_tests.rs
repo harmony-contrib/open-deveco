@@ -303,6 +303,84 @@ fn cancel_token() -> execution::Cancellation {
     execution::Job::new(Activity::Build(BuildTask::Build)).token()
 }
 
+fn run_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::spawn(f)
+        .join()
+        .expect("before-launch worker thread must not panic")
+}
+
+fn execute_worker(
+    services: AppServices,
+    root: PathBuf,
+    cfg: RunConfiguration,
+    snapshot: BeforeLaunchSnapshot,
+    cancel: execution::Cancellation,
+) -> Result<Vec<String>, String> {
+    run_worker(move || execute_before_launch_steps(&services, &root, &cfg, &snapshot, &cancel, 0))
+}
+
+#[test]
+fn empty_before_launch_steps_run_safely_on_worker_thread() -> Result<(), String> {
+    let build = Arc::new(FakeBuild::default());
+    let device = Arc::new(FakeDevice::default());
+    let plugin = plugin_entry("PluginEmpty", Vec::new());
+    let app = app_config("AppEmpty");
+    let root = PathBuf::from("demo");
+    let services = AppServices {
+        build: build.clone(),
+        device: device.clone(),
+        ..crate::services::test_services()
+    };
+    let build_seen = build.clone();
+    run_case(
+        build.clone(),
+        device,
+        RunConfigurations {
+            items: vec![plugin.clone(), app.clone()],
+            active: 0,
+        },
+        move || {
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+
+            let cancel = cancel_token();
+            let plugin_services = services.clone();
+            let plugin_root = root.clone();
+            let plugin_cfg = plugin.clone();
+            let plugin_snapshot = snapshot.clone();
+            let logs = run_worker(move || {
+                execute_before_launch_steps(
+                    &plugin_services,
+                    &plugin_root,
+                    &plugin_cfg,
+                    &plugin_snapshot,
+                    &cancel,
+                    0,
+                )
+            })
+            .expect("empty plugin before-launch is safe on a worker thread");
+            assert!(logs.is_empty());
+
+            let req = before_launch_base_request(&snapshot.workspace, &root, &app);
+            let cancel = cancel_token();
+            let app_services = services.clone();
+            let app_cfg = app.clone();
+            let app_snapshot = snapshot;
+            let logs = run_worker(move || {
+                execute_app_before_launch_steps(
+                    &app_services,
+                    &req,
+                    &app_cfg,
+                    &app_snapshot,
+                    &cancel,
+                )
+            })
+            .expect("empty app before-launch is safe on a worker thread");
+            assert!(logs.is_empty());
+            assert!(build_seen.snapshot().is_empty());
+        },
+    )
+}
+
 #[test]
 fn nested_hvigor_configuration_runs_once_after_its_before_launch() -> Result<(), String> {
     let build = Arc::new(FakeBuild::default());
@@ -324,10 +402,15 @@ fn nested_hvigor_configuration_runs_once_after_its_before_launch() -> Result<(),
             active: 0,
         },
         move || {
-            let cancel = cancel_token();
-            let logs =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect("nested Hvigor configuration runs");
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            let logs = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancel_token(),
+            )
+            .expect("nested Hvigor configuration runs");
             assert_eq!(build.snapshot(), vec!["hvigor:assembleB:entry"]);
             assert!(
                 logs.iter()
@@ -358,10 +441,15 @@ fn nested_app_configuration_builds_and_deploys_once() -> Result<(), String> {
             active: 0,
         },
         move || {
-            let cancel = cancel_token();
-            let logs =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect("nested App configuration runs");
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            let logs = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancel_token(),
+            )
+            .expect("nested App configuration runs");
             assert_eq!(
                 build.snapshot(),
                 vec!["build:entry"],
@@ -405,7 +493,8 @@ fn nested_app_configuration_legacy_switch_runs_once_before_build() -> Result<(),
         },
         move || {
             let cancel = cancel_token();
-            execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            execute_before_launch_steps(&services, &root, &entry, &snapshot, &cancel, 0)
                 .expect("nested App legacy switch runs once");
             assert_eq!(build.snapshot(), vec!["sync:entry", "build:entry"]);
         },
@@ -436,9 +525,15 @@ fn nested_before_launch_steps_run_recursively_before_each_target() -> Result<(),
             active: 0,
         },
         move || {
-            let cancel = cancel_token();
-            execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                .expect("recursive before-launch steps run");
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancel_token(),
+            )
+            .expect("recursive before-launch steps run");
             assert_eq!(
                 build.snapshot(),
                 vec![
@@ -475,11 +570,16 @@ fn nested_configuration_failure_and_cancellation_propagate() -> Result<(), Strin
             active: 0,
         },
         move || {
-            let cancel = cancel_token();
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
             build_fail.fail(true);
-            let error =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect_err("nested step failure propagates");
+            let error = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot.clone(),
+                cancel_token(),
+            )
+            .expect_err("nested step failure propagates");
             assert!(error.contains("Before-Launch build failed"));
             assert_eq!(build_fail.snapshot(), vec!["build:entry"]);
 
@@ -488,9 +588,14 @@ fn nested_configuration_failure_and_cancellation_propagate() -> Result<(), Strin
             build_fail.fail(false);
             build_fail.events.lock().unwrap().clear();
             build_fail.cancel_on_build(cancel.shared_flag());
-            let error =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect_err("cancellation propagates");
+            let error = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot.clone(),
+                cancel,
+            )
+            .expect_err("cancellation propagates");
             assert!(error.contains("cancelled"));
             assert_eq!(build_fail.snapshot(), vec!["build:entry"]);
 
@@ -498,9 +603,14 @@ fn nested_configuration_failure_and_cancellation_propagate() -> Result<(), Strin
             let cancelled = cancel_token();
             cancelled.cancel();
             build_fail.events.lock().unwrap().clear();
-            let error =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancelled, 0)
-                    .expect_err("pre-cancelled step rejected");
+            let error = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancelled,
+            )
+            .expect_err("pre-cancelled step rejected");
             assert!(error.contains("cancelled"));
             assert!(build_fail.snapshot().is_empty());
         },
@@ -530,10 +640,15 @@ fn nested_target_failure_propagates() -> Result<(), String> {
         },
         move || {
             build_fail.fail(true);
-            let cancel = cancel_token();
-            let error =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect_err("target failure propagates");
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            let error = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancel_token(),
+            )
+            .expect_err("target failure propagates");
             assert!(error.contains("Before-Launch configuration 'B' failed"));
             assert_eq!(build_fail.snapshot(), vec!["hvigor:assembleB:entry"]);
         },
@@ -565,10 +680,15 @@ fn nested_unsupported_configuration_is_rejected_before_running() -> Result<(), S
             active: 0,
         },
         move || {
-            let cancel = cancel_token();
-            let error =
-                execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
-                    .expect_err("unsupported nested kind is rejected");
+            let snapshot = state().with_untracked(BeforeLaunchSnapshot::capture);
+            let error = execute_worker(
+                services.clone(),
+                root.clone(),
+                entry.clone(),
+                snapshot,
+                cancel_token(),
+            )
+            .expect_err("unsupported nested kind is rejected");
             assert!(error.contains("cannot run as a Before-Launch step"));
             assert!(build.snapshot().is_empty());
         },

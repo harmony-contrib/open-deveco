@@ -2,8 +2,8 @@
 //! copy so changing rows or pressing Escape never mutates an in-flight request.
 use open_deveco_core::{
     AppAnalyzerCategory, BuildMode, BuildRequest, BuildTarget, BuildTask, CloudTestRequest,
-    Deployment, ModuleInfo, ModuleKind, ProjectInfo, RunConfiguration, RunConfigurations,
-    ToolchainSettings,
+    Deployment, ModuleInfo, ModuleKind, OhpmModuleDeps, ProjectInfo, RunConfiguration,
+    RunConfigurations, ToolchainSettings,
 };
 
 use super::{IdeState, StatusText, app_services, push_log, state};
@@ -409,11 +409,152 @@ pub(crate) fn cloud_test_request(
     })
 }
 
-fn product<'a>(
-    s: &'a IdeState,
+/// Read-only build inputs needed to resolve configuration requests.
+///
+/// Implemented by both the reactive [`IdeState`] and [`WorkspaceSnapshot`] so
+/// background workers can reuse the request builders without touching signals.
+pub(super) trait WorkspaceView {
+    fn project(&self) -> &ProjectInfo;
+    fn toolchain(&self) -> &ToolchainSettings;
+    fn signing_products(&self) -> &[open_deveco_core::ProductSigning];
+    fn hvigor_preferences(&self) -> &open_deveco_core::model::developer_tools::HvigorPreferences;
+    fn memory(&self) -> &open_deveco_core::model::developer_tools::MemorySettings;
+    fn ohpm_modules(&self) -> &[OhpmModuleDeps];
+    fn package_registry(&self) -> Option<&str>;
+    fn package_proxy(&self) -> Option<&str>;
+    fn selected_device_id(&self) -> Option<&str>;
+}
+
+impl WorkspaceView for IdeState {
+    fn project(&self) -> &ProjectInfo {
+        &self.project
+    }
+    fn toolchain(&self) -> &ToolchainSettings {
+        &self.toolchain
+    }
+    fn signing_products(&self) -> &[open_deveco_core::ProductSigning] {
+        &self.signing_products
+    }
+    fn hvigor_preferences(&self) -> &open_deveco_core::model::developer_tools::HvigorPreferences {
+        &self.preferences.developer_tools.hvigor
+    }
+    fn memory(&self) -> &open_deveco_core::model::developer_tools::MemorySettings {
+        &self.preferences.developer_tools.memory
+    }
+    fn ohpm_modules(&self) -> &[OhpmModuleDeps] {
+        &self.ohpm_modules
+    }
+    fn package_registry(&self) -> Option<&str> {
+        let host = self.ohpm_custom_host.trim();
+        (self.ohpm_use_custom_host && !host.is_empty()).then_some(host)
+    }
+    fn package_proxy(&self) -> Option<&str> {
+        [
+            self.preferences.developer_tools.ohpm.proxy.as_str(),
+            self.preferences.http_proxy.as_str(),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|p| !p.is_empty())
+    }
+    fn selected_device_id(&self) -> Option<&str> {
+        self.selected_device_id.as_deref()
+    }
+}
+
+/// Localized notices resolved on the engine thread for worker helpers.
+///
+/// `nsh_core::t!` reads reactive signals, so worker code receives these plain
+/// strings instead of translating on its own thread.
+#[derive(Clone)]
+pub(super) struct WorkerMessages {
+    pub(super) hvigor_invalid: String,
+    pub(super) hvigor_tasks_stale: String,
+    pub(super) run_config_hap_required: String,
+    pub(super) run_config_no_ability: String,
+    pub(super) status_no_hdc_device: String,
+}
+
+/// Plain snapshot of the workspace state consumed by build worker threads.
+///
+/// Capture on the engine thread before spawning and pass into worker helpers
+/// such as Before-Launch execution and nested configuration runners.
+#[derive(Clone)]
+pub(super) struct WorkspaceSnapshot {
+    project: ProjectInfo,
+    toolchain: ToolchainSettings,
+    signing_products: Vec<open_deveco_core::ProductSigning>,
+    hvigor_preferences: open_deveco_core::model::developer_tools::HvigorPreferences,
+    memory: open_deveco_core::model::developer_tools::MemorySettings,
+    ohpm_modules: Vec<OhpmModuleDeps>,
+    package_registry: Option<String>,
+    package_proxy: Option<String>,
+    selected_device_id: Option<String>,
+    messages: WorkerMessages,
+}
+
+impl WorkspaceSnapshot {
+    pub(super) fn capture(s: &IdeState) -> Self {
+        Self {
+            project: s.project.clone(),
+            toolchain: s.toolchain.clone(),
+            signing_products: s.signing_products.clone(),
+            hvigor_preferences: s.preferences.developer_tools.hvigor.clone(),
+            memory: s.preferences.developer_tools.memory.clone(),
+            ohpm_modules: s.ohpm_modules.clone(),
+            package_registry: super::ohpm::registry(s),
+            package_proxy: super::ohpm::proxy(s),
+            selected_device_id: s.selected_device_id.clone(),
+            messages: WorkerMessages {
+                hvigor_invalid: nsh_core::t!("hvigor.invalid").to_string(),
+                hvigor_tasks_stale: nsh_core::t!("hvigor.tasks_stale").to_string(),
+                run_config_hap_required: nsh_core::t!("run_config.hap_required").to_string(),
+                run_config_no_ability: nsh_core::t!("run_config.no_ability").to_string(),
+                status_no_hdc_device: nsh_core::t!("status.no_hdc_device").to_string(),
+            },
+        }
+    }
+
+    pub(super) fn messages(&self) -> &WorkerMessages {
+        &self.messages
+    }
+}
+
+impl WorkspaceView for WorkspaceSnapshot {
+    fn project(&self) -> &ProjectInfo {
+        &self.project
+    }
+    fn toolchain(&self) -> &ToolchainSettings {
+        &self.toolchain
+    }
+    fn signing_products(&self) -> &[open_deveco_core::ProductSigning] {
+        &self.signing_products
+    }
+    fn hvigor_preferences(&self) -> &open_deveco_core::model::developer_tools::HvigorPreferences {
+        &self.hvigor_preferences
+    }
+    fn memory(&self) -> &open_deveco_core::model::developer_tools::MemorySettings {
+        &self.memory
+    }
+    fn ohpm_modules(&self) -> &[OhpmModuleDeps] {
+        &self.ohpm_modules
+    }
+    fn package_registry(&self) -> Option<&str> {
+        self.package_registry.as_deref()
+    }
+    fn package_proxy(&self) -> Option<&str> {
+        self.package_proxy.as_deref()
+    }
+    fn selected_device_id(&self) -> Option<&str> {
+        self.selected_device_id.as_deref()
+    }
+}
+
+fn product<'a, S: WorkspaceView + ?Sized>(
+    s: &'a S,
     config: &RunConfiguration,
 ) -> Option<&'a open_deveco_core::ProductSigning> {
-    s.signing_products
+    s.signing_products()
         .iter()
         .find(|p| p.name == config.product_name)
 }
@@ -422,19 +563,22 @@ pub(super) fn active_bundle(s: &IdeState) -> String {
     active_bundle_for(s, active(s))
 }
 
-pub(super) fn active_bundle_for(s: &IdeState, config: &RunConfiguration) -> String {
+pub(super) fn active_bundle_for<S: WorkspaceView + ?Sized>(
+    s: &S,
+    config: &RunConfiguration,
+) -> String {
     product(s, config)
         .filter(|p| !p.bundle.is_empty())
         .map(|p| p.bundle.clone())
         .or_else(|| {
-            s.project
+            s.project()
                 .products
                 .iter()
                 .find(|p| p.name == config.product_name)?
                 .bundle_name
                 .clone()
         })
-        .or_else(|| s.project.bundle_name.clone())
+        .or_else(|| s.project().bundle_name.clone())
         .unwrap_or_default()
 }
 
@@ -505,13 +649,18 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     request_for(s, active(s), task)
 }
 
-pub(super) fn request_for(s: &IdeState, c: &RunConfiguration, task: BuildTask) -> BuildRequest {
-    let backend = c.build_backend.unwrap_or(s.toolchain.build_backend);
+pub(super) fn request_for<S: WorkspaceView + ?Sized>(
+    s: &S,
+    c: &RunConfiguration,
+    task: BuildTask,
+) -> BuildRequest {
+    let project = s.project();
+    let toolchain = s.toolchain();
+    let backend = c.build_backend.unwrap_or(toolchain.build_backend);
     let native = !matches!(c.target, BuildTarget::ArkUiX(_));
     BuildRequest {
-        workspace_root: s.project.root.clone(),
-        module_root: s
-            .project
+        workspace_root: project.root.clone(),
+        module_root: project
             .modules
             .iter()
             .find(|m| m.name == c.module_name)
@@ -527,7 +676,7 @@ pub(super) fn request_for(s: &IdeState, c: &RunConfiguration, task: BuildTask) -
         extra_args: {
             let mut args = c.extra_args.clone();
             if native && backend == open_deveco_core::BuildBackend::Hvigor {
-                let prefs = &s.preferences.developer_tools.hvigor;
+                let prefs = s.hvigor_preferences();
                 if prefs.offline && !args.iter().any(|a| a == "--offline") {
                     args.push("--offline".into());
                 }
@@ -543,17 +692,17 @@ pub(super) fn request_for(s: &IdeState, c: &RunConfiguration, task: BuildTask) -
         },
         toolchain: open_deveco_core::ToolchainSettings {
             build_backend: backend,
-            ..s.toolchain.clone()
+            ..toolchain.clone()
         },
-        package_registry: super::ohpm::registry(s),
-        package_proxy: super::ohpm::proxy(s),
+        package_registry: s.package_registry().map(str::to_owned),
+        package_proxy: s.package_proxy().map(str::to_owned),
         task,
         environment: c.environment.clone(),
         sanitizer: if native { c.sanitizer } else { None },
         binxo: native && c.binxo,
-        debug_line: c.debug_line && c.supports_debug_line(s.toolchain.build_backend),
+        debug_line: c.debug_line && c.supports_debug_line(toolchain.build_backend),
         black_coverage: native && c.black_coverage,
-        memory: s.preferences.developer_tools.memory.clone(),
+        memory: s.memory().clone(),
     }
 }
 
@@ -2530,8 +2679,8 @@ pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, Str
     deployment_requests_for(s, active(s))
 }
 
-pub(super) fn deployment_requests_for(
-    s: &IdeState,
+pub(super) fn deployment_requests_for<S: WorkspaceView + ?Sized>(
+    s: &S,
     c: &RunConfiguration,
 ) -> Result<Vec<BuildRequest>, String> {
     // Clean is scheduled as an ordered Before-Launch step so it can share the
@@ -2546,14 +2695,14 @@ pub(super) fn deployment_requests_for(
     }
     let mut seen = std::collections::HashSet::new();
     let mut i = 0;
+    let project = s.project();
     while i < selected.len() {
         let name = selected[i].clone();
         i += 1;
         if !seen.insert(name.clone()) {
             continue;
         }
-        let module = s
-            .project
+        let module = project
             .modules
             .iter()
             .find(|m| m.name == name && m.kind != ModuleKind::Har)
@@ -2580,9 +2729,12 @@ pub(super) fn deployment_requests_for(
             });
         }
         if c.auto_dependencies
-            && let Some(deps) = s.ohpm_modules.iter().find(|m| m.package_dir == module.root)
+            && let Some(deps) = s
+                .ohpm_modules()
+                .iter()
+                .find(|m| m.package_dir == module.root)
         {
-            for shared in s.project.modules.iter().filter(|m| {
+            for shared in project.modules.iter().filter(|m| {
                 m.kind == ModuleKind::Hsp && deps.local_dependency_roots.contains(&m.root)
             }) {
                 selected.push(shared.name.clone());

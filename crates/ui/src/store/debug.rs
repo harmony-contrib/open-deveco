@@ -4,6 +4,7 @@ use open_deveco_core::*;
 
 use crate::services::app_services;
 
+use super::configurations::WorkspaceView;
 use super::*;
 
 #[cfg(test)]
@@ -368,6 +369,7 @@ pub(super) fn run_configuration_blocking(
     root: &std::path::Path,
     config: &RunConfiguration,
     cancel: &execution::Cancellation,
+    workspace: &configurations::WorkspaceSnapshot,
 ) -> Result<Vec<String>, String> {
     if cancel.requested() {
         return Err("Before-Launch cancelled".into());
@@ -380,42 +382,43 @@ pub(super) fn run_configuration_blocking(
     }
     let install = config.deployment != Deployment::LaunchOnly;
     let launch = config.deployment != Deployment::InstallOnly;
-    let (device_id, bundle_name, ability_name, base_req, requests) =
-        state().with_untracked(|s| -> Result<_, String> {
-            let device_id = s.selected_device_id.clone().unwrap_or_default();
-            let bundle_name = configurations::active_bundle_for(s, config);
-            let ability_name = if config.specified_ability {
-                config.ability_name.clone()
-            } else {
-                s.project
-                    .modules
-                    .iter()
-                    .find(|module| module.name == config.module_name)
-                    .and_then(|module| module.abilities.first())
-                    .cloned()
-                    .unwrap_or_else(|| config.ability_name.clone())
-            };
-            if install && config.target != BuildTarget::Hap {
-                return Err(nsh_core::t!("run_config.hap_required").to_string());
-            }
-            if launch && (ability_name.trim().is_empty() || bundle_name.is_empty()) {
-                return Err(nsh_core::t!("run_config.no_ability").to_string());
-            }
-            if device_id.is_empty() {
-                return Err(nsh_core::t!("status.no_hdc_device").to_string());
-            }
-            let mut requests = if install {
-                configurations::deployment_requests_for(s, config)?
-            } else {
-                Vec::new()
-            };
-            let mut base_req = configurations::request_for(s, config, BuildTask::Build);
-            base_req.workspace_root = root.to_owned();
-            for request in &mut requests {
-                request.workspace_root = root.to_owned();
-            }
-            Ok((device_id, bundle_name, ability_name, base_req, requests))
-        })?;
+    let device_id = workspace
+        .selected_device_id()
+        .unwrap_or_default()
+        .to_owned();
+    let bundle_name = configurations::active_bundle_for(workspace, config);
+    let ability_name = if config.specified_ability {
+        config.ability_name.clone()
+    } else {
+        workspace
+            .project()
+            .modules
+            .iter()
+            .find(|module| module.name == config.module_name)
+            .and_then(|module| module.abilities.first())
+            .cloned()
+            .unwrap_or_else(|| config.ability_name.clone())
+    };
+    let messages = workspace.messages();
+    if install && config.target != BuildTarget::Hap {
+        return Err(messages.run_config_hap_required.clone());
+    }
+    if launch && (ability_name.trim().is_empty() || bundle_name.is_empty()) {
+        return Err(messages.run_config_no_ability.clone());
+    }
+    if device_id.is_empty() {
+        return Err(messages.status_no_hdc_device.clone());
+    }
+    let mut requests = if install {
+        configurations::deployment_requests_for(workspace, config)?
+    } else {
+        Vec::new()
+    };
+    let mut base_req = configurations::request_for(workspace, config, BuildTask::Build);
+    base_req.workspace_root = root.to_owned();
+    for request in &mut requests {
+        request.workspace_root = root.to_owned();
+    }
     let mut logs = Vec::new();
     services.device.configure_toolchain(&base_req.toolchain);
     let reloadable =
@@ -703,9 +706,12 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
     let no_process = nsh_core::t!("failures.no_process");
     let installed = nsh_core::t!("run_config.installed");
     let launched = nsh_core::t!("run_config.launched");
-    let auto_apply = state().with_untracked(super::build::automatic_updates);
-    let all_configs = state().with_untracked(|s| s.profiles.items.clone());
-    let modules = state().with_untracked(|s| s.project.modules.clone());
+    let (before_launch, auto_apply) = state().with_untracked(|s| {
+        (
+            super::build::BeforeLaunchSnapshot::capture(s),
+            super::build::automatic_updates(s),
+        )
+    });
     crate::plugins::build_started(operation);
     std::thread::spawn(move || {
         services.device.configure_toolchain(&req.toolchain);
@@ -722,8 +728,7 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
                     &services,
                     &req,
                     &config,
-                    &all_configs,
-                    &modules,
+                    &before_launch,
                     &cancel,
                 )
                 .map_err(CoreError::ProcessFailed)?,
