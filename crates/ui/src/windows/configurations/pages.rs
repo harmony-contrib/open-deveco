@@ -352,8 +352,22 @@ fn before_launch_pipeline() -> View {
     form()
         .child(when(native_build, || {
             form()
-                .child(indented(check!("sync_first", sync_before_build)))
-                .child(indented(check!("clean_first", clean_before_build)))
+                .child(indented(
+                    option_checkbox(
+                        "run_config.sync_first",
+                        || profiles::draft().config.sync_before_build,
+                        |value| profiles::update(|d| d.set_sync_before_build(value)),
+                    )
+                    .test_id("run_config.sync_first"),
+                ))
+                .child(indented(
+                    option_checkbox(
+                        "run_config.clean_first",
+                        || profiles::draft().config.clean_before_build,
+                        |value| profiles::update(|d| d.set_clean_before_build(value)),
+                    )
+                    .test_id("run_config.clean_first"),
+                ))
         }))
         .child(indented(output_activation()))
         .child(indented(
@@ -443,9 +457,7 @@ fn before_launch_pipeline() -> View {
                                 || false,
                                 move || {
                                     profiles::update(|d| {
-                                        if i < d.config.before_launch.len() {
-                                            d.config.before_launch.remove(i);
-                                        }
+                                        d.remove_before_launch_step(i);
                                     });
                                 },
                             )
@@ -476,21 +488,28 @@ fn before_launch_pipeline() -> View {
                         .child(lucide_icon(Lucide::Plus, 12., || color(theme().foreground)))
                         .child(text(tr("run_config.add_step")).text_size(px(12.))),
                 )
-                .child(menu_action(tr("run_config.step_build"), || {
-                    profiles::update(|d| d.config.before_launch.push(BeforeLaunchStep::Build))
-                }))
-                .child(menu_action(tr("run_config.sync_first"), || {
-                    profiles::update(|d| {
-                        d.config.sync_before_build = true;
-                        d.config.before_launch.push(BeforeLaunchStep::SyncProject);
+                .child(
+                    menu_action(tr("run_config.step_build"), || {
+                        profiles::update(|d| d.push_before_launch_step(BeforeLaunchStep::Build))
                     })
-                }))
-                .child(menu_action(tr("run_config.clean_first"), || {
-                    profiles::update(|d| {
-                        d.config.clean_before_build = true;
-                        d.config.before_launch.push(BeforeLaunchStep::CleanBuild);
+                    .test_id("before-launch-add-build"),
+                )
+                .child(
+                    menu_action(tr("run_config.sync_first"), || {
+                        profiles::update(|d| {
+                            d.push_before_launch_step(BeforeLaunchStep::SyncProject)
+                        })
                     })
-                }))
+                    .test_id("before-launch-add-sync"),
+                )
+                .child(
+                    menu_action(tr("run_config.clean_first"), || {
+                        profiles::update(|d| {
+                            d.push_before_launch_step(BeforeLaunchStep::CleanBuild)
+                        })
+                    })
+                    .test_id("before-launch-add-clean"),
+                )
                 .child(
                     menu_action(tr("run_config.step_hvigor"), || {
                         profiles::open_hvigor_task_picker(None)

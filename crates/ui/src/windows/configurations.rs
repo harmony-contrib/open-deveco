@@ -2656,6 +2656,168 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn LegacyBeforeLaunchFlagHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            profiles::seed_profiles_for_test(
+                confirmation_project(),
+                open_deveco_core::RunConfigurations {
+                    items: vec![open_deveco_core::RunConfiguration {
+                        name: "entry".into(),
+                        module_name: "entry".into(),
+                        product_name: "default".into(),
+                        target_name: "default".into(),
+                        ability_name: "EntryAbility".into(),
+                        ..Default::default()
+                    }],
+                    active: 0,
+                },
+            );
+            profiles::seed_devices_for_test(
+                vec![open_deveco_core::DeviceInfo {
+                    id: "phone".into(),
+                    name: "phone".into(),
+                    state: open_deveco_core::DeviceState::Online,
+                    is_emulator: false,
+                }],
+                "phone",
+            );
+        });
+        let _timer = set_interval(Duration::from_millis(20), store::poll_runtime_streams);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(primary_button("Open config", profiles::open).test_id("legacy-open"))
+                    .child(primary_button("Run", store::trigger_run).test_id("legacy-run")),
+            )
+            .child(
+                text(|| {
+                    let draft = profiles::draft();
+                    format!(
+                        "open={} steps={} sync={} clean={} busy={}",
+                        profiles::is_open(),
+                        draft.config.before_launch.len(),
+                        draft.config.sync_before_build,
+                        draft.config.clean_before_build,
+                        store::build_busy()
+                    )
+                })
+                .test_id("legacy-status"),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(when(profiles::is_open, content)),
+            )
+    }
+
+    #[test]
+    fn removing_added_sync_and_clean_steps_clears_legacy_flags_after_save_and_reopen()
+    -> Result<(), String> {
+        let (_restore, backend, saved) = install_confirmation_services();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<LegacyBeforeLaunchFlagHarness>());
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(2);
+
+        app.wait_for("id:legacy-open")?;
+        app.press("id:legacy-open")?;
+        app.wait_for("id:before-launch-add")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.clean_first")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-clean")?;
+        app.press("id:before-launch-add-clean")?;
+        app.wait_for("text:/steps=1 sync=false clean=true/")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.clean_first")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        app.press("id:run_config.remove_step.0")?;
+        app.wait_for("text:/steps=0 sync=false clean=false/")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.clean_first")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-sync")?;
+        app.press("id:before-launch-add-sync")?;
+        app.wait_for("text:/steps=1 sync=true clean=false/")?;
+        app.press("id:before-launch-add")?;
+        app.wait_for("id:before-launch-add-sync")?;
+        app.press("id:before-launch-add-sync")?;
+        app.wait_for("text:/steps=2 sync=true clean=false/")?;
+        app.press("id:run_config.remove_step.1")?;
+        app.wait_for("text:/steps=1 sync=true clean=false/")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.sync_first")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        app.press("id:run_config.remove_step.0")?;
+        app.wait_for("text:/steps=0 sync=false clean=false/")?;
+
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        // The configuration returns to its original saved state, so no new
+        // persistence write is required; if one happened it must stay clean.
+        if let Some(profiles) = saved.lock().unwrap().last() {
+            let config = &profiles.items[0];
+            assert!(!config.sync_before_build);
+            assert!(!config.clean_before_build);
+            assert!(config.before_launch.is_empty());
+        }
+
+        app.press("id:legacy-open")?;
+        app.wait_for("id:before-launch-add")?;
+        app.wait_for("text:/open=true steps=0 sync=false clean=false/")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.sync_first")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.clean_first")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        app.press("id:cancel-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+
+        app.press("id:legacy-run")?;
+        wait_counter(&backend.launches, 1, "launch")?;
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(backend.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(backend.syncs.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let requests = backend.build_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].task, open_deveco_core::BuildTask::Build);
+        Ok(())
+    }
+
     fn external_tool_test_root() -> std::path::PathBuf {
         std::env::temp_dir().join("open-deveco-test-before-launch-tools")
     }
