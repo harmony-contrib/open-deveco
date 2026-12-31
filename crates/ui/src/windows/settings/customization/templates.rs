@@ -178,6 +178,13 @@ pub(super) fn live() -> impl IntoElement {
             .unwrap_or_default()
             .live,
     );
+    let count = computed(|| draft(|p| p.live_templates.items.len()));
+    effect(move || {
+        let len = count.get();
+        if current.0.get_untracked() >= len {
+            current.0.set(len.saturating_sub(1));
+        }
+    });
     let empty = || draft(|p| p.live_templates.items.is_empty());
     let langs = languages();
     column()
@@ -404,6 +411,27 @@ impl File {
 pub(super) fn files() -> impl IntoElement {
     let pages = use_context::<super::super::PageSelection>().unwrap_or_default();
     let current = File(pages.file, pages.child);
+    let counts = computed(|| {
+        draft(|p| {
+            p.file_templates
+                .items
+                .iter()
+                .map(|t| t.children.len())
+                .collect::<Vec<_>>()
+        })
+    });
+    effect(move || {
+        let counts = counts.get();
+        let selected = current.0.get_untracked();
+        if selected >= counts.len() {
+            current.0.set(counts.len().saturating_sub(1));
+            current.1.set(None);
+        } else if let Some(child) = current.1.get_untracked()
+            && child >= counts[selected]
+        {
+            current.1.set(None);
+        }
+    });
     let empty = || draft(|p| p.file_templates.items.is_empty());
     column()
         .child(

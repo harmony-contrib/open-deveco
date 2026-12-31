@@ -1413,6 +1413,7 @@ settings:
   sdk_stage_verifying: "Проверка"
   sdk_worker_stopped: "Фоновая задача SDK неожиданно завершилась"
   apply: "Применить"
+  revert: "Отменить изменения"
   title: "Настройки"
   search: "Поиск настроек"
   no_results: "Настройки не найдены"

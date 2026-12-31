@@ -202,6 +202,38 @@ pub(crate) fn cancel() {
     }
 }
 
+/// Restore one page's draft to its last applied state without touching the
+/// drafts owned by other Settings pages.
+pub(crate) fn revert(page: SettingsPage) {
+    match page {
+        SettingsPage::Editor => {
+            local::<Draft<Editor>>().update(|draft| {
+                draft.value = draft.saved.clone();
+                draft.error = None;
+            });
+        }
+        SettingsPage::Inspections => {
+            super::state().update(|s| {
+                s.pref_draft.inspection_profiles = s.preferences.inspection_profiles.clone();
+                s.pref_draft.inspection_highlighting =
+                    s.preferences.inspection_highlighting.clone();
+                s.pref_draft.inspection_scopes = s.preferences.inspection_scopes.clone();
+            });
+            local::<Draft<Vec<LintRuleInfo>>>().update(|draft| {
+                let mut value = draft.saved.clone();
+                profiles::honor_active_policy(&mut value);
+                draft.value = value;
+                draft.error = None;
+            });
+            scopes::reset_selection();
+        }
+        SettingsPage::Terminal => {
+            environment().set(Environment::default());
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn changed(page: SettingsPage) -> bool {
     match page {
         SettingsPage::Editor => local::<Draft<Editor>>().with(Draft::changed),

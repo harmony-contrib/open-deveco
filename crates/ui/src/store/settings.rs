@@ -265,6 +265,13 @@ pub(crate) mod assistant_draft {
             self.conflict = true;
         }
 
+        pub(crate) fn revert(&mut self) {
+            let config = self.saved.clone();
+            self.sync_config_fields(&config);
+            self.inline = self.inline_saved;
+            self.status.clear();
+        }
+
         pub(crate) fn reload_latest(&mut self) {
             let Some(service) = app_services().ai else {
                 self.status = nsh_core::t!("ai.unavailable");
@@ -389,6 +396,13 @@ pub(crate) mod assistant_draft {
     pub(crate) fn discard() {
         initialized().set(Initialized(false));
         draft_signal().set(AssistantFormDraft::default());
+    }
+
+    pub(crate) fn revert() {
+        if !initialized().with(|state| state.0) {
+            return;
+        }
+        draft_signal().update(|draft| draft.revert());
     }
 
     pub(crate) fn changed() -> bool {
@@ -1291,6 +1305,283 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         }
         Assistant => assistant_draft::changed(),
         Tools | Plugins | PluginConfig | Inspections => false,
+    }
+}
+
+fn revert_toolchain_fields(
+    source: &ToolchainSettings,
+    draft: &mut ToolchainSettings,
+    base: &mut ToolchainSettings,
+    fields: &[ToolchainField],
+) {
+    for &field in fields {
+        copy_toolchain_field(source, draft, field);
+        copy_toolchain_field(source, base, field);
+    }
+}
+
+/// Restore only the active Settings page's draft to the last applied values.
+/// Other pages keep their pending edits, and navigation history stays intact.
+pub fn revert_current_settings_page() {
+    revert_settings_page(settings_page());
+}
+
+pub(crate) fn revert_settings_page(page: SettingsPage) {
+    use SettingsPage::*;
+    if page == Appearance {
+        pending().update(|p| {
+            p.theme = None;
+            p.appearance = None;
+            p.language = None;
+        });
+        crate::theme::restore();
+    } else if page == ColorScheme {
+        let saved_theme = crate::theme::saved();
+        pending().update(|p| {
+            if let Some(mut appearance) = p.appearance.clone() {
+                appearance.editor = saved_theme.editor;
+                p.appearance = (appearance != saved_theme).then_some(appearance);
+            }
+        });
+        if pending().with_untracked(|p| p.appearance.is_some() || p.theme.is_some()) {
+            crate::theme::preview(draft_appearance(), draft_theme());
+        } else {
+            crate::theme::restore();
+        }
+    } else {
+        pending().update(|p| match page {
+            Logging => p.log = None,
+            Keymap => p.keys = None,
+            Ohpm => p.ohpm_registry = None,
+            Build => p.retry_agc = false,
+            _ => {}
+        });
+    }
+    if page == Sdk {
+        super::sdk::revert_sdk_config();
+    }
+    state().update(|s| {
+        let saved = s.preferences.clone();
+        let saved_tools = s.toolchain.clone();
+        match page {
+            Appearance => s.pref_draft.interface = saved.interface.clone(),
+            Logging | Keymap | Tools | Plugins | PluginConfig => {}
+            Mcp | Exposed => mcp::discard(s),
+            System => {
+                s.pref_draft.maintenance.show_memory = saved.maintenance.show_memory;
+                s.pref_draft.maintenance.memory_warning_mb = saved.maintenance.memory_warning_mb;
+            }
+            Updates => {
+                s.pref_draft.maintenance.channel = saved.maintenance.channel;
+                s.pref_draft.maintenance.automatic = saved.maintenance.automatic;
+                s.pref_draft.maintenance.ignored_version =
+                    saved.maintenance.ignored_version.clone();
+            }
+            Editor => {
+                s.pref_draft.spell_enabled = saved.spell_enabled;
+                s.pref_draft.tab_width = saved.tab_width;
+                s.pref_draft.spaces = saved.spaces;
+                s.pref_draft.wrap = saved.wrap;
+                s.pref_draft.breadcrumbs = saved.breadcrumbs;
+                s.pref_draft.breadcrumb_members = saved.breadcrumb_members;
+                s.pref_draft.format_on_save = saved.format_on_save;
+                s.pref_draft.inlay_hints = saved.inlay_hints;
+                s.pref_draft.inline_debug_values = saved.inline_debug_values;
+            }
+            Font => {
+                s.pref_draft.editor_font = saved.editor_font.clone();
+                s.pref_draft.font_size = saved.font_size;
+                s.pref_draft.line_height_percent = saved.line_height_percent;
+                s.pref_draft.ligatures = saved.ligatures;
+            }
+            EditorGeneral => {
+                s.pref_draft.editor_options.general = saved.editor_options.general;
+                s.pref_draft.editor_options.sticky_lines = saved.editor_options.sticky_lines;
+            }
+            AutoImport => {
+                s.pref_draft.editor_options.auto_import = saved.editor_options.auto_import;
+            }
+            Folding => {
+                s.pref_draft.editor_options.folding = saved.editor_options.folding;
+            }
+            SmartKeys => {
+                s.pref_draft.editor_options.smart_keys = saved.editor_options.smart_keys;
+            }
+            EditorTabs => {
+                s.pref_draft.editor_options.editor_tabs = saved.editor_options.editor_tabs;
+            }
+            ColorScheme => {
+                s.pref_draft.customization.colors = saved.customization.colors.clone();
+            }
+            LiveTemplates => {
+                s.pref_draft.customization.live_templates =
+                    saved.customization.live_templates.clone();
+            }
+            FileTemplates => {
+                s.pref_draft.customization.file_templates =
+                    saved.customization.file_templates.clone();
+            }
+            Todo => {
+                s.pref_draft.customization.todo = saved.customization.todo.clone();
+            }
+            Debugger => {
+                s.pref_draft.developer_tools.debugger = saved.developer_tools.debugger.clone();
+            }
+            Ohpm => {
+                s.pref_draft.developer_tools.ohpm = saved.developer_tools.ohpm.clone();
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[ToolchainField::OhpmPath],
+                );
+            }
+            ExternalTools => {
+                s.pref_draft.developer_tools.external_tools =
+                    saved.developer_tools.external_tools.clone();
+            }
+            GraphicsProfiler => {
+                s.pref_draft.developer_tools.graphics_profiler =
+                    saved.developer_tools.graphics_profiler.clone();
+            }
+            Hvigor => {
+                s.pref_draft.developer_tools.hvigor = saved.developer_tools.hvigor.clone();
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[
+                        ToolchainField::HvigorwPath,
+                        ToolchainField::DisableHvigorDaemon,
+                    ],
+                );
+            }
+            AutoSync => {
+                s.pref_draft.developer_tools.auto_sync = saved.developer_tools.auto_sync.clone();
+                s.pref_draft.developer_tools.cmake_sync = saved.developer_tools.cmake_sync.clone();
+            }
+            CodeStyle => {
+                s.pref_draft.editor_options.code_style = saved.editor_options.code_style;
+                s.pref_draft.editor_options.editorconfig = saved.editor_options.editorconfig;
+                s.pref_draft.tab_width = saved.tab_width;
+                s.pref_draft.spaces = saved.spaces;
+                s.pref_draft.wrap = saved.wrap;
+            }
+            FileTypes => {
+                s.pref_draft.editor_options.file_types = saved.editor_options.file_types.clone();
+            }
+            FileEncodings => {
+                s.pref_draft.editor_options.file_encodings =
+                    saved.editor_options.file_encodings.clone();
+            }
+            InlayHints => {
+                s.pref_draft.inlay_hints = saved.inlay_hints;
+                s.pref_draft.editor_options.inlay_hint_languages =
+                    saved.editor_options.inlay_hint_languages.clone();
+            }
+            HotReload => {
+                s.pref_draft.developer_tools.debugger.hot_swap =
+                    saved.developer_tools.debugger.hot_swap;
+            }
+            Clangd => {
+                s.pref_draft.developer_tools.clangd_index = saved.developer_tools.clangd_index;
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[ToolchainField::Clangd],
+                );
+            }
+            MemorySettings => {
+                s.pref_draft.developer_tools.memory = saved.developer_tools.memory.clone();
+            }
+            ActionsOnSave => {
+                s.pref_draft.save_actions = saved.save_actions.clone();
+            }
+            Git => {
+                s.pref_draft.git = saved.git.clone();
+                s.pref_draft.pull = saved.pull;
+            }
+            Terminal => {
+                s.pref_draft.terminal_shell = saved.terminal_shell.clone();
+                s.pref_draft.terminal_env = saved.terminal_env.clone();
+            }
+            Network => {
+                s.pref_draft.http_proxy = saved.http_proxy.clone();
+            }
+            Build => {
+                s.pref_draft.agc_cli = saved.agc_cli.clone();
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[
+                        ToolchainField::BuildBackend,
+                        ToolchainField::BuildJobs,
+                        ToolchainField::DisableHvigorDaemon,
+                        ToolchainField::DisableBuildCache,
+                    ],
+                );
+            }
+            ArkUiX => {
+                s.toolchain_draft.arkui_x = saved_tools.arkui_x.clone();
+                s.toolchain_base.arkui_x = saved_tools.arkui_x;
+            }
+            Toolchains => {
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[
+                        ToolchainField::BuildBackend,
+                        ToolchainField::BuildJobs,
+                        ToolchainField::DisableHvigorDaemon,
+                        ToolchainField::DisableBuildCache,
+                        ToolchainField::SdkPath,
+                        ToolchainField::ArkdownPath,
+                        ToolchainField::HdcPath,
+                        ToolchainField::NodePath,
+                        ToolchainField::JavaHome,
+                        ToolchainField::OhpmPath,
+                        ToolchainField::HvigorwPath,
+                    ],
+                );
+            }
+            Languages => {
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[
+                        ToolchainField::CangjieHome,
+                        ToolchainField::CargoHome,
+                        ToolchainField::NdkPath,
+                        ToolchainField::Cmake,
+                        ToolchainField::Clangd,
+                    ],
+                );
+            }
+            Sdk => {
+                s.pref_draft.http_proxy = saved.http_proxy.clone();
+                revert_toolchain_fields(
+                    &saved_tools,
+                    &mut s.toolchain_draft,
+                    &mut s.toolchain_base,
+                    &[ToolchainField::SdkPath],
+                );
+            }
+            Assistant | Inspections => {}
+        }
+        s.preference_error = None;
+    });
+    if matches!(page, Editor | Inspections | Terminal) {
+        quality_settings::revert(page);
+    }
+    if page == Assistant {
+        assistant_draft::revert();
+    }
+    if page == ArkUiX {
+        super::arkui_x::discard_draft();
     }
 }
 

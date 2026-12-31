@@ -1413,6 +1413,7 @@ settings:
   sdk_stage_verifying: "正在驗證"
   sdk_worker_stopped: "SDK 背景工作意外結束"
   apply: "套用"
+  revert: "還原變更"
   title: "設定"
   search: "搜尋設定"
   no_results: "沒有符合的設定"
