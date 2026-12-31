@@ -128,6 +128,7 @@ impl EditorTarget {
     ) -> Memo<Vec<EditorDecoration>> {
         // Isolate the language from unrelated cursor updates in IdeState.
         let language = computed(move || store::pane_language(self.group()));
+        let typography = crate::editor::typography::editor_typography();
         computed(move || {
             let snapshot = catalog();
             if !highlighter::has_tints(&language.get())
@@ -139,10 +140,17 @@ impl EditorTarget {
             }
             let spans =
                 highlighter::syntax_colors(snapshot.generation, &language.get(), &content.get());
-            visible_colors(&spans, || viewport.get())
-                .iter()
-                .map(|&(range, color)| syntax_decoration(range, color))
-                .collect()
+            let bold = typography.get().1;
+            let repeats = crate::editor::typography::weight_refresh_repeats(bold);
+            let mut out = Vec::new();
+            for &(range, color) in visible_colors(&spans, || viewport.get()) {
+                let decoration = syntax_decoration_with_weight(range, color, bold);
+                let copies = if color.bold { 1 + repeats } else { 1 };
+                for _ in 0..copies {
+                    out.push(decoration.clone());
+                }
+            }
+            out
         })
     }
 }
@@ -151,6 +159,14 @@ pub(crate) fn syntax_decoration(
     range: EditorRange,
     color: highlighter::SyntaxStyle,
 ) -> EditorDecoration {
+    syntax_decoration_with_weight(range, color, crate::editor::typography::bold_font_weight())
+}
+
+pub(crate) fn syntax_decoration_with_weight(
+    range: EditorRange,
+    color: highlighter::SyntaxStyle,
+    bold_weight: FontWeight,
+) -> EditorDecoration {
     let mut decoration = EditorDecoration::default();
     decoration.range = range;
     let mut style = StyleRefinement::default().text_color(color.color);
@@ -158,7 +174,7 @@ pub(crate) fn syntax_decoration(
         style = style.bg(bg);
     }
     if color.bold {
-        style = style.font_weight(FontWeight::BOLD);
+        style = style.font_weight(bold_weight);
     }
     if color.italic {
         style = style.italic();

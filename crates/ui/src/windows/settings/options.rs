@@ -4,8 +4,12 @@ mod scopes;
 use super::*;
 use crate::controls::rows::Rows;
 use crate::controls::{
-    config_menu, config_menu_labelled, config_menu_with_test_id, menu_action, option_checkbox,
-    state_checkbox,
+    config_menu, config_menu_labelled, config_menu_with_state, config_menu_with_test_id,
+    icon_menu_radio_action_detail, menu_action, option_checkbox, state_checkbox,
+};
+use crate::editor::typography::{
+    STANDARD_FONT_WEIGHTS, font_weight_key, font_weight_label, font_weight_support,
+    resolve_font_weight, weight_is_supported,
 };
 use crate::store::quality_settings as quality;
 use open_deveco_core::model::InspectionScope;
@@ -60,6 +64,10 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.size",
             "prefs.height",
             "prefs.ligatures",
+            "prefs.show_typography",
+            "prefs.hide_typography",
+            "prefs.main_weight",
+            "prefs.bold_weight",
         ],
         EditorGeneral | AutoImport | Folding | SmartKeys | EditorTabs | CodeStyle => {
             super::editor_options::labels(page)
@@ -829,29 +837,144 @@ fn actions_on_save(query: Signal<String>) -> View {
         .child(row("vision.cleanup", |s| s.cleanup, |s, v| s.cleanup = v))
 }
 
+fn weight_selector(
+    query: Signal<String>,
+    key: &'static str,
+    get: fn(&IdePreferences) -> u16,
+    set: fn(&mut IdePreferences, u16),
+) -> impl IntoElement {
+    let modified = move || store::draft_pref(get) != get(&store::preferences());
+    decorated_row(
+        query,
+        key,
+        modified,
+        move || {
+            let saved = get(&store::preferences());
+            store::edit_pref(|p| set(p, saved));
+        },
+        settings_row(
+            key,
+            config_menu_with_state(
+                Lucide::Settings,
+                move || {
+                    let effective =
+                        store::draft_pref(|p| resolve_font_weight(&p.editor_font, get(p)));
+                    font_weight_label(effective)
+                },
+                || px(190.),
+                Some(key),
+                move || store::draft_pref(|p| font_weight_support(&p.editor_font).len() <= 1),
+                STANDARD_FONT_WEIGHTS
+                    .into_iter()
+                    .map(|weight| {
+                        let supported = move || {
+                            store::draft_pref(|p| weight_is_supported(&p.editor_font, weight))
+                        };
+                        let selected = move || {
+                            store::draft_pref(|p| {
+                                resolve_font_weight(&p.editor_font, get(p)) == weight
+                            })
+                        };
+                        let unsupported = move || !supported();
+                        icon_menu_radio_action_detail(
+                            selected,
+                            tr(font_weight_key(weight)),
+                            move || -> SharedString {
+                                if supported() {
+                                    weight.to_string().into()
+                                } else {
+                                    format!("{} · {}", weight, tr("prefs.unavailable")()).into()
+                                }
+                            },
+                            move || store::edit_pref(|p| set(p, weight)),
+                        )
+                        .disabled(unsupported)
+                        .style_when(unsupported, |s| s.opacity(0.45))
+                        .into_element()
+                    })
+                    .collect(),
+            ),
+        ),
+    )
+}
+
+fn weight_note() -> impl IntoElement {
+    let note = move || -> String {
+        let (family, main, bold) =
+            store::draft_pref(|p| (p.editor_font.clone(), p.font_weight, p.bold_font_weight));
+        if font_weight_support(&family).len() <= 1 {
+            return tr("prefs.weight_single")().to_string();
+        }
+        let main_effective = resolve_font_weight(&family, main);
+        if main_effective != main {
+            return nsh_core::t!(
+                "prefs.weight_fallback",
+                requested = font_weight_label(main),
+                fallback = font_weight_label(main_effective)
+            );
+        }
+        let bold_effective = resolve_font_weight(&family, bold);
+        if bold_effective != bold {
+            return nsh_core::t!(
+                "prefs.weight_fallback",
+                requested = font_weight_label(bold),
+                fallback = font_weight_label(bold_effective)
+            );
+        }
+        String::new()
+    };
+    when(
+        move || !note().is_empty(),
+        move || {
+            view().w_full().test_id("prefs.weight_note").child(
+                text(note)
+                    .w_full()
+                    .text_size(px(12.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground),
+            )
+        },
+    )
+}
+
 fn font(query: Signal<String>) -> View {
     let sample = signal(String::new());
     let preview = move || {
-        let (family, size, height, ligatures) = store::draft_pref(|p| {
+        let (family, size, height, ligatures, main, bold) = store::draft_pref(|p| {
             (
                 p.editor_font.clone(),
                 p.font_size,
                 p.line_height_percent,
                 p.ligatures,
+                p.font_weight,
+                p.bold_font_weight,
             )
         });
+        let main_weight = resolve_font_weight(&family, main);
+        let bold_weight = resolve_font_weight(&family, bold);
         let family = if family.is_empty() {
             "monospace".to_owned()
         } else {
             family
         };
-        let demo = move |weight: FontWeight| {
-            text(move||{
-            let value=sample.get();
-            if value.is_empty(){"abcdefghijklmnopqrstuvwxyz\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n0123456789  =>  !=  ===  ++".to_owned()}else{value}
-        }).font_weight(weight)
+        let demo = move |weight: u16, id: &'static str| {
+            view().test_id(id).child(
+                text(move || {
+                    let value = sample.get();
+                    if value.is_empty() {
+                        "abcdefghijklmnopqrstuvwxyz\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n0123456789  =>  !=  ===  ++".to_owned()
+                    } else {
+                        value
+                    }
+                })
+                .font_weight(FontWeight(weight)),
+            )
         };
-        view().w_full().p_3().flex_col().gap_4()
+        view()
+            .w_full()
+            .p_3()
+            .flex_col()
+            .gap_4()
             .font_family(family)
             .font_feature_settings(crate::editor::pane::font_features(ligatures))
             // This sample previews the code editor, not UI chrome: compensate
@@ -862,8 +985,14 @@ fn font(query: Signal<String>) -> View {
                     f32::from(size) * f32::from(height) / 100.,
                 ))
             })
-            .child(text("const message = 'Hello World';\nfunction sum(x: number, y: number) {\n  return x + y;\n}"))
-            .child(demo(FontWeight::NORMAL)).child(demo(FontWeight::BOLD))
+            .child(
+                view().test_id("font-preview-code").child(
+                    text("const message = 'Hello World';\nfunction sum(x: number, y: number) {\n  return x + y;\n}")
+                        .font_weight(FontWeight(main_weight)),
+                ),
+            )
+            .child(demo(main_weight, "font-preview-main"))
+            .child(demo(bold_weight, "font-preview-bold"))
     };
     let narrow = signal(false);
     view()
@@ -906,12 +1035,48 @@ fn font(query: Signal<String>) -> View {
                     |p| p.ligatures,
                     |p, v| p.ligatures = v,
                 ))
+                .child(
+                    secondary_button(
+                        tr("prefs.show_typography"),
+                        store::toggle_font_typography_expanded,
+                    )
+                    .accessibility_label(move || {
+                        if store::font_typography_expanded() {
+                            tr("prefs.hide_typography")()
+                        } else {
+                            tr("prefs.show_typography")()
+                        }
+                    })
+                    .test_id("prefs.typography.toggle")
+                    .expanded(move || Some(store::font_typography_expanded())),
+                )
+                .child(when(store::font_typography_expanded, move || {
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_2()
+                        .child(weight_selector(
+                            query,
+                            "prefs.main_weight",
+                            |p| p.font_weight,
+                            |p, v| p.font_weight = v,
+                        ))
+                        .child(weight_selector(
+                            query,
+                            "prefs.bold_weight",
+                            |p| p.bold_font_weight,
+                            |p, v| p.bold_font_weight = v,
+                        ))
+                        .child(weight_note())
+                }))
                 .child(secondary_button(tr("prefs.restore"), || {
                     store::edit_pref(|p| {
                         let defaults = IdePreferences::default();
                         p.editor_font.clear();
                         p.font_size = defaults.font_size;
                         p.line_height_percent = defaults.line_height_percent;
+                        p.font_weight = defaults.font_weight;
+                        p.bold_font_weight = defaults.bold_font_weight;
                         p.ligatures = defaults.ligatures;
                     })
                 })),
@@ -932,6 +1097,8 @@ fn font(query: Signal<String>) -> View {
                                 p.font_size,
                                 p.line_height_percent,
                                 p.ligatures,
+                                p.font_weight,
+                                p.bold_font_weight,
                             )
                         })]
                     },

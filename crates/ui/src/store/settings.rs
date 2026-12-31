@@ -972,6 +972,17 @@ pub fn settings_page() -> SettingsPage {
     state().with(|s| s.settings_page)
 }
 
+/// Whether the Font page's Typography Settings section is expanded. The state
+/// belongs to the settings window rather than the page body, so back/forward
+/// navigation and page switches preserve it until the window closes.
+pub fn font_typography_expanded() -> bool {
+    state().with(|s| s.font_typography_expanded)
+}
+
+pub fn toggle_font_typography_expanded() {
+    state().update(|s| s.font_typography_expanded = !s.font_typography_expanded);
+}
+
 pub fn plugin_settings_target() -> (Option<String>, Option<String>) {
     state().with(|s| {
         (
@@ -1026,6 +1037,7 @@ fn select_location(location: SettingsLocation) {
             s.preference_error = None;
             s.settings_history = vec![location];
             s.settings_history_pos = 0;
+            s.font_typography_expanded = false;
         } else if current_location(s) != location {
             if s.settings_history_pos + 1 < s.settings_history.len() {
                 s.settings_history.truncate(s.settings_history_pos + 1);
@@ -1179,6 +1191,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
             s.pref_draft.editor_font != s.preferences.editor_font
                 || s.pref_draft.font_size != s.preferences.font_size
                 || s.pref_draft.line_height_percent != s.preferences.line_height_percent
+                || s.pref_draft.font_weight != s.preferences.font_weight
+                || s.pref_draft.bold_font_weight != s.preferences.bold_font_weight
                 || s.pref_draft.ligatures != s.preferences.ligatures
         }),
         EditorGeneral => state().with(|s| {
@@ -1392,6 +1406,8 @@ pub(crate) fn revert_settings_page(page: SettingsPage) {
                 s.pref_draft.editor_font = saved.editor_font.clone();
                 s.pref_draft.font_size = saved.font_size;
                 s.pref_draft.line_height_percent = saved.line_height_percent;
+                s.pref_draft.font_weight = saved.font_weight;
+                s.pref_draft.bold_font_weight = saved.bold_font_weight;
                 s.pref_draft.ligatures = saved.ligatures;
             }
             EditorGeneral => {
@@ -1717,6 +1733,22 @@ pub(crate) fn external_tools() -> Vec<open_deveco_core::model::developer_tools::
 pub(crate) fn preferences() -> IdePreferences {
     state().with(|s| s.preferences.clone())
 }
+
+/// Project-scoped editor typography preferences captured as a reactive memo
+/// so lazy computed closures can read them without losing the window context.
+pub(crate) fn editor_typography_signal() -> Memo<(String, u16, u16)> {
+    let signal = *state();
+    computed(move || {
+        signal.with(|s| {
+            (
+                s.preferences.editor_font.clone(),
+                s.preferences.font_weight,
+                s.preferences.bold_font_weight,
+            )
+        })
+    })
+}
+
 pub(crate) fn editor_pref<T>(get: impl FnOnce(&IdePreferences) -> T) -> T {
     state().with(|s| get(&s.preferences))
 }
@@ -2284,6 +2316,8 @@ pub(crate) fn merge_preferences(
         editor_font,
         font_size,
         line_height_percent,
+        font_weight,
+        bold_font_weight,
         tab_width,
         spaces,
         wrap,
@@ -2492,6 +2526,8 @@ fn effective_latest_preferences(
         editor_font,
         font_size,
         line_height_percent,
+        font_weight,
+        bold_font_weight,
         tab_width,
         spaces,
         wrap,
@@ -3082,16 +3118,21 @@ mod tests {
         let mut draft = base.clone();
         draft.interface.font_size = 18;
         draft.tree_view.show_members = true;
+        draft.bold_font_weight = 600;
         let mut incoming = base.clone();
         incoming.breadcrumbs = BreadcrumbPosition::Bottom;
         incoming.breadcrumb_members = false;
         incoming.editor_font = "Menlo".into();
+        incoming.font_weight = 300;
+        incoming.bold_font_weight = 800;
         incoming.tree_view.show_members = false;
         merge_preferences(&mut draft, &base, &incoming);
         assert_eq!(draft.interface.font_size, 18);
         assert_eq!(draft.breadcrumbs, BreadcrumbPosition::Bottom);
         assert!(!draft.breadcrumb_members);
         assert_eq!(draft.editor_font, "Menlo");
+        assert_eq!(draft.font_weight, 300);
+        assert_eq!(draft.bold_font_weight, 600);
         assert!(draft.tree_view.show_members);
     }
 

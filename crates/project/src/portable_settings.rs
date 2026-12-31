@@ -35,6 +35,8 @@ fn validate(settings: &PortableIdeSettings) -> CoreResult<()> {
     if settings.editor.as_ref().is_some_and(|p| {
         !(6..=96).contains(&p.font_size)
             || !(80..=300).contains(&p.line_height_percent)
+            || !(100..=900).contains(&p.font_weight)
+            || !(100..=900).contains(&p.bold_font_weight)
             || !(1..=16).contains(&p.tab_width)
             || p.editor_options
                 .as_ref()

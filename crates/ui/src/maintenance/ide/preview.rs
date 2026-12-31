@@ -29,6 +29,8 @@ fn summary(value: &PortableIdeSettings, index: usize) -> Option<String> {
                 font = font(&v.font),
                 size = v.font_size,
                 height = v.line_height_percent,
+                weight = crate::editor::typography::font_weight_label(v.font_weight),
+                bold = crate::editor::typography::font_weight_label(v.bold_font_weight),
                 width = v.tab_width,
                 spaces = yes(v.spaces),
                 wrap = yes(v.wrap),

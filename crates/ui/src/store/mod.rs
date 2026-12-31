@@ -572,6 +572,9 @@ pub(super) struct IdeState {
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
     settings_page: SettingsPage,
+    /// Font page's Show Typography Settings disclosure; kept outside the page
+    /// so navigating away and back preserves it.
+    font_typography_expanded: bool,
     plugin_settings_plugin: Option<String>,
     plugin_settings_section: Option<String>,
     mcp: mcp::ServerState,
@@ -968,6 +971,7 @@ impl Default for IdeState {
             toolchain,
             show_settings_modal: false,
             settings_page: SettingsPage::Appearance,
+            font_typography_expanded: false,
             plugin_settings_plugin: None,
             plugin_settings_section: None,
             mcp: Default::default(),
