@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{GIT_LANES, MODAL_OPACITY, action_fill};
+use crate::theme::{GIT_LANES, MODAL_OPACITY, PROJECT_BADGE_ROLES, action_fill};
 
 #[test]
 fn controls_links_previews_and_git_lanes_survive_all_background_states() {
@@ -73,7 +73,19 @@ fn controls_links_previews_and_git_lanes_survive_all_background_states() {
                 check(lane, bg, outline);
             }
         }
-        check("primary-foreground", "project-badge", text);
+        let mut badge_colors = std::collections::BTreeSet::new();
+        for role in PROJECT_BADGE_ROLES {
+            check("primary-foreground", role, text);
+            let background = ink(role);
+            assert!(
+                background.readable_text().contrast_ratio(background) >= text,
+                "{mode:?}: readable badge ink on {role}"
+            );
+            assert!(
+                badge_colors.insert(background.to_hex()),
+                "{mode:?}: {role} duplicates another project badge color"
+            );
+        }
         check("preview-on-button", "preview-button", text);
         for bg in ["preview-surface", "preview-placeholder"] {
             check("preview-content", bg, text);

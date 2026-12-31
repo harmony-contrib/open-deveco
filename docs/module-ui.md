@@ -94,7 +94,7 @@
 
 [结构面板](../crates/ui/src/panels/structure_outline.rs)支持按名称、类型或修饰符过滤，保留匹配符号的父级。可分别控制字母排序、按类型分组、显示字段、单击打开和跟随编辑器光标。关闭单击打开后，用方向键选择符号，按 Enter 跳转到标识符。
 
-文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。工程树支持 `ui.projectViewDecorator`（后缀、角标、名称/角标颜色与悬停提示）和 `ui.treeProvider`（在现有目录下插入虚拟节点，或在视图菜单注册独立侧边树）；装饰按可见节点批量节流，虚拟节点与自定义视图按代际和最新请求丢弃过期结果。主题可通过 `project-badge`、`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
+文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。工程树支持 `ui.projectViewDecorator`（后缀、角标、名称/角标颜色与悬停提示）和 `ui.treeProvider`（在现有目录下插入虚拟节点，或在视图菜单注册独立侧边树）；装饰按可见节点批量节流，虚拟节点与自定义视图按代际和最新请求丢弃过期结果。主题可通过 `project-badge` 及 `project-badge-1`…`project-badge-11` 调整工程徽标底色，`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。最近项目与工具栏徽标按完整工程路径稳定选取底色并取高对比文字色，同名工程位于不同目录时在重启、排序及明暗/高对比度主题下保持可区分，路径与悬停提示不变。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
 
 ### 查找用法与重构预览
 
