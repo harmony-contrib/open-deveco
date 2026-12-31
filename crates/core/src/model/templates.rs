@@ -66,6 +66,9 @@ pub struct LiveTemplateItem {
     /// Template body in live-template syntax (`$END$`, `${1:default}`, ...).
     pub body: String,
     pub contexts: Vec<TemplateContext>,
+    /// User-defined `$NAME$` defaults and dock order for custom templates.
+    #[serde(default)]
+    pub variables: Vec<super::customization::LiveTemplateVariable>,
 }
 
 /// Runtime values substituted into `$NAME$` variables.

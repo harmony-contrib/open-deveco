@@ -58,6 +58,269 @@ pub fn default_group_name(language: &str) -> String {
     }
 }
 
+/// A user-defined `$NAME$` placeholder configured for a live template.
+/// `default` is substituted into the template text while the variables are
+/// ordered by their position in [`LiveTemplate::variables`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveTemplateVariable {
+    pub name: String,
+    pub default: String,
+}
+
+/// Named placeholders supplied by the editor or language service rather than
+/// defined per template. They are never offered in the variables editor.
+const BUILTIN_LIVE_TEMPLATE_VARIABLES: [&str; 5] = [
+    "SELECTION",
+    "CLASS_NAME",
+    "FILE_NAME",
+    "NAME",
+    "PROJECT_NAME",
+];
+
+fn is_reserved_variable(name: &str) -> bool {
+    name == "END" || BUILTIN_LIVE_TEMPLATE_VARIABLES.contains(&name)
+}
+
+fn variable_name_len(bytes: &[u8]) -> Option<usize> {
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut len = 1;
+    while let Some(byte) = bytes.get(len)
+        && (byte.is_ascii_alphanumeric() || *byte == b'_')
+    {
+        len += 1;
+    }
+    Some(len)
+}
+
+/// Whether `name` can be used as a user-defined template variable name.
+pub fn valid_template_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && variable_name_len(name.as_bytes()) == Some(name.len())
+        && !is_reserved_variable(name)
+}
+
+/// Unique user-defined variables in first-appearance order. `$END$`, built-in
+/// runtime variables, escaped dollars and `${n:...}` placeholders are ignored.
+pub fn template_variables(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for token in variable_tokens(text) {
+        if !names.iter().any(|name| name == &token.name) {
+            names.push(token.name);
+        }
+    }
+    names
+}
+
+/// Whether `text` ends in a partially typed `$NAME` or `${NAME` token.
+fn has_incomplete_template_variable(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                if bytes
+                    .get(i + 1)
+                    .is_some_and(|next| matches!(*next, b'$' | b'\\' | b'}'))
+                {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'$' => {
+                if bytes.get(i + 1) == Some(&b'$') {
+                    i += 2;
+                    continue;
+                }
+                if bytes.get(i + 1) == Some(&b'{') {
+                    let start = i + 2;
+                    if start >= bytes.len() {
+                        return true;
+                    }
+                    if let Some(len) = variable_name_len(bytes.get(start..).unwrap_or_default()) {
+                        let name_end = start + len;
+                        if bytes.get(name_end) == Some(&b'}') {
+                            i = name_end + 1;
+                            continue;
+                        }
+                        return true;
+                    }
+                } else {
+                    let start = i + 1;
+                    if start >= bytes.len() {
+                        return true;
+                    }
+                    if let Some(len) = variable_name_len(bytes.get(start..).unwrap_or_default()) {
+                        let name_end = start + len;
+                        if bytes.get(name_end) == Some(&b'$') {
+                            i = name_end + 1;
+                            continue;
+                        }
+                        return true;
+                    }
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Merge configured definitions with the variables currently present in the
+/// body. Configured order and defaults survive body edits; removed variables
+/// are dropped and newly added variables append in body order.
+pub fn effective_template_variables(
+    text: &str,
+    configured: &[LiveTemplateVariable],
+) -> Vec<LiveTemplateVariable> {
+    let detected = template_variables(text);
+    // Clearing or partially typing a variable while editing should not
+    // discard the configured defaults; once the edit settles, removed
+    // variables are dropped as usual.
+    if detected.is_empty() && (text.trim().is_empty() || has_incomplete_template_variable(text)) {
+        let mut kept = Vec::new();
+        for variable in configured {
+            if valid_template_variable_name(&variable.name)
+                && !kept
+                    .iter()
+                    .any(|existing: &LiveTemplateVariable| existing.name == variable.name)
+            {
+                kept.push(variable.clone());
+            }
+        }
+        return kept;
+    }
+    let mut result: Vec<LiveTemplateVariable> = Vec::new();
+    for variable in configured {
+        if detected.contains(&variable.name)
+            && valid_template_variable_name(&variable.name)
+            && !result.iter().any(|existing| existing.name == variable.name)
+        {
+            result.push(variable.clone());
+        }
+    }
+    for name in detected {
+        if !result.iter().any(|existing| existing.name == name) {
+            result.push(LiveTemplateVariable {
+                name,
+                default: String::new(),
+            });
+        }
+    }
+    result
+}
+
+/// Validate variable definitions for persistence and dialog confirmation.
+pub fn valid_template_variables(variables: &[LiveTemplateVariable]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    variables.iter().all(|variable| {
+        valid_template_variable_name(&variable.name) && seen.insert(variable.name.as_str())
+    })
+}
+
+struct VariableToken {
+    start: usize,
+    end: usize,
+    name: String,
+}
+
+fn variable_tokens(text: &str) -> Vec<VariableToken> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                if bytes
+                    .get(i + 1)
+                    .is_some_and(|next| matches!(*next, b'$' | b'\\' | b'}'))
+                {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'$' => {
+                if bytes.get(i + 1) == Some(&b'$') {
+                    i += 2;
+                    continue;
+                }
+                if bytes.get(i + 1) == Some(&b'{') {
+                    let start = i + 2;
+                    if let Some(len) = variable_name_len(bytes.get(start..).unwrap_or_default()) {
+                        let name_end = start + len;
+                        if bytes.get(name_end) == Some(&b'}') {
+                            let name = &text[start..name_end];
+                            if !is_reserved_variable(name) {
+                                tokens.push(VariableToken {
+                                    start: i,
+                                    end: name_end + 1,
+                                    name: name.to_owned(),
+                                });
+                            }
+                            i = name_end + 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    let start = i + 1;
+                    if let Some(len) = variable_name_len(bytes.get(start..).unwrap_or_default()) {
+                        let name_end = start + len;
+                        if bytes.get(name_end) == Some(&b'$') {
+                            let name = &text[start..name_end];
+                            if !is_reserved_variable(name) {
+                                tokens.push(VariableToken {
+                                    start: i,
+                                    end: name_end + 1,
+                                    name: name.to_owned(),
+                                });
+                            }
+                            i = name_end + 1;
+                            continue;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    tokens
+}
+
+/// Rename variable tokens in one pass, preserving escapes and `${NAME}` form.
+/// Unknown or reserved tokens are left untouched.
+pub fn rename_template_variables(text: &str, renames: &[(String, String)]) -> String {
+    if renames.is_empty() {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for token in variable_tokens(text) {
+        let Some((_, new_name)) = renames.iter().find(|(old, _)| *old == token.name) else {
+            continue;
+        };
+        output.push_str(&text[cursor..token.start]);
+        if text.as_bytes().get(token.start + 1) == Some(&b'{') {
+            output.push_str("${");
+            output.push_str(new_name);
+            output.push('}');
+        } else {
+            output.push('$');
+            output.push_str(new_name);
+            output.push('$');
+        }
+        cursor = token.end;
+    }
+    output.push_str(&text[cursor..]);
+    output
+}
+
 /// A user-named folder in the Live Templates tree. Its name is independent
 /// of the language contexts of the templates it contains.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +340,9 @@ pub struct LiveTemplate {
     pub text: String,
     pub enabled: bool,
     pub key: Option<ExpansionKey>,
+    /// Configured `$NAME$` defaults and dock order. Empty entries are derived
+    /// from `text` when the template is edited or expanded.
+    pub variables: Vec<LiveTemplateVariable>,
 }
 impl Default for LiveTemplate {
     fn default() -> Self {
@@ -88,6 +354,7 @@ impl Default for LiveTemplate {
             text: String::new(),
             enabled: true,
             key: None,
+            variables: Vec::new(),
         }
     }
 }
@@ -111,6 +378,7 @@ struct LiveTemplateWire {
     text: String,
     enabled: bool,
     key: Option<ExpansionKey>,
+    variables: Vec<LiveTemplateVariable>,
 }
 impl Default for LiveTemplateWire {
     fn default() -> Self {
@@ -123,6 +391,7 @@ impl Default for LiveTemplateWire {
             text: String::new(),
             enabled: true,
             key: None,
+            variables: Vec::new(),
         }
     }
 }
@@ -175,6 +444,7 @@ impl<'de> Deserialize<'de> for LiveTemplate {
             text: wire.text,
             enabled: wire.enabled,
             key: wire.key,
+            variables: wire.variables,
         })
     }
 }
@@ -450,6 +720,98 @@ mod tests {
         assert_eq!(template.group, "General");
         assert!(template.applies_to("arkts"));
         assert!(template.applies_to("rust"));
+    }
+
+    #[test]
+    fn detects_user_variables_once_and_ignores_end_escapes_and_builtins() {
+        let text = r"$HELLO$ $END$ $HELLO$ ${WORLD} $$ESCAPED$ \$SKIP$ ${N:default} $FILE_NAME$ $project1$";
+        assert_eq!(template_variables(text), ["HELLO", "WORLD", "project1"]);
+        let defined = vec![LiveTemplateVariable {
+            name: "HELLO".into(),
+            default: "hi".into(),
+        }];
+        let json = serde_json::to_string(&LiveTemplate {
+            text: text.into(),
+            variables: defined,
+            ..Default::default()
+        })
+        .unwrap();
+        let restored: LiveTemplate = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.variables[0].default, "hi");
+    }
+
+    #[test]
+    fn effective_variables_keep_configured_order_and_follow_body_edits() {
+        let configured = vec![
+            LiveTemplateVariable {
+                name: "B".into(),
+                default: "two".into(),
+            },
+            LiveTemplateVariable {
+                name: "GONE".into(),
+                default: "stale".into(),
+            },
+            LiveTemplateVariable {
+                name: "A".into(),
+                default: "one".into(),
+            },
+        ];
+        let merged = effective_template_variables("$A$ $B$ $C$ $A$", &configured);
+        let summary: Vec<(&str, &str)> = merged
+            .iter()
+            .map(|v| (v.name.as_str(), v.default.as_str()))
+            .collect();
+        assert_eq!(summary, [("B", "two"), ("A", "one"), ("C", "")]);
+        let removed = effective_template_variables("$A$", &configured);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].name, "A");
+        assert_eq!(removed[0].default, "one");
+        let cleared = effective_template_variables("   ", &configured);
+        assert_eq!(cleared.len(), 3);
+        assert_eq!(cleared[0].name, "B");
+        assert_eq!(cleared[0].default, "two");
+        let plain = effective_template_variables("plain text", &configured);
+        assert!(plain.is_empty());
+    }
+
+    #[test]
+    fn variable_names_validate_and_renames_preserve_escapes() {
+        assert!(valid_template_variable_name("HELLO_2"));
+        assert!(valid_template_variable_name("_x"));
+        assert!(!valid_template_variable_name(""));
+        assert!(!valid_template_variable_name("2VAR"));
+        assert!(!valid_template_variable_name("A B"));
+        assert!(!valid_template_variable_name("END"));
+        assert!(!valid_template_variable_name("FILE_NAME"));
+        assert!(valid_template_variables(&[
+            LiveTemplateVariable {
+                name: "A".into(),
+                default: String::new(),
+            },
+            LiveTemplateVariable {
+                name: "B".into(),
+                default: String::new(),
+            },
+        ]));
+        assert!(!valid_template_variables(&[
+            LiveTemplateVariable {
+                name: "A".into(),
+                default: String::new(),
+            },
+            LiveTemplateVariable {
+                name: "A".into(),
+                default: String::new(),
+            },
+        ]));
+        assert!(!valid_template_variables(&[LiveTemplateVariable {
+            name: " ".into(),
+            default: String::new(),
+        }]));
+        let renamed = rename_template_variables(
+            r"$A$ ${B} \$A$ $END$",
+            &[("A".into(), "B".into()), ("B".into(), "A".into())],
+        );
+        assert_eq!(renamed, r"$B$ ${A} \$A$ $END$");
     }
 
     #[test]

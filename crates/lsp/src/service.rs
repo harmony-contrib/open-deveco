@@ -106,6 +106,19 @@ impl LspService for LspManager {
     ) -> CoreResult<open_deveco_core::ExpandedTemplate> {
         Ok(crate::templates::expand_template(template, variables))
     }
+    fn expand_live_template_with_variables(
+        &self,
+        template: &str,
+        variables: &open_deveco_core::LiveTemplateVariables,
+        definitions: &[open_deveco_core::model::LiveTemplateVariable],
+    ) -> CoreResult<open_deveco_core::ExpandedTemplate> {
+        Ok(crate::templates::expand_template_with_variables(
+            template,
+            variables,
+            &std::collections::BTreeMap::new(),
+            definitions,
+        ))
+    }
     fn complete_statement(
         &self,
         path: &Path,

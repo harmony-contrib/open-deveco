@@ -707,12 +707,13 @@ Profiler 首页在报告区显示场景模板库，每张模板卡列出泳道�
 
 ## 编辑器后缀补全、实时模板与格式化弹窗
 
-编辑器在脚本文件中按 `Tab` 展开后缀补全（如 `items.forof` 展开为 `for (const item of items) { ... }`），并支持自定义后缀模板。`Cmd+J` 打开 Insert Live Template，`Cmd+Alt+J` 打开 Surround with Live Template；弹窗按当前文件语境界标筛选模板并支持搜索，插入后可通过 `Tab` 在制表位之间跳转，`$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$` 由语言服务统一渲染。`Cmd+Shift+Enter` 执行 Complete Current Statement。
+编辑器在脚本文件中按 `Tab` 展开后缀补全（如 `items.forof` 展开为 `for (const item of items) { ... }`），并支持自定义后缀模板。`Cmd+J` 打开 Insert Live Template，`Cmd+Alt+J` 打开 Surround with Live Template；弹窗按当前文件语境界标筛选模板并支持搜索，插入后可通过 `Tab` 在制表位之间跳转，`$SELECTION$`、`$END$`、`$CLASS_NAME$`、`$FILE_NAME$` 由语言服务统一渲染；自定义模板正文中的 `$VAR$` 按变量编辑对话框中配置的默认值展开，并依照停靠顺序成为可跳转制表位，重复变量共享同一制表位，转义美元保持字面量。`Cmd+Shift+Enter` 执行 Complete Current Statement。
 
 编辑器右键菜单与标签页菜单均提供 `Copy Path -> Path with Line Number`。`Cmd+Alt+Shift+L` 打开 Reformat File 弹窗，可选择整个文件、选中文本或仅版本库未提交更改，并勾选优化导入、重排条目与代码清理；实时模板与格式化弹窗的界面文案同步维护在四种语言资源中。
 
 设置的实时模板页以用户命名分组建树，分组名与模板适用语言上下文相互独立。工具栏加号菜单提供 `Live Template` 与 `Template Group…` 两项：打开后首项高亮，按 Enter 进入新模板草稿，Esc 或点击别处取消菜单不会生成空白草稿。`Template Group…` 对话框校验分组名非空且不重复，取消不改动草稿；新增模板落在当前选中的分组中，模板编辑器中的分组下拉可将模板移到其他分组并保留其语言上下文。分组与模板随设置应用持久化，重启后保留；旧版本按语言隐式分组的偏好读取时自动迁移为显式分组。
 在「设置 → 编辑器 → 实时模板」中，每个模板的「适用上下文」通过多选复选树配置 Everywhere 以及 ArkTS、JavaScript、TypeScript 等具体语言：未勾选任何上下文时显示 No applicable contexts（模板不会在任何语言中展开），勾选 Everywhere 则适用于全部语言；具体语言可组合多选，按 Esc 关闭选择层后保留当前模板草稿。模板按所选上下文生效，同一缩写在互不重叠的上下文集合中可以并存；已有单语言模板配置在读取时自动转换为对应的一项上下文。
+模板正文中的用户变量 `$VAR$`（忽略 `$END$`、内置变量与转义美元）会实时同步到变量定义列表；仅当正文存在变量时启用「编辑变量…」对话框。对话框可编辑变量名与默认值并通过上移/下移调整停靠顺序，名称非空、合法且不可重复，重命名会同步改写正文中对应的变量引用；确定后写回模板草稿，取消或 Esc 不修改草稿；正文增删变量时自动保留仍存在变量的配置并追加或移除对应条目。
 
 Refactor / Generate 菜单新增 Wrap With、Remove Wrap、Generate ArkTSDoc、Introduce Parameter Object、Apply Code Linter Code Style 与 Create Resource 入口；Create Resource 弹窗可选择资源名称、类型（string / color / float）和目标限定词目录，提交后写入元素 JSON 并原位替换为 `$r('app.*.*')`。
 
