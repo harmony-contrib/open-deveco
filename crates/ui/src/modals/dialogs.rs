@@ -1693,6 +1693,13 @@ mod tests {
 
     impl WizardHarness {
         fn start(sdk_versions: Vec<ProjectSdkVersion>) -> Result<Self, String> {
+            Self::start_with_template(sdk_versions, None)
+        }
+
+        fn start_with_template(
+            sdk_versions: Vec<ProjectSdkVersion>,
+            template: Option<&str>,
+        ) -> Result<Self, String> {
             let uniq = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1713,6 +1720,11 @@ mod tests {
             app.wait_for("__open_new_project")?;
             app.press("__open_new_project")?;
             app.wait_for("id:wizard-next")?;
+            if let Some(template) = template {
+                let template = format!("id:{template}");
+                app.wait_for(&template)?;
+                app.press(&template)?;
+            }
             app.press("id:wizard-next")?;
             app.wait_for("id:wizard-compatible")?;
             Ok(Self {
@@ -1819,6 +1831,120 @@ mod tests {
         assert_eq!(state.created.len(), 1);
         assert_eq!(state.created[0].options.compile_sdk, "26.0.0");
         assert_eq!(state.created[0].options.compatible_sdk, "6.1.1(24)");
+        Ok(())
+    }
+
+    #[test]
+    fn native_cpp_standard_sits_by_devices_and_advanced_stays_collapsible() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut wizard = WizardHarness::start_with_template(
+            vec![
+                sdk_version(26, "26.0.0", true),
+                sdk_version(24, "6.1.1(24)", true),
+            ],
+            Some("native_cpp"),
+        )?;
+        wizard.app.wait_for("id:wizard-cpp-std")?;
+        assert!(wizard.app.screen().shows("C++ 标准"));
+        assert!(wizard.app.screen().shows("C++17"));
+        let device = wizard
+            .app
+            .screen()
+            .layout("id:wizard-device")?
+            .unwrap()
+            .bounds;
+        let cpp = wizard
+            .app
+            .screen()
+            .layout("id:wizard-cpp-std")?
+            .unwrap()
+            .bounds;
+        let advanced = wizard
+            .app
+            .screen()
+            .layout("id:wizard-advanced")?
+            .unwrap()
+            .bounds;
+        assert!(
+            cpp.origin.y >= device.bottom(),
+            "C++ standard should sit below device types: {cpp:?} {device:?}"
+        );
+        assert!(
+            advanced.origin.y >= cpp.bottom(),
+            "advanced options should follow C++ standard: {advanced:?} {cpp:?}"
+        );
+        assert!(
+            wizard.app.screen().layout("id:wizard-compile")?.is_none(),
+            "generic advanced options should start collapsed"
+        );
+
+        wizard.app.press("id:wizard-advanced")?;
+        wizard.app.wait_for("id:wizard-compile")?;
+        assert_eq!(wizard.app.screen().count("id:wizard-cpp-std")?, 1);
+        assert!(wizard.app.screen().layout("id:wizard-cpp-std")?.is_some());
+
+        wizard.app.press("id:wizard-advanced")?;
+        wizard
+            .app
+            .wait_for_gone("id:wizard-compile", Duration::from_secs(1))?;
+        assert_eq!(wizard.app.screen().count("id:wizard-cpp-std")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn native_cpp_standard_survives_navigation_and_sdk_changes() -> Result<(), String> {
+        let _lock = MODAL_TEST_LOCK.lock().unwrap();
+        let mut wizard = WizardHarness::start_with_template(
+            vec![
+                sdk_version(26, "26.0.0", true),
+                sdk_version(24, "6.1.1(24)", true),
+            ],
+            Some("native_cpp"),
+        )?;
+        wizard.app.press("id:wizard-cpp-std")?;
+        wizard.app.wait_for("C++14")?;
+        wizard.app.press("C++14")?;
+        wizard
+            .app
+            .wait_until("C++14 selected", Duration::from_secs(2), |screen| {
+                screen.shows("C++14") && !screen.shows("C++20")
+            })?;
+
+        wizard.app.press("id:wizard-advanced")?;
+        wizard.app.wait_for("id:wizard-compile")?;
+        wizard.app.press("id:wizard-compile")?;
+        wizard.app.wait_for("6.1.1(24)")?;
+        wizard.app.press("6.1.1(24)")?;
+        wizard
+            .app
+            .wait_until("compile SDK changed", Duration::from_secs(2), |screen| {
+                screen.shows("6.1.1(24)") && !screen.shows("26.0.0")
+            })?;
+        assert!(wizard.app.screen().shows("C++14"));
+
+        wizard.app.press("上一步")?;
+        wizard.app.wait_for("选择项目模板")?;
+        wizard.app.press("下一步")?;
+        wizard.app.wait_for("id:wizard-cpp-std")?;
+        assert!(wizard.app.screen().shows("C++ 标准"));
+        assert!(wizard.app.screen().shows("C++14"));
+        assert!(
+            wizard.app.screen().layout("id:wizard-compile")?.is_none(),
+            "generic advanced options should stay collapsed after navigation"
+        );
+
+        wizard.choose_directory()?;
+        wizard.app.press("完成")?;
+        let state = wizard.state.clone();
+        wizard
+            .app
+            .wait_until("project created", Duration::from_secs(2), |_| {
+                !state.lock().unwrap().created.is_empty()
+            })?;
+        let state = state.lock().unwrap();
+        assert_eq!(state.created.len(), 1);
+        assert_eq!(state.created[0].options.cpp_std, 14);
+        assert_eq!(state.created[0].options.compile_sdk, "6.1.1(24)");
         Ok(())
     }
 
