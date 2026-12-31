@@ -705,6 +705,29 @@ pub fn expand_live_template(template: &str, vars: &LiveTemplateVariables) -> Exp
     expand_template(template, vars)
 }
 
+fn catalog_language(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("ets") => "arkts",
+        Some("ts" | "mts" | "cts" | "tsx") => "typescript",
+        Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
+        Some("c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "inl") => "cpp",
+        Some("json" | "json5" | "jsonc") => "json5",
+        Some("css") => "css",
+        Some("hml") => "hml",
+        Some("rs") => "rust",
+        Some("cj") => "cangjie",
+        Some("idl") => "idl",
+        Some("taihe") => "taihe",
+        Some("cmake") => "cmake",
+        _ => "arkts",
+    }
+}
+
 /// Live templates offered at `pos`, filtered to detected contexts and merged
 /// with user templates from preferences.
 pub fn live_template_catalog(
@@ -721,19 +744,9 @@ pub fn live_template_catalog(
     if items.is_empty() {
         items = builtin_templates();
     }
-    let language = if matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("ts" | "mts" | "cts" | "tsx" | "js" | "jsx")
-    ) {
-        "typescript"
-    } else {
-        "arkts"
-    };
+    let language = catalog_language(path);
     for template in custom.iter().filter(|t| {
-        t.enabled
-            && !t.abbreviation.is_empty()
-            && !t.text.is_empty()
-            && (t.language.is_empty() || t.language == language)
+        t.enabled && !t.abbreviation.is_empty() && !t.text.is_empty() && t.applies_to(language)
     }) {
         items.push(LiveTemplateItem {
             abbreviation: template.abbreviation.clone(),
@@ -870,31 +883,39 @@ mod tests {
     }
 
     #[test]
-    fn custom_templates_are_filtered_by_language() {
-        let custom = vec![
+    fn custom_templates_are_filtered_by_contexts() {
+        let template = |contexts: Vec<&str>, abbreviation: &str, text: &str| {
             open_deveco_core::model::LiveTemplate {
-                group: "ArkTS".into(),
-                language: "arkts".into(),
-                abbreviation: "mine".into(),
+                group: "Custom".into(),
+                contexts: contexts.into_iter().map(str::to_owned).collect(),
+                abbreviation: abbreviation.into(),
                 description: "custom".into(),
-                text: "console.log($END$)".into(),
+                text: text.into(),
                 enabled: true,
                 key: None,
-            },
-            open_deveco_core::model::LiveTemplate {
-                group: "Rust".into(),
-                language: "rust".into(),
-                abbreviation: "nope".into(),
-                description: "other".into(),
-                text: "println!()".into(),
-                enabled: true,
-                key: None,
-            },
+            }
+        };
+        let custom = vec![
+            template(vec!["arkts", "typescript"], "mine", "console.log($END$)"),
+            template(vec!["rust"], "nope", "println!()"),
+            template(vec![], "unset", "nothing()"),
+            template(
+                vec![open_deveco_core::model::EVERYWHERE_CONTEXT],
+                "every",
+                "every()",
+            ),
         ];
         let source = "function f() {\n  \n}\n";
         let pos = TextPosition { line: 1, column: 2 };
-        let catalog = live_template_catalog(Path::new("Main.ets"), source, pos, &custom);
-        assert!(catalog.iter().any(|t| t.abbreviation == "mine"));
-        assert!(!catalog.iter().any(|t| t.abbreviation == "nope"));
+        let ets = live_template_catalog(Path::new("Main.ets"), source, pos, &custom);
+        assert!(ets.iter().any(|t| t.abbreviation == "mine"));
+        assert!(ets.iter().any(|t| t.abbreviation == "every"));
+        assert!(!ets.iter().any(|t| t.abbreviation == "nope"));
+        assert!(!ets.iter().any(|t| t.abbreviation == "unset"));
+        let ts = live_template_catalog(Path::new("Main.ts"), source, pos, &custom);
+        assert!(ts.iter().any(|t| t.abbreviation == "mine"));
+        let js = live_template_catalog(Path::new("Main.js"), source, pos, &custom);
+        assert!(js.iter().any(|t| t.abbreviation == "every"));
+        assert!(!js.iter().any(|t| t.abbreviation == "mine"));
     }
 }

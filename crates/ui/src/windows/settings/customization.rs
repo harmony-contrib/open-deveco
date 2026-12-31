@@ -3,8 +3,9 @@
 use super::*;
 use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
-    CustomizationPreferences, EditorTint, ExpansionKey, FileTemplate, FileTemplates, LiveTemplate,
-    LiveTemplateGroup, LiveTemplates, TemplateFile, TodoFilter, TodoIcon, TodoRule, TodoRules,
+    CustomizationPreferences, EVERYWHERE_CONTEXT, EditorTint, ExpansionKey, FileTemplate,
+    FileTemplates, LiveTemplate, LiveTemplateGroup, LiveTemplates, TemplateFile, TodoFilter,
+    TodoIcon, TodoRule, TodoRules,
 };
 use std::collections::HashSet;
 mod colors;
@@ -64,6 +65,15 @@ fn valid_hex(value: &str) -> bool {
 fn valid_bg(value: &str) -> bool {
     value.is_empty() || valid_hex(value)
 }
+fn contexts_overlap(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.iter().any(|c| c == EVERYWHERE_CONTEXT) || b.iter().any(|c| c == EVERYWHERE_CONTEXT) {
+        return true;
+    }
+    a.iter().any(|c| b.contains(c))
+}
 
 pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
     let mut colors = HashSet::new();
@@ -82,16 +92,19 @@ pub(super) fn validate(value: &CustomizationPreferences) -> Result<(), String> {
             return Err(nsh_core::t!("customization.bad_group"));
         }
     }
-    let mut abbreviations = HashSet::new();
+    let mut abbreviations: Vec<(&str, &[String])> = Vec::new();
     for item in &value.live_templates.items {
         if item.abbreviation.is_empty()
             || item.abbreviation.chars().any(char::is_whitespace)
             || item.text.trim().is_empty()
             || !groups.contains(item.group.trim())
-            || !abbreviations.insert((&item.group, &item.abbreviation))
+            || abbreviations.iter().any(|(abbreviation, contexts)| {
+                *abbreviation == item.abbreviation && contexts_overlap(contexts, &item.contexts)
+            })
         {
             return Err(nsh_core::t!("customization.bad_live"));
         }
+        abbreviations.push((&item.abbreviation, &item.contexts));
     }
     let mut names = HashSet::new();
     for item in &value.file_templates.items {
@@ -214,7 +227,7 @@ fn languages() -> Vec<&'static str> {
 }
 fn language(id: &str) -> SharedString {
     match id {
-        "" => tr("customization.general")(),
+        "" | EVERYWHERE_CONTEXT => tr("customization.everywhere")(),
         "arkts" => "ArkTS".into(),
         "typescript" => "TypeScript".into(),
         "javascript" => "JavaScript".into(),

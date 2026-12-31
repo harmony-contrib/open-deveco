@@ -80,7 +80,7 @@ fn find<'a>(
         t.enabled
             && t.key.unwrap_or(items.key) == key
             && !t.abbreviation.is_empty()
-            && (t.language.is_empty() || language == t.language)
+            && t.applies_to(language)
             && prefix.strip_suffix(&t.abbreviation).is_some_and(|before| {
                 !before.ends_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric())
             })
@@ -844,9 +844,7 @@ fn resolve(target: EditorTarget, key: &str, apply: bool) -> bool {
     if !store::editor_pref(|p| {
         let list = &p.customization.live_templates;
         list.items.iter().any(|t| {
-            t.enabled
-                && t.key.unwrap_or(list.key) == key_name
-                && (t.language.is_empty() || t.language == language.as_str())
+            t.enabled && t.key.unwrap_or(list.key) == key_name && t.applies_to(language.as_str())
         })
     }) {
         return false;
@@ -1157,6 +1155,34 @@ mod tests {
         );
         assert_eq!(out, "$END$ Test() $");
         assert_eq!(index, Some(11));
+    }
+
+    #[test]
+    fn templates_match_each_selected_context_and_skip_unset_ones() {
+        use open_deveco_core::model::EVERYWHERE_CONTEXT;
+        let tab = ExpansionKey::Tab;
+        let template = |contexts: Vec<&str>, text: &str| LiveTemplate {
+            contexts: contexts.into_iter().map(str::to_owned).collect(),
+            abbreviation: "logd".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        let mut items = LiveTemplates {
+            items: vec![
+                template(vec![], "unset"),
+                template(vec!["arkts"], "arkts"),
+                template(vec!["typescript", "javascript"], "web"),
+                template(vec![EVERYWHERE_CONTEXT], "every"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(find(&items, "arkts", tab, "logd").unwrap().text, "arkts");
+        assert_eq!(find(&items, "typescript", tab, "logd").unwrap().text, "web");
+        assert_eq!(find(&items, "javascript", tab, "logd").unwrap().text, "web");
+        assert_eq!(find(&items, "cpp", tab, "logd").unwrap().text, "every");
+        items.items.retain(|t| t.contexts != [EVERYWHERE_CONTEXT]);
+        assert!(find(&items, "cpp", tab, "logd").is_none());
+        assert_eq!(find(&items, "arkts", tab, "logd").unwrap().text, "arkts");
     }
 
     #[test]
