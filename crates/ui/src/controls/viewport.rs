@@ -129,6 +129,9 @@ impl InputFocus {
     /// Focus temporarily moves to menus and dialogs. Dialogs use the last
     /// focused input when the current focus has already been released.
     pub(crate) fn capture() -> Self {
+        if nsh_core::prelude::try_global::<()>().is_none() {
+            return Self::None;
+        }
         let current = Self::current();
         if current != Self::None {
             current

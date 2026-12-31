@@ -3,7 +3,7 @@
 use open_deveco_core::{
     AppAnalyzerCategory, BuildMode, BuildRequest, BuildTarget, BuildTask, CloudTestRequest,
     Deployment, ModuleInfo, ModuleKind, OhpmModuleDeps, ProjectInfo, RunConfiguration,
-    RunConfigurations, ToolchainSettings,
+    RunConfigurationKind, RunConfigurations, ToolchainSettings,
 };
 
 use super::{IdeState, StatusText, app_services, push_log, state};
@@ -206,6 +206,152 @@ pub(crate) fn before_launch_target_supported(kind: open_deveco_core::RunConfigur
     before_launch_target_unsupported_reason(kind).is_none()
 }
 
+/// Fields and pages consumed by each configuration kind's execution path.
+///
+/// Visibility, validation, and request construction share this matrix so a
+/// value hidden for one kind is neither validated nor sent by that kind, while
+/// the saved field remains intact when switching back to an application kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KindRelevance {
+    pub module: bool,
+    pub product: bool,
+    pub target: bool,
+    pub build_target: bool,
+    pub mode: bool,
+    pub deployment: bool,
+    pub environment: bool,
+    pub before_launch: bool,
+    pub build_flags: bool,
+    pub build_backend: bool,
+    pub sign: bool,
+    pub auto_apply: bool,
+    pub allow_multiple: bool,
+    pub output_activation: bool,
+    pub debugger_type: bool,
+    pub debug_options: bool,
+    pub show_globals_only: bool,
+    pub multi_deploy: bool,
+    pub sanitizers: bool,
+    pub launch_diagnostics: bool,
+    pub debug_line: bool,
+}
+
+impl KindRelevance {
+    const NONE: Self = Self {
+        module: false,
+        product: false,
+        target: false,
+        build_target: false,
+        mode: false,
+        deployment: false,
+        environment: false,
+        before_launch: false,
+        build_flags: false,
+        build_backend: false,
+        sign: false,
+        auto_apply: false,
+        allow_multiple: false,
+        output_activation: false,
+        debugger_type: false,
+        debug_options: false,
+        show_globals_only: false,
+        multi_deploy: false,
+        sanitizers: false,
+        launch_diagnostics: false,
+        debug_line: false,
+    };
+
+    const APPLICATION: Self = Self {
+        module: true,
+        product: true,
+        target: true,
+        build_target: true,
+        mode: true,
+        deployment: true,
+        environment: true,
+        before_launch: true,
+        build_flags: true,
+        build_backend: true,
+        sign: true,
+        auto_apply: true,
+        allow_multiple: true,
+        output_activation: true,
+        debugger_type: true,
+        debug_options: true,
+        show_globals_only: false,
+        multi_deploy: true,
+        sanitizers: true,
+        launch_diagnostics: true,
+        debug_line: true,
+    };
+
+    pub(crate) fn debugger_tab(self) -> bool {
+        self.debugger_type || self.debug_options || self.show_globals_only
+    }
+
+    pub(crate) fn diagnostics_tab(self) -> bool {
+        self.sanitizers || self.launch_diagnostics
+    }
+
+    pub(crate) fn build_section(self) -> bool {
+        self.build_target || self.build_flags || self.build_backend || self.sign || self.mode
+    }
+}
+
+pub(crate) fn kind_relevance(kind: RunConfigurationKind) -> KindRelevance {
+    match kind {
+        RunConfigurationKind::App | RunConfigurationKind::Native => KindRelevance::APPLICATION,
+        RunConfigurationKind::OhosTest | RunConfigurationKind::LocalTest => KindRelevance {
+            module: true,
+            product: true,
+            show_globals_only: true,
+            ..KindRelevance::NONE
+        },
+        RunConfigurationKind::Attach => KindRelevance {
+            product: true,
+            debugger_type: true,
+            debug_options: true,
+            ..KindRelevance::NONE
+        },
+        RunConfigurationKind::Compound => KindRelevance::NONE,
+        RunConfigurationKind::HvigorTask => KindRelevance {
+            module: true,
+            product: true,
+            target: true,
+            build_target: true,
+            mode: true,
+            environment: true,
+            before_launch: true,
+            build_flags: true,
+            sanitizers: true,
+            ..KindRelevance::NONE
+        },
+        RunConfigurationKind::Plugin => KindRelevance {
+            module: true,
+            product: true,
+            target: true,
+            build_target: true,
+            mode: true,
+            environment: true,
+            before_launch: true,
+            build_flags: true,
+            output_activation: true,
+            ..KindRelevance::NONE
+        },
+    }
+}
+
+pub(crate) fn tab_available(kind: RunConfigurationKind, tab: usize) -> bool {
+    let relevance = kind_relevance(kind);
+    match tab {
+        0 => true,
+        1 => relevance.debugger_tab(),
+        2 => relevance.multi_deploy,
+        3 => relevance.diagnostics_tab(),
+        _ => false,
+    }
+}
+
 /// A run configuration that can be chosen as the target of a Before-Launch
 /// "Run Another Configuration" step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,15 +417,17 @@ impl Editor {
 }
 
 pub(crate) fn install_flags_active(config: &RunConfiguration) -> bool {
-    config.target == BuildTarget::Hap && config.deployment != Deployment::LaunchOnly
+    kind_relevance(config.kind).deployment
+        && config.target == BuildTarget::Hap
+        && config.deployment != Deployment::LaunchOnly
 }
 
 pub(crate) fn launch_flags_active(config: &RunConfiguration) -> bool {
-    config.supports_auto_webview()
+    kind_relevance(config.kind).deployment && config.supports_auto_webview()
 }
 
 fn environment_active(config: &RunConfiguration) -> bool {
-    !matches!(config.target, BuildTarget::ArkUiX(_))
+    kind_relevance(config.kind).environment && !matches!(config.target, BuildTarget::ArkUiX(_))
 }
 
 fn targets_for(module: &ModuleInfo, product: &str) -> Vec<String> {
@@ -649,6 +797,11 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     request_for(s, active(s), task)
 }
 
+/// Whether the configuration's own signed-output choice applies to its kind.
+pub(super) fn config_sign(config: &RunConfiguration) -> bool {
+    kind_relevance(config.kind).sign && config.sign
+}
+
 pub(super) fn request_for<S: WorkspaceView + ?Sized>(
     s: &S,
     c: &RunConfiguration,
@@ -656,7 +809,12 @@ pub(super) fn request_for<S: WorkspaceView + ?Sized>(
 ) -> BuildRequest {
     let project = s.project();
     let toolchain = s.toolchain();
-    let backend = c.build_backend.unwrap_or(toolchain.build_backend);
+    let relevance = kind_relevance(c.kind);
+    let backend = if relevance.build_backend {
+        c.build_backend.unwrap_or(toolchain.build_backend)
+    } else {
+        toolchain.build_backend
+    };
     let native = !matches!(c.target, BuildTarget::ArkUiX(_));
     BuildRequest {
         workspace_root: project.root.clone(),
@@ -670,12 +828,15 @@ pub(super) fn request_for<S: WorkspaceView + ?Sized>(
         target_name: c.target_name.clone(),
         target: Some(c.target),
         build_mode: c.build_mode.clone(),
-        sign: c.sign
-            || (!matches!(c.target, BuildTarget::ArkUiX(_))
-                && product(s, c).is_some_and(|p| p.sign_on_build)),
+        sign: config_sign(c) || (native && product(s, c).is_some_and(|p| p.sign_on_build)),
         extra_args: {
-            let mut args = c.extra_args.clone();
-            if native && backend == open_deveco_core::BuildBackend::Hvigor {
+            let mut args = if relevance.build_flags {
+                c.extra_args.clone()
+            } else {
+                Vec::new()
+            };
+            if relevance.build_flags && native && backend == open_deveco_core::BuildBackend::Hvigor
+            {
                 let prefs = s.hvigor_preferences();
                 if prefs.offline && !args.iter().any(|a| a == "--offline") {
                     args.push("--offline".into());
@@ -697,11 +858,21 @@ pub(super) fn request_for<S: WorkspaceView + ?Sized>(
         package_registry: s.package_registry().map(str::to_owned),
         package_proxy: s.package_proxy().map(str::to_owned),
         task,
-        environment: c.environment.clone(),
-        sanitizer: if native { c.sanitizer } else { None },
-        binxo: native && c.binxo,
-        debug_line: c.debug_line && c.supports_debug_line(toolchain.build_backend),
-        black_coverage: native && c.black_coverage,
+        environment: if relevance.environment {
+            c.environment.clone()
+        } else {
+            Vec::new()
+        },
+        sanitizer: if native && relevance.sanitizers {
+            c.sanitizer
+        } else {
+            None
+        },
+        binxo: native && relevance.sanitizers && c.binxo,
+        debug_line: relevance.debug_line
+            && c.debug_line
+            && c.supports_debug_line(toolchain.build_backend),
+        black_coverage: native && relevance.sanitizers && c.black_coverage,
         memory: s.memory().clone(),
     }
 }
@@ -1427,13 +1598,27 @@ pub(crate) fn error() -> Option<String> {
 }
 
 pub(crate) fn active_tab() -> usize {
-    state().with(|s| s.profile_editor.as_ref().map_or(0, |e| e.tab))
+    state().with(|s| {
+        s.profile_editor.as_ref().map_or(0, |e| {
+            let kind = e
+                .rows
+                .get(e.selected)
+                .map_or(RunConfigurationKind::App, |row| row.config.kind);
+            if tab_available(kind, e.tab) { e.tab } else { 0 }
+        })
+    })
 }
 
 pub(crate) fn select_tab(tab: usize) {
     state().update(|s| {
         if let Some(e) = &mut s.profile_editor {
-            e.tab = tab;
+            let kind = e
+                .rows
+                .get(e.selected)
+                .map_or(RunConfigurationKind::App, |row| row.config.kind);
+            if tab_available(kind, tab) {
+                e.tab = tab;
+            }
         }
     });
 }
@@ -2400,6 +2585,24 @@ pub(crate) fn set(field: Field, value: &str) {
     })
 }
 
+fn variant_valid_for(
+    project: &ProjectInfo,
+    c: &RunConfiguration,
+    relevance: KindRelevance,
+) -> bool {
+    if project.modules.is_empty() || (!relevance.module && !relevance.product && !relevance.target)
+    {
+        return true;
+    }
+    if relevance.product && !project.products.iter().any(|p| p.name == c.product_name) {
+        return false;
+    }
+    let Some(module) = project.modules.iter().find(|m| m.name == c.module_name) else {
+        return !relevance.module;
+    };
+    !relevance.target || targets_for(module, &c.product_name).contains(&c.target_name)
+}
+
 fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, ValidationError> {
     let mut items = Vec::<RunConfiguration>::new();
     for (i, row) in e.rows.iter().enumerate() {
@@ -2412,21 +2615,19 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, Valid
                 key: "run_config.invalid_name",
             });
         }
-        if !project.modules.is_empty()
-            && (!project.products.iter().any(|p| p.name == c.product_name)
-                || !project.modules.iter().any(|m| {
-                    m.name == c.module_name
-                        && targets_for(m, &c.product_name).contains(&c.target_name)
-                }))
-        {
+        let relevance = kind_relevance(c.kind);
+        if !variant_valid_for(project, &c, relevance) {
             return Err(ValidationError {
                 row: i,
                 field: ValidationField::Variant,
                 key: "run_config.invalid_variant",
             });
         }
-        retain_deployable(project, &mut c);
-        if !c.specified_ability
+        if relevance.multi_deploy {
+            retain_deployable(project, &mut c);
+        }
+        if relevance.deployment
+            && !c.specified_ability
             && let Some(ability) = project
                 .modules
                 .iter()
@@ -2463,15 +2664,17 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, Valid
                     key: "run_config.invalid_environment",
                 });
             }
-        } else {
+        } else if matches!(c.target, BuildTarget::ArkUiX(_)) {
             c.environment.clone_from(&row.saved_environment);
         }
-        c.extra_args = shell_words::split(&row.build_flags).map_err(|_| ValidationError {
-            row: i,
-            field: ValidationField::BuildFlags,
-            key: "run_config.invalid_build_args",
-        })?;
-        if c.debugger != open_deveco_core::DebuggerType::ArkTs {
+        if relevance.build_flags {
+            c.extra_args = shell_words::split(&row.build_flags).map_err(|_| ValidationError {
+                row: i,
+                field: ValidationField::BuildFlags,
+                key: "run_config.invalid_build_args",
+            })?;
+        }
+        if relevance.debug_options && c.debugger != open_deveco_core::DebuggerType::ArkTs {
             c.lldb_port = row
                 .port
                 .parse::<u16>()
@@ -2514,6 +2717,9 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, Valid
 
 fn validate_before_launch_references(items: &[RunConfiguration]) -> Result<(), ValidationError> {
     for (row, config) in items.iter().enumerate() {
+        if !kind_relevance(config.kind).before_launch {
+            continue;
+        }
         for step in &config.before_launch {
             let open_deveco_core::BeforeLaunchStep::RunConfiguration { name } = step else {
                 continue;
@@ -2548,6 +2754,9 @@ fn validate_before_launch_references(items: &[RunConfiguration]) -> Result<(), V
         let Some(config) = items.iter().find(|item| item.name == name) else {
             return false;
         };
+        if !kind_relevance(config.kind).before_launch {
+            return false;
+        }
         stack.push(name.to_owned());
         for step in &config.before_launch {
             if let open_deveco_core::BeforeLaunchStep::RunConfiguration { name: next } = step
@@ -2560,7 +2769,9 @@ fn validate_before_launch_references(items: &[RunConfiguration]) -> Result<(), V
         false
     }
     for (row, config) in items.iter().enumerate() {
-        if has_cycle(items, &config.name, &mut Vec::new()) {
+        if kind_relevance(config.kind).before_launch
+            && has_cycle(items, &config.name, &mut Vec::new())
+        {
             return Err(ValidationError {
                 row,
                 field: ValidationField::BeforeLaunch,
@@ -2584,10 +2795,17 @@ pub(crate) fn apply(finish: bool) -> bool {
         s.profile_editor.as_ref().map(|e| {
             let profiles = collect(e, &s.project)?;
             if let Some(index) = profiles.items.iter().position(|cfg| {
-                cfg.binxo
+                let relevance = kind_relevance(cfg.kind);
+                let backend = if relevance.build_backend {
+                    cfg.build_backend.unwrap_or(s.toolchain.build_backend)
+                } else {
+                    s.toolchain.build_backend
+                };
+                relevance.sanitizers
+                    && cfg.binxo
                     && !matches!(cfg.target, BuildTarget::ArkUiX(_))
-                    && cfg.build_backend.unwrap_or(s.toolchain.build_backend)
-                        == open_deveco_core::BuildBackend::Hvigor
+                    && (cfg.kind == RunConfigurationKind::HvigorTask
+                        || backend == open_deveco_core::BuildBackend::Hvigor)
                     && cfg.sanitizer != Some(open_deveco_core::Sanitizer::HardwareAddress)
             }) {
                 return Err(ValidationError {
@@ -3279,6 +3497,335 @@ mod tests {
         );
         assert_eq!(editor.rows[0].install_flags, "'bad-install");
         assert_eq!(editor.rows[0].launch_flags, "'bad-launch");
+    }
+
+    fn kind_test_project() -> ProjectInfo {
+        let module = |name: &str, kind: ModuleKind| ModuleInfo {
+            name: name.into(),
+            kind,
+            root: format!("demo/{name}").into(),
+            targets: vec![open_deveco_core::ModuleTargetInfo {
+                name: "default".into(),
+                apply_to_products: vec!["default".into()],
+            }],
+            abilities: vec!["EntryAbility".into()],
+            device_types: vec!["phone".into()],
+        };
+        ProjectInfo {
+            arkui_x: None,
+            name: "Demo".into(),
+            root: "demo".into(),
+            bundle_name: Some("com.example.demo".into()),
+            modules: vec![
+                module("entry", ModuleKind::Entry),
+                module("feature", ModuleKind::Feature),
+            ],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                bundle_name: Some("com.example.demo".into()),
+                ..Default::default()
+            }],
+            build_modes: vec!["debug".into(), "release".into()],
+        }
+    }
+
+    #[test]
+    fn kind_switches_skip_hidden_validation_and_preserve_application_fields() {
+        use open_deveco_core::{BuildMode, DebuggerType, Sanitizer};
+        let project = kind_test_project();
+        let saved = RunConfiguration {
+            name: "entry".into(),
+            kind: RunConfigurationKind::App,
+            module_name: "entry".into(),
+            product_name: "default".into(),
+            target_name: "default".into(),
+            build_mode: BuildMode::Debug,
+            target: BuildTarget::Hap,
+            sign: true,
+            extra_args: vec!["--custom".into()],
+            environment: vec![("APP_ENV".into(), "1".into())],
+            deployment: Deployment::InstallAndLaunch,
+            auto_webview: true,
+            multi_deploy: true,
+            deploy_modules: vec!["feature".into()],
+            install_args: vec!["-g".into()],
+            launch_args: vec!["--ps".into(), "env".into(), "prod".into()],
+            specified_ability: true,
+            ability_name: "EntryAbility".into(),
+            debugger: DebuggerType::Native,
+            lldb_port: 4321,
+            sanitizer: Some(Sanitizer::Address),
+            black_coverage: true,
+            before_launch: vec![open_deveco_core::BeforeLaunchStep::SyncProject],
+            sync_before_build: true,
+            activate_output: true,
+            show_before_launch: true,
+            allow_multiple: true,
+            ..Default::default()
+        };
+        let mut editor = Editor::new(vec![saved.clone().into()], 0);
+
+        // Attach hides install, launch and build options; hidden invalid draft
+        // strings do not block applying, and application values stay intact.
+        editor.rows[0].config.kind = RunConfigurationKind::Attach;
+        editor.rows[0].install_flags = "'bad-install".into();
+        editor.rows[0].launch_flags = "'bad-launch".into();
+        editor.rows[0].build_flags = "'bad-build".into();
+        editor.rows[0].config.environment = vec![("APP_ENV".into(), "custom".into())];
+        editor.rows[0].config.before_launch =
+            vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Ghost".into(),
+            }];
+        let attach = collect(&editor, &project)
+            .expect("attach skips hidden application fields")
+            .items
+            .remove(0);
+        assert_eq!(attach.kind, RunConfigurationKind::Attach);
+        assert!(attach.sign);
+        assert_eq!(attach.install_args, saved.install_args);
+        assert_eq!(attach.launch_args, saved.launch_args);
+        assert_eq!(attach.extra_args, saved.extra_args);
+        assert_eq!(
+            attach.environment,
+            vec![("APP_ENV".into(), "custom".into())]
+        );
+        assert_eq!(attach.ability_name, "EntryAbility");
+        assert_eq!(attach.deploy_modules, vec!["feature"]);
+        assert_eq!(
+            attach.before_launch,
+            vec![open_deveco_core::BeforeLaunchStep::RunConfiguration {
+                name: "Ghost".into(),
+            }]
+        );
+        assert_eq!(attach.lldb_port, 4321);
+        assert_eq!(attach.debugger, DebuggerType::Native);
+        assert!(attach.auto_webview);
+
+        // Compound owns only its target list, so variant, flags, port,
+        // environment and before-launch validation are skipped while values
+        // are preserved.
+        editor.rows[0].config.kind = RunConfigurationKind::Compound;
+        editor.rows[0].config.module_name = "missing".into();
+        editor.rows[0].config.product_name = "missing".into();
+        editor.rows[0].config.target_name = "missing".into();
+        editor.rows[0].port = "not-a-port".into();
+        editor.rows[0].config.environment = vec![("bad key".into(), "x".into())];
+        let compound = collect(&editor, &project)
+            .expect("compound skips application validation")
+            .items
+            .remove(0);
+        assert_eq!(compound.module_name, "missing");
+        assert_eq!(compound.product_name, "missing");
+        assert_eq!(compound.target_name, "missing");
+        assert_eq!(compound.lldb_port, 4321);
+        assert_eq!(compound.environment, vec![("bad key".into(), "x".into())]);
+        assert!(compound.sign);
+        assert_eq!(compound.install_args, saved.install_args);
+        assert_eq!(compound.extra_args, saved.extra_args);
+        assert_eq!(compound.deploy_modules, saved.deploy_modules);
+        assert_eq!(compound.before_launch.len(), 1);
+
+        // Hvigor Task validates and parses its build flags, environment and
+        // before-launch references, but skips launch/install flags, port and
+        // sign.
+        editor.rows[0].config.kind = RunConfigurationKind::HvigorTask;
+        editor.rows[0].config.before_launch = saved.before_launch.clone();
+        editor.rows[0].config.module_name = "entry".into();
+        editor.rows[0].config.product_name = "default".into();
+        editor.rows[0].config.target_name = "default".into();
+        editor.rows[0].config.environment = vec![("TASK_ENV".into(), "1".into())];
+        editor.rows[0].build_flags = "--task-flag".into();
+        editor.rows[0].install_flags = "'bad-install".into();
+        editor.rows[0].launch_flags = "'bad-launch".into();
+        let task = collect(&editor, &project)
+            .expect("hvigor task skips hidden application validation")
+            .items
+            .remove(0);
+        assert_eq!(task.extra_args, vec!["--task-flag"]);
+        assert_eq!(task.environment, vec![("TASK_ENV".into(), "1".into())]);
+        assert_eq!(task.install_args, saved.install_args);
+        assert_eq!(task.launch_args, saved.launch_args);
+        assert_eq!(task.lldb_port, 4321);
+        assert!(task.sign);
+
+        // Plugin configurations keep plugin fields and build flags while
+        // skipping application install/launch and debugger validation.
+        editor.rows[0].config.kind = RunConfigurationKind::Plugin;
+        editor.rows[0].config.plugin_type = "demo.missing".into();
+        editor.rows[0].config.environment = vec![("PLUGIN_ENV".into(), "1".into())];
+        editor.rows[0].build_flags = "--plugin-flag".into();
+        editor.rows[0].install_flags = "'bad-install".into();
+        editor.rows[0].launch_flags = "'bad-launch".into();
+        editor.rows[0].port = "not-a-port".into();
+        let plugin = collect(&editor, &project)
+            .expect("plugin skips hidden application validation")
+            .items
+            .remove(0);
+        assert_eq!(plugin.extra_args, vec!["--plugin-flag"]);
+        assert_eq!(plugin.environment, vec![("PLUGIN_ENV".into(), "1".into())]);
+        assert_eq!(plugin.install_args, saved.install_args);
+        assert_eq!(plugin.launch_args, saved.launch_args);
+        assert_eq!(plugin.lldb_port, 4321);
+        assert!(plugin.sign);
+
+        // Tests use module/product/filter only; target and build fields stay
+        // untouched for a later switch back to an application kind.
+        editor.rows[0].config.kind = RunConfigurationKind::LocalTest;
+        editor.rows[0].config.target_name = "missing".into();
+        editor.rows[0].config.environment = vec![("bad key".into(), "x".into())];
+        editor.rows[0].build_flags = "'bad-build".into();
+        editor.rows[0].port = "not-a-port".into();
+        let test = collect(&editor, &project)
+            .expect("test skips hidden target and build validation")
+            .items
+            .remove(0);
+        assert_eq!(test.target_name, "missing");
+        assert_eq!(test.extra_args, saved.extra_args);
+        assert_eq!(test.lldb_port, 4321);
+        assert_eq!(test.environment, vec![("bad key".into(), "x".into())]);
+
+        // Returning to App restores application validation and keeps values.
+        editor.rows[0].config.kind = RunConfigurationKind::App;
+        editor.rows[0].config.target_name = "default".into();
+        editor.rows[0].config.environment = vec![("APP_ENV".into(), "custom".into())];
+        editor.rows[0].port = "4321".into();
+        editor.rows[0].install_flags = "'bad-install".into();
+        editor.rows[0].launch_flags = "'bad-launch".into();
+        editor.rows[0].build_flags = "'bad-build".into();
+        assert_eq!(
+            collect(&editor, &project).unwrap_err().field,
+            ValidationField::InstallFlags
+        );
+        editor.rows[0].install_flags = "-u 100".into();
+        editor.rows[0].launch_flags = "--ps a b".into();
+        editor.rows[0].config.environment = vec![("bad key".into(), "1".into())];
+        assert_eq!(
+            collect(&editor, &project).unwrap_err().field,
+            ValidationField::EnvironmentKey(0)
+        );
+        editor.rows[0].config.environment = vec![("APP_ENV".into(), "custom".into())];
+        editor.rows[0].build_flags = "--app2".into();
+        let app = collect(&editor, &project)
+            .expect("app validates its own fields again")
+            .items
+            .remove(0);
+        assert_eq!(app.kind, RunConfigurationKind::App);
+        assert_eq!(app.install_args, vec!["-u", "100"]);
+        assert_eq!(app.launch_args, vec!["--ps", "a", "b"]);
+        assert_eq!(app.extra_args, vec!["--app2"]);
+        assert_eq!(app.environment, vec![("APP_ENV".into(), "custom".into())]);
+        assert!(app.sign);
+        assert_eq!(app.ability_name, "EntryAbility");
+        assert_eq!(app.deploy_modules, vec!["feature"]);
+        assert_eq!(app.lldb_port, 4321);
+        assert_eq!(app.before_launch, saved.before_launch);
+    }
+
+    #[test]
+    fn kind_requests_ignore_hidden_application_fields_and_tabs_match_kinds() {
+        use open_deveco_core::{BuildBackend, DebuggerType, Sanitizer};
+        let mut s = IdeState {
+            project: kind_test_project(),
+            ..Default::default()
+        };
+        s.toolchain.build_backend = BuildBackend::Hvigor;
+        s.preferences.developer_tools.hvigor.offline = false;
+        s.preferences.developer_tools.hvigor.log_level = None;
+        let app = RunConfiguration {
+            name: "app".into(),
+            kind: RunConfigurationKind::App,
+            module_name: "entry".into(),
+            product_name: "default".into(),
+            target_name: "default".into(),
+            sign: true,
+            build_backend: None,
+            extra_args: vec!["--custom".into()],
+            environment: vec![("APP_ENV".into(), "1".into())],
+            debug_line: true,
+            sanitizer: Some(Sanitizer::Address),
+            black_coverage: true,
+            debugger: DebuggerType::Native,
+            ..Default::default()
+        };
+        let app_req = request_for(&s, &app, BuildTask::Build);
+        assert!(app_req.sign);
+        assert_eq!(app_req.toolchain.build_backend, BuildBackend::Hvigor);
+        assert_eq!(app_req.extra_args, vec!["--custom"]);
+        assert_eq!(app_req.environment, vec![("APP_ENV".into(), "1".into())]);
+        assert_eq!(app_req.sanitizer, Some(Sanitizer::Address));
+        assert!(app_req.black_coverage);
+        assert!(app_req.debug_line);
+
+        let for_kind = |kind: RunConfigurationKind| RunConfiguration {
+            kind,
+            build_backend: Some(BuildBackend::Arkdown),
+            ..app.clone()
+        };
+
+        let hvigor = request_for(
+            &s,
+            &for_kind(RunConfigurationKind::HvigorTask),
+            BuildTask::Build,
+        );
+        assert!(!hvigor.sign);
+        assert_eq!(hvigor.toolchain.build_backend, BuildBackend::Hvigor);
+        assert_eq!(hvigor.extra_args, vec!["--custom"]);
+        assert_eq!(hvigor.environment, vec![("APP_ENV".into(), "1".into())]);
+        assert_eq!(hvigor.sanitizer, Some(Sanitizer::Address));
+        assert!(hvigor.black_coverage);
+        assert!(!hvigor.debug_line);
+
+        let plugin = request_for(
+            &s,
+            &for_kind(RunConfigurationKind::Plugin),
+            BuildTask::Build,
+        );
+        assert!(!plugin.sign);
+        assert_eq!(plugin.toolchain.build_backend, BuildBackend::Hvigor);
+        assert_eq!(plugin.extra_args, vec!["--custom"]);
+        assert_eq!(plugin.environment, vec![("APP_ENV".into(), "1".into())]);
+        assert_eq!(plugin.sanitizer, None);
+        assert!(!plugin.black_coverage);
+        assert!(!plugin.debug_line);
+
+        for kind in [
+            RunConfigurationKind::Attach,
+            RunConfigurationKind::Compound,
+            RunConfigurationKind::LocalTest,
+            RunConfigurationKind::OhosTest,
+        ] {
+            let req = request_for(&s, &for_kind(kind), BuildTask::Build);
+            assert!(!req.sign, "{kind:?}");
+            assert_eq!(
+                req.toolchain.build_backend,
+                BuildBackend::Hvigor,
+                "{kind:?}"
+            );
+            assert!(req.extra_args.is_empty(), "{kind:?}");
+            assert!(req.environment.is_empty(), "{kind:?}");
+            assert_eq!(req.sanitizer, None, "{kind:?}");
+            assert!(!req.black_coverage, "{kind:?}");
+            assert!(!req.debug_line, "{kind:?}");
+        }
+
+        assert!(tab_available(RunConfigurationKind::App, 1));
+        assert!(tab_available(RunConfigurationKind::App, 2));
+        assert!(tab_available(RunConfigurationKind::App, 3));
+        assert!(tab_available(RunConfigurationKind::Attach, 1));
+        assert!(!tab_available(RunConfigurationKind::Attach, 2));
+        assert!(!tab_available(RunConfigurationKind::Attach, 3));
+        assert!(!tab_available(RunConfigurationKind::Compound, 1));
+        assert!(!tab_available(RunConfigurationKind::Compound, 2));
+        assert!(!tab_available(RunConfigurationKind::Compound, 3));
+        assert!(!tab_available(RunConfigurationKind::HvigorTask, 1));
+        assert!(!tab_available(RunConfigurationKind::HvigorTask, 2));
+        assert!(tab_available(RunConfigurationKind::HvigorTask, 3));
+        assert!(!tab_available(RunConfigurationKind::Plugin, 1));
+        assert!(!tab_available(RunConfigurationKind::Plugin, 2));
+        assert!(!tab_available(RunConfigurationKind::Plugin, 3));
+        assert!(tab_available(RunConfigurationKind::LocalTest, 1));
+        assert!(!tab_available(RunConfigurationKind::LocalTest, 2));
+        assert!(!tab_available(RunConfigurationKind::LocalTest, 3));
     }
 
     #[test]

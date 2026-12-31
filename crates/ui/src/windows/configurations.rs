@@ -259,10 +259,19 @@ fn details() -> impl IntoElement {
                                 }),
                         ),
                 )
-                .child(option_checkbox(
-                    "run_config.multiple",
-                    || profiles::draft().config.allow_multiple,
-                    |v| profiles::update(|d| d.config.allow_multiple = v),
+                .child(when(
+                    || {
+                        let config = profiles::draft().config;
+                        profiles::kind_relevance(config.kind).allow_multiple
+                            && config.deployment != Deployment::InstallOnly
+                    },
+                    || {
+                        option_checkbox(
+                            "run_config.multiple",
+                            || profiles::draft().config.allow_multiple,
+                            |v| profiles::update(|d| d.config.allow_multiple = v),
+                        )
+                    },
                 ))
                 .child(option_checkbox(
                     "run_config.share",
@@ -280,34 +289,47 @@ fn details() -> impl IntoElement {
                 .items_center()
                 .border_b_1()
                 .border_color(|| theme().border)
-                .children(tabs.into_iter().enumerate().map(move |(index, key)| {
-                    let current = move || selected() == index;
-                    button()
-                        .test_id(key)
-                        .flex_shrink_0()
-                        .max_w(relative(1.))
-                        .selected(current)
-                        .on_press(move || profiles::select_tab(index))
-                        .cursor_pointer()
-                        .h(px(36.))
-                        .px_2p5()
+                .child(dynamic(move || {
+                    let kind = profiles::draft().config.kind;
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .justify_center()
-                        .border_b(px(2.))
-                        .border_color(move || {
-                            if current() {
-                                theme().ring
-                            } else {
-                                AdaptiveColor::TRANSPARENT
-                            }
-                        })
-                        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
-                        .child(
-                            text(tr(key))
-                                .text_size(px(13.))
-                                .text_color(|| theme().foreground),
+                        .children(
+                            tabs.into_iter()
+                                .enumerate()
+                                .filter(move |(index, _)| profiles::tab_available(kind, *index))
+                                .map(move |(index, key)| {
+                                    let current = move || selected() == index;
+                                    button()
+                                        .test_id(key)
+                                        .flex_shrink_0()
+                                        .max_w(relative(1.))
+                                        .selected(current)
+                                        .on_press(move || profiles::select_tab(index))
+                                        .cursor_pointer()
+                                        .h(px(36.))
+                                        .px_2p5()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_b(px(2.))
+                                        .border_color(move || {
+                                            if current() {
+                                                theme().ring
+                                            } else {
+                                                AdaptiveColor::TRANSPARENT
+                                            }
+                                        })
+                                        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
+                                        .child(
+                                            text(tr(key))
+                                                .text_size(px(13.))
+                                                .text_color(|| theme().foreground),
+                                        )
+                                        .into_element()
+                                }),
                         )
-                        .into_element()
                 })),
         )
         .child(when(move || selected() == 0, || page(pages::general())))
@@ -2029,6 +2051,273 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn KindSpecificConfigHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        untracked(|| {
+            let module =
+                |name: &str, kind: open_deveco_core::ModuleKind| open_deveco_core::ModuleInfo {
+                    name: name.into(),
+                    kind,
+                    root: format!("demo/{name}").into(),
+                    targets: vec![open_deveco_core::ModuleTargetInfo {
+                        name: "default".into(),
+                        apply_to_products: vec!["default".into()],
+                    }],
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: vec!["phone".into()],
+                };
+            let project = open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: "demo".into(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: vec![
+                    module("entry", open_deveco_core::ModuleKind::Entry),
+                    module("feature", open_deveco_core::ModuleKind::Feature),
+                ],
+                products: vec![open_deveco_core::ProductInfo {
+                    name: "default".into(),
+                    bundle_name: Some("com.example.demo".into()),
+                    ..Default::default()
+                }],
+                build_modes: vec!["debug".into(), "release".into()],
+            };
+            let entry = open_deveco_core::RunConfiguration {
+                name: "entry".into(),
+                kind: open_deveco_core::RunConfigurationKind::App,
+                module_name: "entry".into(),
+                product_name: "default".into(),
+                target_name: "default".into(),
+                build_mode: open_deveco_core::BuildMode::Debug,
+                target: BuildTarget::Hap,
+                sign: true,
+                extra_args: vec!["--app".into()],
+                environment: vec![("APP_KEY".into(), "1".into())],
+                deployment: Deployment::InstallAndLaunch,
+                auto_webview: true,
+                multi_deploy: true,
+                install_args: vec!["-g".into()],
+                launch_args: vec!["--ps".into(), "env".into(), "prod".into()],
+                specified_ability: true,
+                ability_name: "EntryAbility".into(),
+                debugger: open_deveco_core::DebuggerType::Native,
+                lldb_port: 4321,
+                show_globals: true,
+                multi_thread_check: true,
+                enhanced_error: true,
+                black_coverage: true,
+                before_launch: vec![open_deveco_core::BeforeLaunchStep::SyncProject],
+                sync_before_build: true,
+                activate_output: true,
+                show_before_launch: true,
+                allow_multiple: true,
+                ..Default::default()
+            };
+            let feature = open_deveco_core::RunConfiguration {
+                name: "feature".into(),
+                module_name: "feature".into(),
+                product_name: "default".into(),
+                target_name: "default".into(),
+                ..Default::default()
+            };
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![entry, feature],
+                    active: 0,
+                },
+            );
+            profiles::open();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(profiles::is_open, content))
+    }
+
+    #[test]
+    fn kind_switch_shows_relevant_controls_tabs_and_preserves_app_values() -> Result<(), String> {
+        let (_guard, _saved) = install_memory_project();
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<KindSpecificConfigHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1000.), px(1700.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:run-config-install-flags")?;
+        app.wait_for("id:run-config-launch-flags")?;
+        app.wait_for("id:run-config-auto-webview")?;
+        app.wait_for("id:run-config-sign")?;
+        app.wait_for("id:run_config.deploy")?;
+        app.wait_for("id:run_config.ability")?;
+        app.wait_for("id:run_config.module")?;
+        app.wait_for("id:run_config.product")?;
+        app.wait_for("id:run_config.target")?;
+        app.wait_for("id:run_config.mode")?;
+        for tab in [
+            "id:run_config.debugger",
+            "id:run_config.multi",
+            "id:run_config.diagnostics",
+        ] {
+            app.wait_for(tab)?;
+        }
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-g")
+        );
+        assert_eq!(
+            app.screen().input_text("id:run-config-launch-flags")?,
+            Some("--ps env prod")
+        );
+        assert_eq!(
+            app.screen().input_text("id:run-config-build-flags")?,
+            Some("--app")
+        );
+
+        // Attach shows only process, shared product and debugger pages.
+        app.press("id:run-config-kind-Attach")?;
+        app.wait_for("id:run-config-attach-process")?;
+        for hidden in [
+            "id:run-config-install-flags",
+            "id:run-config-launch-flags",
+            "id:run-config-auto-webview",
+            "id:run-config-sign",
+            "id:run-config-build-flags",
+            "id:run_config.deploy",
+            "id:run_config.ability",
+            "id:run_config.module",
+            "id:run_config.target",
+            "id:run_config.mode",
+            "id:before-launch-add",
+        ] {
+            app.wait_for_gone(hidden, gone)?;
+        }
+        app.wait_for("id:run_config.show_before_launch")?;
+        app.wait_for("id:run_config.product")?;
+        app.wait_for("id:run_config.debugger")?;
+        app.wait_for_gone("id:run_config.multi", gone)?;
+        app.wait_for_gone("id:run_config.diagnostics", gone)?;
+        app.type_text("id:run-config-attach-process", "com.example.worker")?;
+        app.press("id:run_config.debugger")?;
+        app.wait_for("id:run_config.port")?;
+        assert_eq!(app.screen().input_text("id:run_config.port")?, Some("4321"));
+        app.press("id:run_config.general")?;
+        app.wait_for("id:run-config-attach-process")?;
+
+        // Compound has only its target list and the general tab.
+        app.press("id:run-config-kind-Compound")?;
+        app.wait_for("Configurations to Launch")?;
+        for hidden in [
+            "id:run-config-attach-process",
+            "id:run-config-install-flags",
+            "id:run-config-launch-flags",
+            "id:run-config-auto-webview",
+            "id:run-config-sign",
+            "id:run-config-build-flags",
+            "id:run_config.deploy",
+            "id:run_config.ability",
+            "id:run_config.module",
+            "id:run_config.product",
+            "id:run_config.target",
+            "id:run_config.mode",
+            "id:run_config.debugger",
+            "id:run_config.multi",
+            "id:run_config.diagnostics",
+            "id:before-launch-add",
+        ] {
+            app.wait_for_gone(hidden, gone)?;
+        }
+        app.wait_for("id:run_config.show_before_launch")?;
+
+        // Hvigor Task keeps build identity, options, environment and
+        // diagnostics, but drops deployment, launch and debugger controls.
+        app.press("id:run-config-kind-HvigorTask")?;
+        app.wait_for("id:run-config-hvigor-task")?;
+        for hidden in [
+            "id:run-config-install-flags",
+            "id:run-config-launch-flags",
+            "id:run-config-auto-webview",
+            "id:run-config-sign",
+            "id:run_config.deploy",
+            "id:run_config.ability",
+            "id:run_config.debugger",
+            "id:run_config.multi",
+        ] {
+            app.wait_for_gone(hidden, gone)?;
+        }
+        for shown in [
+            "id:run_config.module",
+            "id:run_config.product",
+            "id:run_config.target",
+            "id:run_config.mode",
+            "id:run-config-build-flags",
+            "id:run_config.diagnostics",
+            "id:before-launch-add",
+        ] {
+            app.wait_for(shown)?;
+        }
+        app.type_text("id:run-config-hvigor-task", "assembleHap")?;
+        app.press("id:run_config.diagnostics")?;
+        app.wait_for("Runtime Sanitization")?;
+        app.wait_for("Black Coverage")?;
+        app.wait_for_gone("Ark Runtime Check", gone)?;
+        app.press("id:run_config.general")?;
+        app.wait_for("id:run-config-hvigor-task")?;
+
+        // Returning to App restores the application form and draft values.
+        app.press("id:run-config-kind-App")?;
+        app.wait_for("id:run-config-install-flags")?;
+        for shown in [
+            "id:run-config-launch-flags",
+            "id:run-config-auto-webview",
+            "id:run-config-sign",
+            "id:run_config.deploy",
+            "id:run_config.ability",
+            "id:run_config.module",
+            "id:run_config.product",
+            "id:run_config.target",
+            "id:run_config.mode",
+            "id:run_config.debugger",
+            "id:run_config.multi",
+            "id:run_config.diagnostics",
+        ] {
+            app.wait_for(shown)?;
+        }
+        app.wait_for_gone("id:run-config-hvigor-task", gone)?;
+        app.wait_for_gone("id:run-config-attach-process", gone)?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-g")
+        );
+        assert_eq!(
+            app.screen().input_text("id:run-config-launch-flags")?,
+            Some("--ps env prod")
+        );
+        assert_eq!(
+            app.screen().input_text("id:run-config-build-flags")?,
+            Some("--app")
+        );
+
+        // Kind-specific draft values also survive switching away and back.
+        app.press("id:run-config-kind-Attach")?;
+        app.wait_for("id:run-config-attach-process")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-attach-process")?,
+            Some("com.example.worker")
+        );
+        app.press("id:run-config-kind-HvigorTask")?;
+        app.wait_for("id:run-config-hvigor-task")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-hvigor-task")?,
+            Some("assembleHap")
+        );
+        Ok(())
+    }
+
     #[test]
     fn focus_output_is_independent_and_persisted_with_activate_off_behavior() -> Result<(), String>
     {
@@ -3160,10 +3449,7 @@ mod tests {
                             "Hvigor Task",
                             open_deveco_core::RunConfigurationKind::HvigorTask,
                         ),
-                        target_configuration(
-                            "Attach",
-                            open_deveco_core::RunConfigurationKind::Attach,
-                        ),
+                        target_configuration("Attach", open_deveco_core::RunConfigurationKind::App),
                     ],
                     active: 2,
                 },
@@ -3178,7 +3464,7 @@ mod tests {
         crate::i18n::init_i18n(LanguageOption::En);
         untracked(|| {
             let mut attach =
-                target_configuration("Attach", open_deveco_core::RunConfigurationKind::Attach);
+                target_configuration("Attach", open_deveco_core::RunConfigurationKind::App);
             attach
                 .before_launch
                 .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
@@ -3205,7 +3491,7 @@ mod tests {
         crate::i18n::init_i18n(LanguageOption::En);
         untracked(|| {
             let mut attach =
-                target_configuration("Attach", open_deveco_core::RunConfigurationKind::Attach);
+                target_configuration("Attach", open_deveco_core::RunConfigurationKind::App);
             attach
                 .before_launch
                 .push(open_deveco_core::BeforeLaunchStep::RunConfiguration {
