@@ -90,13 +90,22 @@ impl Profile {
         }
     }
     pub(super) fn title(&self) -> String {
-        if self.name.is_empty() {
-            nsh_core::t!(
-                "test_configuration.tests_in",
-                target = self.field(self.scope)
-            )
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        let target = self.field(self.scope).trim();
+        if !target.is_empty() {
+            return nsh_core::t!("test_configuration.tests_in", target = target);
+        }
+        let kind = match self.kind {
+            TestKind::LocalTest => "testing.local",
+            TestKind::OhosInstrumentTest => "testing.instrument",
+        };
+        let module = self.module.trim();
+        if module.is_empty() {
+            nsh_core::t!(kind)
         } else {
-            self.name.clone()
+            format!("{module} · {}", nsh_core::t!(kind))
         }
     }
     pub(super) fn field(&self, field: Scope) -> &str {

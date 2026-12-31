@@ -303,7 +303,7 @@
 
 ### 工具窗口与终端
 
-[测试面板](../crates/ui/src/panels/testing.rs) 在底部显示 Hypium 用例树、控制台和覆盖率。行内入口和测试树支持本地与设备测试调试，测试工具栏可导出 HTML 和 JUnit XML。未保存的测试文件仍保留从当前缓冲区解析出的行内入口与 `Run / Debug / Run with Coverage` 操作。[工作区状态](../crates/ui/src/store/testing.rs) 统一接收菜单、工具栏和编辑器行内操作，后台通过 `TestService` 执行[测试任务](module-test.md)。
+[测试面板](../crates/ui/src/panels/testing.rs) 在底部显示 Hypium 用例树、控制台和覆盖率。行内入口和测试树支持本地与设备测试调试，测试工具栏可导出 HTML 和 JUnit XML。未保存的测试文件仍保留从当前缓冲区解析出的行内入口与 `Run / Debug / Run with Coverage` 操作。[工作区状态](../crates/ui/src/store/testing.rs) 统一接收菜单、工具栏和编辑器行内操作，后台通过 `TestService` 执行[测试任务](module-test.md)。 [测试配置窗口](../crates/ui/src/windows/test_configuration.rs) 在未选择目标时以「模块 · 测试类型」作为默认名称，选择包、文件、套件或方法后按目标动态生成；已填写的自定义名称保持不变，Local Test 与 Instrument Test 的草稿分别保留。
 
 首次打开工程时预览器默认收起。点击右侧的预览器图标、`@Entry`/`@Preview` 行号标记或使用「工具」菜单可打开预览器。[预览器](module-preview.md) 的工具栏可切换预览目标、设备形态、源码选取与缩放。通过「配置」管理并排设备。各视口默认独立接收输入与设备设置，可按需开启输入同步。打开组件树或检查器可对照真实画面和运行时属性。底部 PreviewerLog 是独立工具窗口，按视口编号显示输出、失败原因与可跳转的源码或堆栈位置；收起预览或切换右侧工具后日志仍保留，可从工具条、视图菜单或 `Alt+8` 打开。异常堆栈可按帧上下跳转并定位到编辑器行列，无可用帧或处于边界时禁用导航。收起时结束 SDK 会话。
 
