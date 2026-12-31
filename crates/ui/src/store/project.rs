@@ -979,7 +979,7 @@ fn merge_session_files(
 enum LoadStage {
     Failed(LoadFailure),
     Detected {
-        project: ProjectInfo,
+        project: Box<ProjectInfo>,
         folders: Vec<PathBuf>,
     },
     Scanned {
@@ -1146,7 +1146,7 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
             &worker_token,
             generation,
             LoadStage::Detected {
-                project: project.clone(),
+                project: Box::new(project.clone()),
                 folders: folders.clone(),
             },
         ) {
@@ -1375,6 +1375,7 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                             return;
                         }
                         LoadStage::Detected { project, folders } => {
+                            let project = *project;
                             services.plugins.set_workspace(Some(&project.root));
                             services
                                 .plugins
