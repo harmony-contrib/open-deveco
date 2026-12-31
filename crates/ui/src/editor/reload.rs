@@ -1,12 +1,15 @@
 //! Confirmation before reloading an edited buffer from disk with an encoding.
 use crate::{
-    controls::{modal_layer, modal_shell, popup_tabs, primary_button, secondary_button},
+    controls::{
+        destructive_button, modal_layer, modal_shell, popup_tabs, primary_button, secondary_button,
+    },
     i18n::tr,
     plugins::EditorTarget,
     store::format,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
+use open_deveco_core::FileEncoding;
 
 pub(crate) fn is_open() -> bool {
     format::encoding_reload_open()
@@ -28,10 +31,54 @@ fn finish(save: bool) {
     }
 }
 
+fn accept_lossy() {
+    format::accept_lossy_encoding_reload();
+    if !is_open() {
+        restore_editor_focus();
+    }
+}
+
+fn retry_encoding(encoding: FileEncoding) {
+    format::retry_encoding_reload(encoding);
+    if !is_open() {
+        restore_editor_focus();
+    }
+}
+
+fn retry_auto_encoding() {
+    format::retry_auto_encoding_reload();
+    if !is_open() {
+        restore_editor_focus();
+    }
+}
+
+fn choice_test_id(encoding: FileEncoding) -> &'static str {
+    match encoding {
+        FileEncoding::Utf8 => "reload-encoding-choice-utf8",
+        FileEncoding::Utf8Bom => "reload-encoding-choice-utf8-bom",
+        FileEncoding::Gbk => "reload-encoding-choice-gbk",
+        FileEncoding::Gb18030 => "reload-encoding-choice-gb18030",
+        FileEncoding::Utf16Le => "reload-encoding-choice-utf16le",
+        FileEncoding::Utf16Be => "reload-encoding-choice-utf16be",
+        FileEncoding::Iso88591 => "reload-encoding-choice-iso88591",
+    }
+}
+
 pub(crate) fn dialog() -> AnyElement {
-    let Some(prompt) = format::encoding_reload_prompt() else {
-        return view().hidden().into_element();
-    };
+    when(
+        || format::encoding_reload_prompt().is_some_and(|prompt| prompt.mismatch.is_some()),
+        mismatch_dialog,
+    )
+    .otherwise(|| {
+        let Some(prompt) = format::encoding_reload_prompt() else {
+            return view().hidden().into_element();
+        };
+        confirm_dialog(prompt).into_element()
+    })
+    .into_element()
+}
+
+fn confirm_dialog(prompt: format::EncodingReloadPrompt) -> impl IntoElement {
     let save = element_ref();
     let discard = element_ref();
     let cancel_button = element_ref();
@@ -105,7 +152,144 @@ pub(crate) fn dialog() -> AnyElement {
                     ),
             ),
     )
-    .into_element()
+}
+
+fn mismatch_dialog() -> impl IntoElement {
+    let cancel_button = element_ref();
+    let auto_button = element_ref();
+    let choices: Vec<(FileEncoding, ElementRef)> = FileEncoding::ALL
+        .into_iter()
+        .map(|encoding| (encoding, element_ref()))
+        .collect();
+    let lossy_button = element_ref();
+    let mut tabs = vec![cancel_button, auto_button];
+    tabs.extend(choices.iter().map(|(_, slot)| *slot));
+    tabs.push(lossy_button);
+    popup_tabs(tabs);
+    crate::modals::dismiss_on_escape(cancel);
+    // Focus Cancel by default so Return never accepts replacement characters.
+    crate::projects::after_render(move || cancel_button.focus());
+
+    let message = move || {
+        format::encoding_reload_prompt()
+            .and_then(|prompt| {
+                let mismatch = prompt.mismatch?;
+                Some(SharedString::from(
+                    nsh_core::t!(
+                        "editor.reload_encoding_mismatch_message",
+                        file = prompt.file,
+                        encoding = mismatch.encoding.label(),
+                        count = mismatch.loss.replacements
+                    )
+                    .to_string(),
+                ))
+            })
+            .unwrap_or_default()
+    };
+    let detail = move || {
+        format::encoding_reload_prompt()
+            .and_then(|prompt| prompt.mismatch)
+            .map(|mismatch| SharedString::from(mismatch.loss.display_detail(8)))
+            .unwrap_or_default()
+    };
+
+    modal_layer(
+        tr("editor.reload_encoding_mismatch_title"),
+        150,
+        modal_shell(560.)
+            .test_id("reload-encoding-dialog")
+            .child(
+                text(tr("editor.reload_encoding_mismatch_title"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(message)
+                    .test_id("reload-encoding-message")
+                    .text_size(px(13.))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                text(tr("editor.reload_encoding_mismatch_detail"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                scroll().w_full().max_h(px(96.)).child(
+                    view().test_id("reload-encoding-loss").child(
+                        text(detail)
+                            .text_size(px(12.5))
+                            .text_color(|| theme().foreground),
+                    ),
+                ),
+            )
+            .child(
+                text(tr("editor.reload_encoding_mismatch_hint"))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(when(
+                || format::encoding_reload_prompt().is_some_and(|prompt| prompt.error.is_some()),
+                || {
+                    text(|| {
+                        format::encoding_reload_prompt()
+                            .and_then(|prompt| prompt.error)
+                            .unwrap_or_default()
+                    })
+                    .test_id("reload-encoding-error")
+                    .text_size(px(12.5))
+                    .text_color(|| theme().destructive)
+                },
+            ))
+            .child(
+                text(tr("editor.reload_encoding_mismatch_choose"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .items_center()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        secondary_button(tr("inline.auto"), retry_auto_encoding)
+                            .element_ref(&auto_button)
+                            .test_id("reload-encoding-choice-auto"),
+                    )
+                    .children(choices.into_iter().map(|(encoding, slot)| {
+                        secondary_button(encoding.label(), move || retry_encoding(encoding))
+                            .element_ref(&slot)
+                            .test_id(choice_test_id(encoding))
+                    })),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .items_center()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(view().flex_1())
+                    .child(
+                        secondary_button(tr("modals.cancel"), cancel)
+                            .element_ref(&cancel_button)
+                            .test_id("reload-encoding-cancel"),
+                    )
+                    .child(
+                        destructive_button(
+                            tr("editor.reload_encoding_mismatch_lossy"),
+                            accept_lossy,
+                        )
+                        .element_ref(&lossy_button)
+                        .test_id("reload-encoding-lossy"),
+                    ),
+            ),
+    )
 }
 
 #[cfg(test)]
@@ -142,6 +326,13 @@ mod tests {
         );
         if let Some(prompt) = format::encoding_reload_prompt() {
             flags.push_str(&format!(" Err={}", prompt.error.is_some()));
+            if let Some(mismatch) = prompt.mismatch {
+                flags.push_str(&format!(
+                    " Loss={} Enc={}",
+                    mismatch.loss.replacements,
+                    mismatch.encoding.label()
+                ));
+            }
         }
         flags
     }
@@ -225,6 +416,15 @@ mod tests {
                             );
                         }
                     }))
+                    .child(crate::controls::secondary_button(
+                        "Write Disk Invalid",
+                        || {
+                            if let Some(path) = store::active_file_path() {
+                                let _ =
+                                    std::fs::write(path, [0xFFu8, 0xCC, 0xFF, 0x41, 0x42, 0x43]);
+                            }
+                        },
+                    ))
                     .child(crate::controls::secondary_button("Reload GBK", || {
                         store::format::reload_with_encoding(open_deveco_core::FileEncoding::Gbk);
                     }))
@@ -283,6 +483,11 @@ mod tests {
             .child(view().test_id("reload-status").child(text(move || {
                 format!("Status=[{}]", store::status_message())
             })))
+            .child(
+                view()
+                    .test_id("reload-status")
+                    .child(text(store::status_message)),
+            )
             .child(
                 view()
                     .flex_1()
@@ -526,12 +731,17 @@ mod tests {
         );
         app.wait_for("id:reload-encoding-save")?;
         app.press("id:reload-encoding-save")?;
-        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
-        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        // Saving wrote UTF-16 bytes, so reloading as UTF-8 must warn; choosing
+        // UTF-16 again reloads the saved content losslessly.
+        app.wait_for("id:reload-encoding-loss")?;
         assert_eq!(
             std::fs::read(&ctx.a).unwrap(),
             store::format::encode_bytes("EDIT\n", open_deveco_core::FileEncoding::Utf16Le).unwrap()
         );
+        app.press("id:reload-encoding-choice-utf16le")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-16 LE Open=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
 
         // The other tab stays clean; clean auto detection reloads without a prompt.
         app.press("Open B")?;
@@ -544,7 +754,7 @@ mod tests {
         app.wait_for("id:reload-p >> P=[磁盘B|]")?;
 
         app.press("Open A")?;
-        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-16 LE Open=false")
     }
 
     fn menu_top(app: &nsh_testing::Headless, selector: &str) -> Result<f32, String> {
@@ -665,6 +875,123 @@ mod tests {
             app.wait_for("id:reload-flags >> Flags D0=false D1=false E=GB18030 Open=false")?;
             app.wait_for("id:reload-p >> P=[磁盘B|]")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_utf8_reload_warns_and_requires_explicit_lossy_choice() -> Result<(), String> {
+        let ReloadUiTest {
+            mut app,
+            ctx,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        let gone = Duration::from_secs(1);
+        let raw = [0xFFu8, 0xCC, 0xFF, 0x41, 0x42, 0x43];
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+
+        app.press("Write Disk Invalid")?;
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.wait_for("0x000000: FF, 0x000001: CC, 0x000002: FF")?;
+        app.wait_for(
+            "id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=true Err=false Loss=3 Enc=UTF-8",
+        )?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        // Cancelling leaves the buffer, dirty state and disk untouched.
+        app.press("id:reload-encoding-cancel")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        // Return activates the focused Cancel button, never lossy reload.
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.wait_for(
+            "id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=true Err=false Loss=3 Enc=UTF-8",
+        )?;
+        app.press_key("return")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[disk|]")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        // Choosing another encoding reloads losslessly without touching disk.
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.press("id:reload-encoding-choice-iso88591")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=ISO-8859-1 Open=false")?;
+        app.wait_for("id:reload-p >> P=[ÿÌÿABC]")?;
+        app.wait_for("id:reload-status >> text:/ISO-8859-1/")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        // Explicit lossy reload shows replacements in the buffer and reports
+        // the loss, while the disk file keeps the original bytes.
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.press("id:reload-encoding-lossy")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[\u{FFFD}\u{FFFD}\u{FFFD}ABC]")?;
+        app.wait_for("id:reload-status >> text:/3 invalid sequence/")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+        Ok(())
+    }
+
+    #[test]
+    fn dirty_mismatch_preserves_edits_until_another_encoding_is_chosen() -> Result<(), String> {
+        let ReloadUiTest {
+            mut app,
+            ctx,
+            _dir,
+            _clear,
+            ..
+        } = start();
+        let gone = Duration::from_secs(1);
+        let raw = [0xFFu8, 0xCC, 0xFF, 0x41, 0x42, 0x43];
+        app.wait_for("id:workspace-editor")?;
+        app.press("Edit A")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+
+        app.press("Write Disk Invalid")?;
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+
+        app.press("id:reload-encoding-discard")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.wait_for(
+            "id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=true Err=false Loss=3 Enc=UTF-8",
+        )?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        app.press("id:reload-encoding-cancel")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=true D1=false E=UTF-8 Open=false")?;
+        app.wait_for("id:reload-p >> P=[EDIT|]")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
+
+        app.press("Reload UTF8")?;
+        app.wait_for("id:reload-encoding-dialog")?;
+        app.press("id:reload-encoding-discard")?;
+        app.wait_for("id:reload-encoding-loss")?;
+        app.press("id:reload-encoding-choice-iso88591")?;
+        app.wait_for_gone("id:reload-encoding-dialog", gone)?;
+        app.wait_for("id:reload-flags >> Flags D0=false D1=false E=ISO-8859-1 Open=false")?;
+        app.wait_for("id:reload-p >> P=[ÿÌÿABC]")?;
+        app.wait_for("id:reload-status >> text:/ISO-8859-1/")?;
+        assert_eq!(std::fs::read(&ctx.a).unwrap(), raw);
         Ok(())
     }
 }
