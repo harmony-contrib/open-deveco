@@ -5,6 +5,7 @@ use nsh_core::prelude::*;
 use open_deveco_core::{CopyrightSettings, CoreResult, EditorHighlightStyle, LintRuleInfo};
 use std::path::PathBuf;
 pub(crate) mod profiles;
+pub(crate) mod rule_docs;
 pub(crate) mod scopes;
 pub(crate) use profiles::{merge_profiles, persist_preferences};
 
@@ -193,6 +194,7 @@ pub(crate) fn begin() {
 pub(crate) fn cancel() {
     local::<Draft<Editor>>().set(Draft::default());
     local::<Draft<Vec<LintRuleInfo>>>().set(Draft::default());
+    rule_docs::reset();
     scopes::reset_selection();
     environment().set(Environment::default());
     if highlighting_changed() {

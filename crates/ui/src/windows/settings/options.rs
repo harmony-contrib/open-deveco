@@ -1,6 +1,7 @@
 mod profiles;
 mod scopes;
 use super::*;
+use crate::controls::rows::Rows;
 use crate::controls::{
     config_menu, config_menu_labelled, config_menu_with_test_id, menu_action, option_checkbox,
 };
@@ -1410,6 +1411,10 @@ fn inspections() -> View {
     }
     profiles::reset_transfer();
     let rules = quality::inspections();
+    let docs = quality::rule_docs::docs();
+    let selection = quality::rule_docs::selection();
+    let rows = Rows::with_alignment(nsh_core::ScrollAlignment::Nearest);
+    let narrow = signal(false);
     let scopes_open: Signal<bool> = signal(false);
     let panel = view()
         .w_full()
@@ -1446,20 +1451,17 @@ fn inspections() -> View {
             .map(|rule| (rule.group.clone(), rule.code.clone()))
             .collect::<Vec<_>>()
     });
-    panel
-        .child(profiles::bar(rules))
-        .child(
-            text_field()
-                .w_full()
-                .test_id("inspections-filter")
-                .placeholder(tr_string("settings.inspections_filter"))
-                .value(move || filter.get())
-                .on_change(move |v: &str| filter.set(v.to_owned())),
-        )
+    let list = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .style_when(move || !narrow.get(), |s| s.flex_1())
         .child(
             view()
                 .w_full()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .pl_1()
@@ -1477,54 +1479,179 @@ fn inspections() -> View {
                         .text_color(|| theme().muted_foreground),
                 ),
         )
-        .child(dynamic(move || {
-            let scope_defs = quality::scopes::current();
-            let needle = filter.get().trim().to_lowercase();
-            let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
-            for (index, (group, code)) in codes.iter().enumerate() {
-                if needle.is_empty()
-                    || code.to_lowercase().contains(&needle)
-                    || group.to_lowercase().contains(&needle)
-                {
-                    groups.entry(group).or_default().push((index, code));
-                }
-            }
-            if groups.is_empty() {
-                return text(tr(if codes.is_empty() {
-                    "settings.inspections_unavailable"
-                } else {
-                    "settings.inspections_empty"
-                }))
-                .text_size(px(12.))
-                .text_color(|| theme().muted_foreground)
-                .into_element();
-            }
-            let mut container = view().w_full().flex_col().gap_3();
-            for (group_name, entries) in groups {
-                let mut card = view()
-                    .w_full()
-                    .p_3()
-                    .flex_col()
-                    .gap_2()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .child(
-                        text(SharedString::from(group_name.to_owned()))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    );
-                for (idx, code) in entries {
-                    card = card.child(inspection_rule(rules, idx, code, &scope_defs, scopes_open));
-                }
-                container = container.child(card);
-            }
-            container.into_element()
-        }))
+        .child(
+            scroll()
+                .test_id("inspections-list")
+                .w_full()
+                .min_w(px(0.))
+                .max_h(px(440.))
+                .child(dynamic(move || {
+                    let scope_defs = quality::scopes::current();
+                    let row_ctx = InspectionRowContext {
+                        rules,
+                        scope_defs: &scope_defs,
+                        rows,
+                        narrow,
+                        selection,
+                    };
+                    let needle = filter.get().trim().to_lowercase();
+                    let mut groups = std::collections::BTreeMap::<&str, Vec<(usize, &str)>>::new();
+                    for (index, (group, code)) in codes.iter().enumerate() {
+                        if needle.is_empty()
+                            || code.to_lowercase().contains(&needle)
+                            || group.to_lowercase().contains(&needle)
+                        {
+                            groups.entry(group).or_default().push((index, code));
+                        }
+                    }
+                    if groups.is_empty() {
+                        return text(tr(if codes.is_empty() {
+                            "settings.inspections_unavailable"
+                        } else {
+                            "settings.inspections_empty"
+                        }))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                        .into_element();
+                    }
+                    let mut container = view().w_full().flex_col().gap_3();
+                    let mut rank = 0usize;
+                    for (group_name, entries) in groups {
+                        let mut card = view()
+                            .w_full()
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().card)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(
+                                text(SharedString::from(group_name.to_owned()))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            );
+                        for (idx, code) in entries {
+                            card =
+                                card.child(inspection_rule(row_ctx, idx, code, scopes_open, rank));
+                            rank += 1;
+                        }
+                        container = container.child(card);
+                    }
+                    container.into_element()
+                })),
+        );
+    let details = view()
+        .w_full()
+        .min_w(px(0.))
+        .style_when(move || !narrow.get(), |s| s.w(px(300.)).flex_shrink_0())
+        .child(
+            scroll()
+                .test_id("inspections.details")
+                .w_full()
+                .min_w(px(0.))
+                .max_h(px(440.))
+                .child(dynamic(move || rule_details(docs, selection))),
+        );
+    panel
+        .child(profiles::bar(rules))
+        .child(
+            text_field()
+                .w_full()
+                .test_id("inspections-filter")
+                .placeholder(tr_string("settings.inspections_filter"))
+                .value(move || filter.get())
+                .on_change(move |v: &str| filter.set(v.to_owned())),
+        )
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_row()
+                .items_start()
+                .gap_3()
+                .on_layout(move |bounds: &Bounds<Points>| narrow.set(bounds.size.width.0 < 600.))
+                .style_when(move || narrow.get(), |s| s.flex_col())
+                .child(list)
+                .child(details),
+        )
         .child(profiles::policy(rules))
         .child(scopes::dialog(scopes_open))
+}
+
+fn rule_details(
+    docs: Signal<quality::rule_docs::RuleDocs>,
+    selection: Signal<quality::rule_docs::RuleSelection>,
+) -> AnyElement {
+    let docs_state = docs.get();
+    let selected = selection.with(|s| s.0.clone());
+    let mut body = view()
+        .w_full()
+        .min_w(px(0.))
+        .p_3()
+        .flex_col()
+        .gap_2()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().card)
+        .child(
+            text(tr("settings.inspections_details_title"))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        );
+    let Some(code) = selected else {
+        return body
+            .child(
+                text(tr("settings.inspections_details_hint"))
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
+                    .whitespace_normal(),
+            )
+            .into_element();
+    };
+    if let Some(doc) = docs_state
+        .items
+        .iter()
+        .find(|doc| doc.matches_code(&code))
+        .cloned()
+    {
+        return body
+            .child(crate::controls::rule_docs::rule_documentation(
+                doc,
+                "inspections.details",
+            ))
+            .into_element();
+    }
+    body = body
+        .child(
+            text(SharedString::from(code))
+                .w_full()
+                .font_family("monospace")
+                .text_size(px(12.))
+                .text_color(|| theme().foreground)
+                .whitespace_normal(),
+        )
+        .child(
+            text(tr("code_linter.docs_unavailable"))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        );
+    if let Some(error) = docs_state.error.clone() {
+        body = body.child(
+            text(error)
+                .w_full()
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        );
+    }
+    body.into_element()
 }
 
 fn highlight_label(style: open_deveco_core::EditorHighlightStyle) -> SharedString {
@@ -1574,13 +1701,29 @@ fn rule_scope_label(index: usize) -> SharedString {
     }
 }
 
-fn inspection_rule(
+#[derive(Clone, Copy)]
+struct InspectionRowContext<'a> {
     rules: Signal<quality::Draft<Vec<LintRuleInfo>>>,
+    scope_defs: &'a [InspectionScope],
+    rows: Rows,
+    narrow: Signal<bool>,
+    selection: Signal<quality::rule_docs::RuleSelection>,
+}
+
+fn inspection_rule(
+    ctx: InspectionRowContext<'_>,
     index: usize,
     code: &str,
-    scope_defs: &[InspectionScope],
     scopes_open: Signal<bool>,
+    rank: usize,
 ) -> View {
+    let InspectionRowContext {
+        rules,
+        scope_defs,
+        rows,
+        narrow,
+        selection,
+    } = ctx;
     use open_deveco_core::DiagnosticSeverity::*;
     use open_deveco_core::EditorHighlightStyle;
     let levels = [
@@ -1594,6 +1737,38 @@ fn inspection_rule(
     let severity_code = rule_code.clone();
     let highlight_code = rule_code.clone();
     let highlight = computed(move || quality::highlight_style(&highlight_code));
+    let active = {
+        let code = code.to_owned();
+        computed(move || selection.with(|s| s.0.as_deref() == Some(code.as_str())))
+    };
+    let anchor = element_ref();
+    let focused = signal(false);
+    let focus_code = code.to_owned();
+    anchor.on_focus_in(move || {
+        focused.set(true);
+        quality::rule_docs::select(&focus_code);
+    });
+    anchor.on_focus_out(move || focused.set(false));
+    rows.bind(move || rank, 1, anchor, || None, || {});
+    let key_code = code.to_owned();
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for key in ["enter", "space"] {
+            let select_code = key_code.clone();
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| quality::rule_docs::select(&select_code),
+            );
+        }
+    });
+    let press_code = code.to_owned();
+    let option_code = code.to_owned();
     let rule_scopes = rules.with_untracked(|d| {
         d.value
             .get(index)
@@ -1671,10 +1846,14 @@ fn inspection_rule(
     );
     view()
         .w_full()
+        .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_2()
         .pl_1()
+        .rounded(px(4.))
+        .style_when(move || narrow.get(), |s| s.flex_wrap())
+        .style_when(move || active.get(), |s| s.bg(|| theme().sidebar_accent))
         .border_l(px(2.))
         .border_color(move || {
             if highlight.get() != EditorHighlightStyle::Default
@@ -1693,19 +1872,60 @@ fn inspection_rule(
         })
         .child(
             view()
+                .flex_row()
+                .items_center()
+                .gap_1()
                 .flex_1()
-                .min_w(px(0.))
-                .child(crate::controls::labeled_checkbox(
-                    move || checkbox_code.clone(),
-                    move || rules.with(|d| d.value.get(index).is_some_and(|r| r.enabled)),
-                    move |checked| {
-                        rules.update(|d| {
-                            if let Some(rule) = d.value.get_mut(index) {
-                                rule.enabled = checked;
-                            }
+                .min_w(px(180.))
+                .child(
+                    crate::controls::indicator_checkbox(
+                        move || checkbox_code.clone(),
+                        move || rules.with(|d| d.value.get(index).is_some_and(|r| r.enabled)),
+                        move |checked| {
+                            rules.update(|d| {
+                                if let Some(rule) = d.value.get_mut(index) {
+                                    rule.enabled = checked;
+                                }
+                            })
+                        },
+                    )
+                    .test_id("inspection.enable"),
+                )
+                .child(
+                    view()
+                        .element_ref(&anchor)
+                        .test_id("inspection.rule")
+                        .role(AccessibilityRole::Option)
+                        .accessible(true)
+                        .label(SharedString::from(option_code))
+                        .accessibility_state(move || AccessibilityState {
+                            selected: active.get(),
+                            ..Default::default()
                         })
-                    },
-                )),
+                        .focusable(true)
+                        .cursor_pointer()
+                        .flex_1()
+                        .min_w(px(100.))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .py_1()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(|| theme().accent.opacity(0.65)))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .on_press_down(move || anchor.focus())
+                        .on_press(move || quality::rule_docs::select(&press_code))
+                        .child(
+                            text(rule_code.clone())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font_family("monospace")
+                                .text_size(px(12.5))
+                                .text_color(|| theme().foreground),
+                        ),
+                ),
         )
         .child(
             view()
@@ -1847,8 +2067,8 @@ mod tests {
     use crate::services::{app_services, set_app_services};
     use nsh_testing::Headless;
     use open_deveco_core::{
-        AppServices, CoreResult, Diagnostic, DiagnosticSeverity, LanguageId, LintRuleInfo,
-        LspService,
+        AppServices, CoreResult, Diagnostic, DiagnosticSeverity, LanguageId, LintRuleDocumentation,
+        LintRuleExample, LintRuleInfo, LspService,
     };
     use std::{
         path::{Path, PathBuf},
@@ -1957,12 +2177,16 @@ mod tests {
         )
     }
 
-    fn fixture() -> Headless {
+    fn fixture_at(width: f32, height: f32) -> Headless {
         Headless::start(nsh_engine::EngineConfig {
-            viewport: nsh_engine::Size::new(px(920.), px(1200.)),
+            viewport: nsh_engine::Size::new(px(width), px(height)),
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<QualityFixture>())
         })
         .expect("Quality settings")
+    }
+
+    fn fixture() -> Headless {
+        fixture_at(920., 1200.)
     }
 
     #[test]
@@ -2551,6 +2775,306 @@ mod tests {
         ui.wait_for("Saved")?;
         let cancelled = state.lock().unwrap().clone();
         assert!(cancelled[0].scopes.is_empty());
+        Ok(())
+    }
+    struct DocServices {
+        rules: Vec<LintRuleInfo>,
+        docs: Vec<LintRuleDocumentation>,
+    }
+
+    impl LspService for DocServices {
+        fn name(&self) -> &'static str {
+            "inspection docs fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn load_lint_rules(&self, _: &Path) -> CoreResult<Vec<LintRuleInfo>> {
+            Ok(self.rules.clone())
+        }
+        fn lint_rule_docs(&self) -> CoreResult<Vec<LintRuleDocumentation>> {
+            Ok(self.docs.clone())
+        }
+    }
+
+    fn doc_rule(code: &str, group: &str, enabled: bool) -> LintRuleInfo {
+        LintRuleInfo {
+            code: code.into(),
+            group: group.into(),
+            enabled,
+            severity: DiagnosticSeverity::Warning,
+            default_enabled: true,
+            default_severity: DiagnosticSeverity::Warning,
+            scopes: Vec::new(),
+        }
+    }
+
+    fn rule_doc(
+        code: &str,
+        title: &str,
+        description: &str,
+        guidance: &str,
+    ) -> LintRuleDocumentation {
+        LintRuleDocumentation {
+            code: code.into(),
+            title: title.into(),
+            group: "ArkTS".into(),
+            default_severity: DiagnosticSeverity::Warning,
+            description: description.into(),
+            guidance: guidance.into(),
+            configuration: format!("rules: {{\n  '{code}': 'warn',\n}}"),
+            aliases: Vec::new(),
+            documentation_url: Some("https://example.invalid/rule".into()),
+            examples: vec![
+                LintRuleExample {
+                    compliant: false,
+                    code: format!("bad({code})"),
+                },
+                LintRuleExample {
+                    compliant: true,
+                    code: format!("good({code})"),
+                },
+            ],
+            fixable: true,
+        }
+    }
+
+    fn install_docs_services(
+        rules: Vec<LintRuleInfo>,
+        docs: Vec<LintRuleDocumentation>,
+    ) -> RestoreServices {
+        let old = app_services();
+        set_app_services(AppServices {
+            lsp: Arc::new(DocServices { rules, docs }),
+            ..old.clone()
+        });
+        RestoreServices(old)
+    }
+
+    #[test]
+    fn inspections_select_row_by_keyboard_and_mouse_updating_docs_without_toggling_enable()
+    -> Result<(), String> {
+        let _restore = install_docs_services(
+            vec![
+                doc_rule("arkts-no-var", "ArkTS", true),
+                doc_rule("@performance/prefer-array-literal", "Performance", true),
+            ],
+            vec![
+                rule_doc(
+                    "arkts-no-var",
+                    "No var declarations",
+                    "var declarations are function scoped.",
+                    "Use let or const instead.",
+                ),
+                rule_doc(
+                    "@performance/prefer-array-literal",
+                    "Prefer array literal",
+                    "new Array is less clear than a literal.",
+                    "Use an array literal.",
+                ),
+            ],
+        );
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections-list")?;
+        ui.wait_for("Select a rule to see its description, fix guidance and examples.")?;
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:inspection.enable >> nth=0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+
+        // Mouse selection focuses the row and updates the linked documentation.
+        ui.press("id:inspection.rule >> nth=0")?;
+        ui.wait_for("No var declarations")?;
+        ui.wait_for("var declarations are function scoped.")?;
+        ui.wait_for("Use let or const instead.")?;
+        ui.wait_for("id:inspections.details.example.noncompliant")?;
+        assert!(ui.screen().selected("id:inspection.rule >> nth=0")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:inspection.enable >> nth=0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        let list = ui
+            .screen()
+            .layout("id:inspections-list")?
+            .ok_or_else(|| "missing inspections list".to_owned())?;
+        let details = ui
+            .screen()
+            .layout("id:inspections.details")?
+            .ok_or_else(|| "missing inspections details".to_owned())?;
+        assert!(
+            details.bounds.left() >= list.bounds.right() - px(0.5),
+            "wide layout should place details beside the list: {:?} {:?}",
+            list.bounds,
+            details.bounds
+        );
+
+        // Keyboard activation confirms the focused row without toggling it.
+        ui.press_key("space")?;
+        ui.wait_for("No var declarations")?;
+        assert!(ui.screen().selected("id:inspection.rule >> nth=0")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:inspection.enable >> nth=0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+
+        // Arrow navigation selects the next row without touching its checkbox.
+        ui.press_key("down")?;
+        ui.wait_for("Prefer array literal")?;
+        ui.wait_for("new Array is less clear than a literal.")?;
+        ui.wait_for("Use an array literal.")?;
+        ui.wait_for_gone("No var declarations", std::time::Duration::from_secs(1))?;
+        assert!(ui.screen().selected("id:inspection.rule >> nth=1")?);
+        assert!(!ui.screen().selected("id:inspection.rule >> nth=0")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:inspection.enable >> nth=0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:inspection.enable >> nth=1")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inspections_selection_preserves_list_scroll_position() -> Result<(), String> {
+        let rules: Vec<_> = (0..26)
+            .map(|index| doc_rule(&format!("arkts-rule-{index:02}"), "ArkTS", true))
+            .collect();
+        let docs: Vec<_> = (0..26)
+            .map(|index| {
+                rule_doc(
+                    &format!("arkts-rule-{index:02}"),
+                    &format!("Rule {index:02}"),
+                    &format!("Description for rule {index:02}."),
+                    &format!("Guidance for rule {index:02}."),
+                )
+            })
+            .collect();
+        let _restore = install_docs_services(rules, docs);
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections-list")?;
+        ui.wait_for("arkts-rule-25")?;
+        let initial = ui
+            .screen()
+            .layout("id:inspection.rule >> nth=8")?
+            .ok_or_else(|| "missing eighth rule".to_owned())?;
+        ui.scroll("id:inspections-list", px(120.))?;
+        let scrolled = ui
+            .screen()
+            .layout("id:inspection.rule >> nth=8")?
+            .ok_or_else(|| "missing scrolled rule".to_owned())?;
+        assert!(
+            scrolled.bounds.top() < initial.bounds.top() - px(1.),
+            "list should scroll before selection: {:?} -> {:?}",
+            initial.bounds,
+            scrolled.bounds
+        );
+        ui.press("id:inspection.rule >> nth=8")?;
+        ui.wait_for("Description for rule 08.")?;
+        let after_mouse = ui
+            .screen()
+            .layout("id:inspection.rule >> nth=8")?
+            .ok_or_else(|| "missing selected rule".to_owned())?;
+        assert!(
+            (after_mouse.bounds.top().0 - scrolled.bounds.top().0).abs() <= 1.0,
+            "mouse selection moved the list: {:?} -> {:?}",
+            scrolled.bounds,
+            after_mouse.bounds
+        );
+        ui.press_key("down")?;
+        ui.wait_for("Description for rule 09.")?;
+        let after_key = ui
+            .screen()
+            .layout("id:inspection.rule >> nth=8")?
+            .ok_or_else(|| "missing scrolled rule after key".to_owned())?;
+        assert!(
+            (after_key.bounds.top().0 - scrolled.bounds.top().0).abs() <= 1.0,
+            "keyboard selection moved the list: {:?} -> {:?}",
+            scrolled.bounds,
+            after_key.bounds
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inspections_details_fall_back_when_rule_documentation_is_absent() -> Result<(), String> {
+        let _restore =
+            install_docs_services(vec![doc_rule("arkts-no-var", "ArkTS", true)], Vec::new());
+        let mut ui = fixture();
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections-list")?;
+        ui.press("id:inspection.rule")?;
+        ui.wait_for("Rule documentation is unavailable for this rule.")?;
+        ui.wait_for("id:inspections.details >> text:arkts-no-var")?;
+        assert_eq!(ui.screen().count("id:inspections.details.open_docs")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn inspections_details_stack_below_rows_in_narrow_windows() -> Result<(), String> {
+        let _restore = install_docs_services(
+            vec![doc_rule("arkts-no-var", "ArkTS", true)],
+            vec![rule_doc(
+                "arkts-no-var",
+                "No var declarations",
+                "var declarations are function scoped.",
+                "Use let or const instead.",
+            )],
+        );
+        let mut ui = fixture_at(560., 900.);
+        ui.wait_for("View inspections")?;
+        ui.press("View inspections")?;
+        ui.wait_for("id:inspections-list")?;
+        ui.press("id:inspection.rule")?;
+        ui.wait_for("var declarations are function scoped.")?;
+        ui.wait_for("Use let or const instead.")?;
+        let list = ui
+            .screen()
+            .layout("id:inspections-list")?
+            .ok_or_else(|| "missing narrow inspections list".to_owned())?;
+        let details = ui
+            .screen()
+            .layout("id:inspections.details")?
+            .ok_or_else(|| "missing narrow inspections details".to_owned())?;
+        assert!(
+            details.bounds.top() >= list.bounds.bottom() - px(0.5),
+            "narrow layout should stack details below the list: {:?} {:?}",
+            list.bounds,
+            details.bounds
+        );
+        assert!(!details.clipped);
+        assert!(
+            details.bounds.right() <= px(560.5),
+            "details overflow the narrow viewport: {:?}",
+            details.bounds
+        );
+        assert!(
+            details.bounds.size.width.0 > 400.,
+            "details should keep a readable full width: {:?}",
+            details.bounds
+        );
         Ok(())
     }
 }
