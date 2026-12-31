@@ -358,7 +358,10 @@ pub(super) fn tab_bar_side(group: impl Into<GroupId>, right: bool) -> impl IntoE
 
 fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElement {
     let tabs = computed(move || store::group_tabs(group));
-    let layout = computed(|| store::editor_pref(|p| p.editor_options.editor_tabs.layout));
+    let layout = computed(move || {
+        let layout = store::editor_pref(|p| p.editor_options.editor_tabs.effective_layout());
+        if vertical { TabsLayout::Scroll } else { layout }
+    });
     let room = signal(0f32);
     let height = signal(40f32);
     let max_title = computed(move || {
@@ -1135,20 +1138,66 @@ mod tests {
         Ok(())
     }
 
-    #[component]
-    fn PositionedTabs() -> impl IntoElement {
+    fn positioned_tabs_fixture(position: open_deveco_core::model::TabPosition) -> impl IntoElement {
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         plugins::initialize();
         store::seed_plugin_editor_arkts("alpha");
         store::quick_preference(|p| {
-            p.editor_options.editor_tabs.position = open_deveco_core::model::TabPosition::Left;
+            let tabs = &mut p.editor_options.editor_tabs;
+            tabs.position = position;
+            tabs.layout = TabsLayout::MultipleRows;
         });
         view()
             .size_full()
             .flex_col()
             .child(crate::editor::editor_pane())
+    }
+
+    #[component]
+    fn PositionedTabs() -> impl IntoElement {
+        positioned_tabs_fixture(open_deveco_core::model::TabPosition::Left)
+    }
+
+    #[component]
+    fn RightPositionedTabs() -> impl IntoElement {
+        positioned_tabs_fixture(open_deveco_core::model::TabPosition::Right)
+    }
+
+    fn assert_vertical_tab_column(app: &mut Headless, side: &str) -> Result<(), String> {
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        let tabs = app.screen().layout("id:editor-tabs")?.unwrap().bounds;
+        let editor = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        match side {
+            "left" => assert!(tabs.right() <= editor.left(), "{tabs:?} {editor:?}"),
+            "right" => assert!(editor.right() <= tabs.left(), "{tabs:?} {editor:?}"),
+            _ => unreachable!(),
+        }
+        let first = app
+            .screen()
+            .layout("id:editor-tab-0")?
+            .ok_or_else(|| "missing first editor tab".to_owned())?
+            .bounds;
+        let second = app
+            .screen()
+            .layout("id:editor-tab-1")?
+            .ok_or_else(|| "missing second editor tab".to_owned())?
+            .bounds;
+        assert!(first.size.width > px(0.) && first.size.height > px(0.));
+        assert!(second.size.width > px(0.) && second.size.height > px(0.));
+        // Legacy MultipleRows must still render one vertical column, not rows.
+        assert!(
+            (first.left().0 - second.left().0).abs() <= 1.0,
+            "vertical tabs are not aligned: {first:?} {second:?}"
+        );
+        assert!(
+            first.bottom() <= second.top() + px(1.0),
+            "vertical tabs are not stacked: {first:?} {second:?}"
+        );
+        Ok(())
     }
 
     #[test]
@@ -1159,11 +1208,19 @@ mod tests {
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("id:workspace-editor")?;
-        let tabs = app.screen().layout("id:editor-tabs")?.unwrap().bounds;
-        let editor = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
-        assert!(tabs.right() <= editor.left());
-        Ok(())
+        assert_vertical_tab_column(&mut app, "left")
+    }
+
+    #[test]
+    fn right_position_uses_a_single_vertical_column_for_legacy_multi_row_layout()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RightPositionedTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        assert_vertical_tab_column(&mut app, "right")
     }
 
     #[component]

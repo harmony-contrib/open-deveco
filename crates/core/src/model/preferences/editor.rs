@@ -209,6 +209,13 @@ pub enum TabPosition {
     Bottom,
     None,
 }
+impl TabPosition {
+    /// Left and Right place the tab strip vertically. Horizontal-only tab
+    /// layout choices do not apply there.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabPolicy {
     #[default]
@@ -236,6 +243,23 @@ pub struct EditorTabs {
     pub full_path: bool,
     pub alphabetical: bool,
     pub preview: bool,
+}
+impl EditorTabs {
+    /// Whether the horizontal tab layout selector applies to the current
+    /// placement.
+    pub fn layout_enabled(self) -> bool {
+        !self.position.is_vertical()
+    }
+
+    /// Layout used for rendering. Vertical strips always render one scrolling
+    /// column; the stored layout is preserved for a later horizontal placement.
+    pub fn effective_layout(self) -> TabsLayout {
+        if self.layout_enabled() {
+            self.layout
+        } else {
+            TabsLayout::Scroll
+        }
+    }
 }
 impl Default for EditorTabs {
     fn default() -> Self {
@@ -576,6 +600,21 @@ mod tests {
         let json = serde_json::to_string(&EditorOptions::default()).unwrap();
         let decoded: EditorOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, EditorOptions::default());
+
+        let mut tabs = EditorTabs {
+            layout: TabsLayout::MultipleRows,
+            position: TabPosition::Left,
+            ..Default::default()
+        };
+        assert!(!tabs.layout_enabled());
+        assert_eq!(tabs.effective_layout(), TabsLayout::Scroll);
+        assert_eq!(tabs.layout, TabsLayout::MultipleRows);
+        tabs.position = TabPosition::Right;
+        assert_eq!(tabs.effective_layout(), TabsLayout::Scroll);
+        tabs.position = TabPosition::Bottom;
+        assert!(tabs.layout_enabled());
+        assert_eq!(tabs.effective_layout(), TabsLayout::MultipleRows);
+        assert_eq!(tabs.layout, TabsLayout::MultipleRows);
     }
 
     #[test]
