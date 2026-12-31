@@ -5923,6 +5923,85 @@ mod tests {
         view().child(text("PowerSaveMenu"))
     }
 
+    #[component]
+    fn SplitterNavigationMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+        ]);
+        store::select_file(0);
+        let window_item = |key: &'static str| {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Window menu item {key}"))
+        };
+        let tab_item = |key: &'static str| {
+            window_item("settings.editor_tabs")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Editor Tabs item {key}"))
+        };
+        let before = window_item("editor.previous_splitter");
+        assert_eq!(before.label, "Go to Previous Splitter");
+        assert!(before.disabled && before.run.is_none());
+        let before_next = tab_item("editor.next_splitter");
+        assert_eq!(before_next.label, "Go to Next Splitter");
+        assert!(before_next.disabled && before_next.run.is_none());
+        assert!(!store::can_cycle_groups());
+        assert!(!(crate::workbench::action("editor.previous_splitter").enabled)());
+        assert!(!(crate::workbench::action("editor.next_splitter").enabled)());
+
+        store::split_and_move_tab(1, store::GroupId::PRIMARY, store::SplitDirection::Right);
+        assert!(store::can_cycle_groups());
+        assert!((crate::workbench::action("editor.previous_splitter").enabled)());
+        assert!((crate::workbench::action("editor.next_splitter").enabled)());
+        let previous = window_item("editor.previous_splitter");
+        let next = tab_item("editor.next_splitter");
+        assert_eq!(previous.label, "Go to Previous Splitter");
+        assert_eq!(next.label, "Go to Next Splitter");
+        assert!(!previous.disabled && previous.run.is_some());
+        assert!(!next.disabled && next.run.is_some());
+        assert_eq!(
+            previous.shortcut.as_deref(),
+            crate::workbench::shortcut("editor.previous_splitter").as_deref()
+        );
+        assert_eq!(
+            next.shortcut.as_deref(),
+            crate::workbench::shortcut("editor.next_splitter").as_deref()
+        );
+        assert_eq!(store::focused_group(), store::GroupId::SPLIT);
+        (previous.run.as_ref().unwrap())();
+        assert_eq!(store::focused_group(), store::GroupId::PRIMARY);
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+        assert_eq!(store::group_tabs(store::GroupId::SPLIT), vec![1]);
+        (next.run.as_ref().unwrap())();
+        assert_eq!(store::focused_group(), store::GroupId::SPLIT);
+        view().child(text("SplitterNavigationMenu"))
+    }
+
+    #[test]
+    fn splitter_navigation_menu_and_actions_disable_with_one_group() -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<SplitterNavigationMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("splitter navigation menu");
+        app.wait_for("SplitterNavigationMenu")?;
+        Ok(())
+    }
+
     #[test]
     fn file_menu_power_save_toggle_is_checkable_searchable_and_persisted() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<PowerSaveMenuHarness>());

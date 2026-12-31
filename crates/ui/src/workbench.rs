@@ -350,6 +350,8 @@ actions! {
         "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::focused_group(), 1);
         "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::focused_group(), -1);
         "editor.reset_font_size", "", "", || editing::available() && store::presentation_controls().reset, store::reset_font_size;
+        "editor.previous_splitter", "mod+alt+left", "mod+alt+left", store::can_cycle_groups, store::focus_previous_group;
+        "editor.next_splitter", "mod+alt+right", "mod+alt+right", store::can_cycle_groups, store::focus_next_group;
         "tabs.project", "alt+1", "mod+shift+e", always, || store::select_left_stripe_tab(LeftToolTab::Project);
         "tabs.bookmarks", "mod+2", "", always, || store::select_left_stripe_tab(LeftToolTab::Bookmarks);
         "tabs.terminal", "alt+f12", "ctrl+`", always, || store::select_bottom_stripe_tab(BottomTab::Terminal);
@@ -1568,6 +1570,39 @@ mod tests {
             .insert("window.maximize_tool".into(), String::new());
         for apple in [false, true] {
             assert!(maximize.keys(&prefs, apple).is_empty());
+        }
+    }
+
+    #[test]
+    fn splitter_navigation_shortcuts_are_configurable() {
+        let previous = action("editor.previous_splitter");
+        let next = action("editor.next_splitter");
+        let mut prefs = KeymapSettings::default();
+        for apple in [false, true] {
+            assert_eq!(previous.keys(&prefs, apple), ["mod+alt+left"]);
+            assert_eq!(next.keys(&prefs, apple), ["mod+alt+right"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("editor.previous_splitter".into(), "ctrl+alt+9".into());
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("editor.next_splitter".into(), "ctrl+alt+0".into());
+        for apple in [false, true] {
+            assert_eq!(previous.keys(&prefs, apple), ["ctrl+alt+9"]);
+            assert_eq!(next.keys(&prefs, apple), ["ctrl+alt+0"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("editor.previous_splitter".into(), String::new());
+        for apple in [false, true] {
+            assert!(previous.keys(&prefs, apple).is_empty());
         }
     }
 

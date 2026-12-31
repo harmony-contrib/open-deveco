@@ -499,6 +499,16 @@ impl Groups {
             Some(ids[pos - 1])
         }
     }
+    /// Adjacent group in visual order, wrapping at either end.
+    pub(super) fn adjacent_group(&self, from: GroupId, forward: bool) -> Option<GroupId> {
+        let ids = self.group_ids();
+        if ids.len() < 2 {
+            return None;
+        }
+        let pos = ids.iter().position(|&id| id == from)?;
+        let offset = if forward { 1 } else { ids.len() - 1 };
+        Some(ids[(pos + offset) % ids.len()])
+    }
     pub(super) fn set_weights(&mut self, path: &[usize], sizes: &[f32]) {
         let sum: f32 = sizes.iter().copied().filter(|s| *s > 0.0).sum();
         if sum <= 0.0 {
@@ -1034,6 +1044,34 @@ pub(crate) fn focus_group(group: impl Into<GroupId>) {
     if state().with_untracked(|s| s.groups.has_group(id) && s.groups.focused != id) {
         state().update(|s| s.change_group(id));
     }
+}
+pub(crate) fn can_cycle_groups() -> bool {
+    state().with(|s| s.groups.leaf_count() > 1)
+}
+pub(crate) fn adjacent_group(forward: bool) -> Option<GroupId> {
+    state().with(|s| s.groups.adjacent_group(s.groups.focused, forward))
+}
+/// Move focus to the next or previous editor group in visual order, wrapping
+/// at the ends. The destination editor receives keyboard focus without
+/// reopening files or moving tabs.
+pub(crate) fn focus_adjacent_group(forward: bool) -> bool {
+    let Some(target) = adjacent_group(forward) else {
+        return false;
+    };
+    state().update(|s| s.change_group(target));
+    crate::projects::after_render(move || {
+        crate::plugins::EditorTarget::from_group(target).focus_source();
+    });
+    true
+}
+pub(crate) fn cycle_group(forward: bool) -> bool {
+    focus_adjacent_group(forward)
+}
+pub(crate) fn focus_next_group() {
+    let _ = cycle_group(true);
+}
+pub(crate) fn focus_previous_group() {
+    let _ = cycle_group(false);
 }
 pub(crate) fn focused_file_diagnostics() -> Vec<Diagnostic> {
     active_file_diagnostics()
@@ -1756,5 +1794,93 @@ mod tests {
         assert_eq!(group.active, Some(1));
         assert_eq!(group.cursor, (2, 5));
         assert!(s.groups.contains(GroupId::PRIMARY, 1));
+    }
+
+    #[test]
+    fn splitter_order_wraps_and_keeps_tabs_content_and_cursors_across_groups() {
+        let mut s = seeded();
+        assert_eq!(s.groups.adjacent_group(GroupId::PRIMARY, true), None);
+        assert_eq!(s.groups.adjacent_group(GroupId::PRIMARY, false), None);
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        s.groups.set_weights(&[], &[3.0, 1.0]);
+        s.groups.set_weights(&[1], &[4.0, 1.0]);
+        let ids = vec![GroupId::PRIMARY, right, down];
+        assert_eq!(s.groups.group_ids(), ids);
+        assert_eq!(s.groups.adjacent_group(GroupId::PRIMARY, true), Some(right));
+        assert_eq!(s.groups.adjacent_group(right, true), Some(down));
+        assert_eq!(s.groups.adjacent_group(down, true), Some(GroupId::PRIMARY));
+        assert_eq!(s.groups.adjacent_group(GroupId::PRIMARY, false), Some(down));
+        assert_eq!(s.groups.adjacent_group(down, false), Some(right));
+        assert_eq!(
+            s.groups.adjacent_group(right, false),
+            Some(GroupId::PRIMARY)
+        );
+
+        s.join_group_appended(1, right);
+        s.groups.primary_excluded.insert(1);
+        s.join_group_appended(3, down);
+        s.groups.primary_excluded.insert(3);
+        s.groups.focused = GroupId::PRIMARY;
+        s.active_file_index = Some(0);
+        s.cursor_line = 0;
+        s.cursor_column = 1;
+        s.editor_cursor_line = 1;
+        s.editor_cursor_col = 2;
+        s.groups.group_mut(GroupId::PRIMARY).unwrap().active = Some(0);
+        s.groups.group_mut(GroupId::PRIMARY).unwrap().cursor = (0, 1);
+        s.groups.group_mut(right).unwrap().active = Some(1);
+        s.groups.group_mut(right).unwrap().cursor = (1, 3);
+        s.groups.group_mut(down).unwrap().active = Some(3);
+        s.groups.group_mut(down).unwrap().cursor = (2, 4);
+        let tabs_before: Vec<_> = ids.iter().map(|&id| s.group_tabs(id)).collect();
+        let open_before = s.open_tabs.clone();
+        let contents_before: Vec<_> = s.files.iter().map(|file| file.content.clone()).collect();
+        let mut visited = Vec::new();
+        for (forward, target, active, cursor) in [
+            (true, right, 1, (1, 3)),
+            (true, down, 3, (2, 4)),
+            (true, GroupId::PRIMARY, 0, (0, 1)),
+            (false, down, 3, (2, 4)),
+            (false, right, 1, (1, 3)),
+            (false, GroupId::PRIMARY, 0, (0, 1)),
+        ] {
+            let next = s.groups.adjacent_group(s.groups.focused, forward).unwrap();
+            assert_eq!(next, target);
+            s.change_group(next);
+            assert_eq!(s.groups.focused, target);
+            assert_eq!(s.active_file_index, Some(active));
+            assert_eq!((s.cursor_line, s.cursor_column), cursor);
+            assert_eq!(s.groups.group_ids(), ids);
+            visited.push(target);
+        }
+        assert_eq!(
+            visited,
+            vec![right, down, GroupId::PRIMARY, down, right, GroupId::PRIMARY]
+        );
+        assert_eq!(s.groups.group_mut(GroupId::PRIMARY).unwrap().cursor, (0, 1));
+        assert_eq!(s.groups.group_mut(right).unwrap().cursor, (1, 3));
+        assert_eq!(s.groups.group_mut(down).unwrap().cursor, (2, 4));
+        assert_eq!(
+            s.groups.group_mut(GroupId::PRIMARY).unwrap().active,
+            Some(0)
+        );
+        assert_eq!(s.groups.group_mut(right).unwrap().active, Some(1));
+        assert_eq!(s.groups.group_mut(down).unwrap().active, Some(3));
+        assert_eq!(
+            ids.iter().map(|&id| s.group_tabs(id)).collect::<Vec<_>>(),
+            tabs_before
+        );
+        assert_eq!(s.open_tabs, open_before);
+        assert_eq!(
+            s.files
+                .iter()
+                .map(|file| file.content.clone())
+                .collect::<Vec<_>>(),
+            contents_before
+        );
     }
 }

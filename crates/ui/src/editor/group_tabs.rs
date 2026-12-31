@@ -1709,6 +1709,251 @@ mod tests {
         split_cycle_shell()
     }
 
+    fn splitter_nav_summary(
+        focus: usize,
+        active: Option<usize>,
+        cursors: [(u32, u32); 3],
+        alpha: &str,
+        bravo: &str,
+    ) -> String {
+        format!(
+            "Nav focus {focus} active {active:?} ids [GroupId(0), GroupId(1), GroupId(2)] tabs [0] [0] [1] cursors {:?} {:?} {:?} A={alpha:?} B={bravo:?} enabled true",
+            cursors[0], cursors[1], cursors[2],
+        )
+    }
+
+    #[component]
+    fn SplitterNavigationHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("A.ets", "alpha\nbeta", false, false),
+            ("B.ets", "bravo", false, false),
+        ]);
+        store::select_file(0);
+        store::split_and_move_tab(1, GroupId::PRIMARY, SplitDirection::Right);
+        store::split_tab_in(0, GroupId::SPLIT, SplitDirection::Down, false);
+        store::move_tab(1, GroupId::SPLIT, GroupId(2), None);
+        store::close_target_tab(GroupId(2), store::TabTarget::File(0));
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::Primary.focus_source();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                splitter_nav_summary(
+                    store::focused_group().index(),
+                    store::active_file_index(),
+                    [
+                        store::pane_cursor(GroupId::PRIMARY),
+                        store::pane_cursor(GroupId::SPLIT),
+                        store::pane_cursor(GroupId(2)),
+                    ],
+                    store::pane_content(GroupId::PRIMARY).as_str(),
+                    store::pane_content(GroupId(2)).as_str(),
+                )
+            }))
+            .child(crate::controls::secondary_button("Resize Splits", || {
+                store::set_split_weights(&[], &[3.0, 1.0]);
+                store::set_split_weights(&[1], &[4.0, 1.0]);
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn splitter_navigation_cycles_nested_groups_and_keeps_selections_and_content()
+    -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SplitterNavigationHarness,
+        >());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1400.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+
+        let alpha = "alpha\nbeta";
+        app.wait_for(&splitter_nav_summary(
+            0,
+            Some(0),
+            [(0, 0), (0, 0), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("id:split-editor")?;
+        app.wait_for("id:pane2-editor")?;
+        app.press("id:editor-tab-0")?;
+
+        // Primary moves its selection in the shared file.
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            0,
+            Some(0),
+            [(0, 1), (0, 0), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+
+        // Next splitter moves real keyboard focus into Split without moving tabs.
+        app.press_key("mod+alt+right")?;
+        app.wait_for(&splitter_nav_summary(
+            1,
+            Some(0),
+            [(0, 1), (0, 0), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press_key("right")?;
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            1,
+            Some(0),
+            [(0, 1), (0, 2), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+
+        // Previous splitter returns to Primary with its own selection intact.
+        app.press_key("mod+alt+left")?;
+        app.wait_for(&splitter_nav_summary(
+            0,
+            Some(0),
+            [(0, 1), (0, 2), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            0,
+            Some(0),
+            [(0, 2), (0, 2), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+
+        // Moving forward again keeps Split's independent selection.
+        app.press_key("mod+alt+right")?;
+        app.wait_for(&splitter_nav_summary(
+            1,
+            Some(0),
+            [(0, 2), (0, 2), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            1,
+            Some(0),
+            [(0, 2), (0, 3), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+
+        // The nested third group owns an independent file.
+        app.press_key("mod+alt+right")?;
+        app.wait_for(&splitter_nav_summary(
+            2,
+            Some(1),
+            [(0, 2), (0, 3), (0, 0)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            2,
+            Some(1),
+            [(0, 2), (0, 3), (0, 1)],
+            alpha,
+            "bravo",
+        ))?;
+
+        // Forward wraps to Primary; backward wraps to the last group. Resizing
+        // the nested splitters keeps the same order and state.
+        app.press_key("mod+alt+right")?;
+        app.wait_for(&splitter_nav_summary(
+            0,
+            Some(0),
+            [(0, 2), (0, 3), (0, 1)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press("Resize Splits")?;
+        app.press_key("mod+alt+left")?;
+        app.wait_for(&splitter_nav_summary(
+            2,
+            Some(1),
+            [(0, 2), (0, 3), (0, 1)],
+            alpha,
+            "bravo",
+        ))?;
+        app.press_key("right")?;
+        app.wait_for(&splitter_nav_summary(
+            2,
+            Some(1),
+            [(0, 2), (0, 3), (0, 2)],
+            alpha,
+            "bravo",
+        ))?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:split-editor-tab-0")?;
+        app.wait_for("id:pane2-editor-tab-1")
+    }
+
+    #[component]
+    fn SingleSplitterNavigationHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[("A.ets", "alpha", false, false)]);
+        store::select_file(0);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::Primary.focus_source();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Single focus {} active {:?} ids {:?} cursors {:?} content {:?} enabled {}",
+                    store::focused_group().index(),
+                    store::active_file_index(),
+                    store::group_ids(),
+                    store::pane_cursor(GroupId::PRIMARY),
+                    store::pane_content(GroupId::PRIMARY).as_str(),
+                    store::can_cycle_groups(),
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn splitter_navigation_is_disabled_with_a_single_group() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SingleSplitterNavigationHarness,
+        >());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        let mut app = Headless::start(config).unwrap();
+        let state = r#"Single focus 0 active Some(0) ids [GroupId(0)] cursors (0, 0) content "alpha" enabled false"#;
+        app.wait_for(state)?;
+        app.wait_for("id:workspace-editor")?;
+        app.press_key("mod+alt+right")?;
+        app.wait_for(state)?;
+        app.press_key("mod+alt+left")?;
+        app.wait_for(state)?;
+        Ok(())
+    }
+
     #[test]
     fn ctrl_tab_preserves_split_membership_and_moves_real_editor_focus_across_themes()
     -> Result<(), String> {

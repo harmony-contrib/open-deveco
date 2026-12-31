@@ -837,6 +837,8 @@ editor:
   increase_font_size: "放大字型大小"
   decrease_font_size: "縮小字型大小"
   reset_font_size: "重設字型大小"
+  previous_splitter: "前往上一個分欄"
+  next_splitter: "前往下一個分欄"
   reopen_tab: "重新開啟已關閉的分頁"
   close_tab: "關閉分頁"
   unsaved: "未儲存的變更"
