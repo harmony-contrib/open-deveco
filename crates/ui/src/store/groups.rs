@@ -56,6 +56,12 @@ impl SplitAxis {
             Self::Vertical => SplitDirection::Down,
         }
     }
+    fn toggled(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
 }
 
 impl From<SplitDirection> for SplitAxis {
@@ -307,6 +313,25 @@ fn rekey_leaf(node: &mut SplitNode, from: GroupId, to: GroupId) {
     }
 }
 
+/// Toggle the orientation of the nearest enclosing split branch of `target`.
+/// Nested layouts only rotate the layer that directly owns the focused leaf;
+/// sibling branches and every leaf's state stay untouched.
+fn toggle_layer_axis(node: &mut SplitNode, target: GroupId) -> bool {
+    let SplitNode::Branch { axis, children, .. } = node else {
+        return false;
+    };
+    if children
+        .iter()
+        .any(|child| matches!(child, SplitNode::Leaf(group) if group.id == target))
+    {
+        *axis = axis.toggled();
+        return true;
+    }
+    children
+        .iter_mut()
+        .any(|child| toggle_layer_axis(child, target))
+}
+
 fn first_leaf(node: &SplitNode) -> Option<GroupId> {
     match node {
         SplitNode::Leaf(group) => Some(group.id),
@@ -466,6 +491,19 @@ impl Groups {
         let leaf = SplitNode::Leaf(EditorGroup::new(id));
         split_node(&mut self.tree, target, SplitAxis::from(direction), &leaf).then_some(id)
     }
+    /// Whether the focused group has a split layer whose orientation can be
+    /// toggled. A single group has nothing to rotate.
+    pub(super) fn can_toggle_orientation(&self) -> bool {
+        self.leaf_count() > 1 && self.has_group(self.focused)
+    }
+    /// Change the orientation of the split layer containing the focused group
+    /// without adding or removing groups. Returns whether an axis changed.
+    pub(super) fn toggle_orientation(&mut self) -> bool {
+        if !self.can_toggle_orientation() {
+            return false;
+        }
+        toggle_layer_axis(&mut self.tree, self.focused)
+    }
     /// Remove a leaf from the tree and return its tabs. A branch with one
     /// remaining child is collapsed automatically.
     pub(super) fn remove_group(&mut self, id: GroupId) -> Option<EditorGroup> {
@@ -589,6 +627,15 @@ impl IdeState {
         } else {
             None
         };
+    }
+    /// Toggle the orientation of the current split layer while keeping group
+    /// identity, tabs, cursors, focus and split weights intact.
+    pub(super) fn toggle_split_orientation(&mut self) -> bool {
+        if !self.groups.toggle_orientation() {
+            return false;
+        }
+        self.reconcile_split_mode();
+        true
     }
     pub(super) fn remember_tab_line(&mut self) {
         if let Some(file) = self.active_file_index.and_then(|i| self.files.get(i))
@@ -1379,6 +1426,144 @@ mod tests {
         s.groups.set_weights(&[], &[3.0, 1.0]);
         assert!((s.groups.weight(&[], 0).unwrap() - 0.75).abs() < 1e-6);
         assert!((s.groups.weight(&[], 1).unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn toggling_orientation_rotates_two_group_split_and_preserves_group_state() {
+        let mut s = seeded();
+        assert!(!s.groups.can_toggle_orientation());
+        assert!(!s.toggle_split_orientation());
+        assert_eq!(s.groups.root_axis(), None);
+
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        assert_eq!(split, GroupId::SPLIT);
+        s.join_group(1, split);
+        s.groups.focused = split;
+        s.groups.set_weights(&[], &[0.7, 0.3]);
+        if let Some(group) = s.groups.group_mut(GroupId::PRIMARY) {
+            group.active = Some(0);
+            group.cursor = (4, 2);
+        }
+        if let Some(group) = s.groups.group_mut(split) {
+            group.active = Some(1);
+            group.cursor = (12, 7);
+        }
+        s.active_file_index = Some(1);
+        s.cursor_line = 12;
+        s.cursor_column = 7;
+        assert!(s.groups.can_toggle_orientation());
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Horizontal));
+
+        assert!(s.toggle_split_orientation());
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, split]);
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Vertical));
+        assert_eq!(s.split_mode, Some(SplitDirection::Down));
+        assert_eq!(s.groups.focused, split);
+        assert_eq!(s.active_file_index, Some(1));
+        assert_eq!((s.cursor_line, s.cursor_column), (12, 7));
+        let primary = s.groups.group(GroupId::PRIMARY).unwrap();
+        assert_eq!((primary.active, primary.cursor), (Some(0), (4, 2)));
+        let secondary = s.groups.group(split).unwrap();
+        assert_eq!((secondary.active, secondary.cursor), (Some(1), (12, 7)));
+        assert_eq!(secondary.tabs, vec![1]);
+        assert!((s.groups.weight(&[], 0).unwrap() - 0.7).abs() < 1e-6);
+        assert!((s.groups.weight(&[], 1).unwrap() - 0.3).abs() < 1e-6);
+
+        assert!(s.toggle_split_orientation());
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, split]);
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Horizontal));
+        assert_eq!(s.split_mode, Some(SplitDirection::Right));
+        assert_eq!(s.groups.focused, split);
+        assert_eq!(s.groups.group(GroupId::PRIMARY).unwrap().cursor, (4, 2));
+        assert_eq!(s.groups.group(split).unwrap().cursor, (12, 7));
+        assert_eq!(s.groups.group(split).unwrap().tabs, vec![1]);
+    }
+
+    #[test]
+    fn nested_orientation_toggles_only_the_current_split_layer() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        s.join_group(1, right);
+        s.join_group(2, down);
+        s.groups.focused = down;
+        if let Some(group) = s.groups.group_mut(down) {
+            group.active = Some(2);
+            group.cursor = (9, 3);
+        }
+        let nested_horizontal = LayoutNode::Branch {
+            axis: SplitAxis::Horizontal,
+            children: vec![
+                LayoutNode::Leaf(GroupId::PRIMARY),
+                LayoutNode::Branch {
+                    axis: SplitAxis::Horizontal,
+                    children: vec![LayoutNode::Leaf(right), LayoutNode::Leaf(down)],
+                },
+            ],
+        };
+        let nested_vertical = LayoutNode::Branch {
+            axis: SplitAxis::Horizontal,
+            children: vec![
+                LayoutNode::Leaf(GroupId::PRIMARY),
+                LayoutNode::Branch {
+                    axis: SplitAxis::Vertical,
+                    children: vec![LayoutNode::Leaf(right), LayoutNode::Leaf(down)],
+                },
+            ],
+        };
+        assert_eq!(s.groups.layout_shape(), nested_vertical);
+
+        // Toggling with focus inside the nested branch rotates only that
+        // branch; the root stays horizontal and every group survives.
+        assert!(s.toggle_split_orientation());
+        assert_eq!(s.groups.layout_shape(), nested_horizontal);
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Horizontal));
+        assert_eq!(s.split_mode, Some(SplitDirection::Right));
+        assert_eq!(s.groups.leaf_count(), 3);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, right, down]);
+        assert_eq!(s.groups.focused, down);
+        assert_eq!(s.groups.group(down).unwrap().cursor, (9, 3));
+        assert!(s.groups.contains(right, 1));
+        assert!(s.groups.contains(down, 2));
+
+        // Focusing another leaf in the same nested layer rotates it back.
+        s.groups.focused = right;
+        assert!(s.toggle_split_orientation());
+        assert_eq!(s.groups.layout_shape(), nested_vertical);
+
+        // Focusing the primary leaf toggles only the root layer and leaves
+        // the nested vertical branch untouched.
+        s.groups.focused = GroupId::PRIMARY;
+        assert!(s.toggle_split_orientation());
+        assert_eq!(
+            s.groups.layout_shape(),
+            LayoutNode::Branch {
+                axis: SplitAxis::Vertical,
+                children: vec![
+                    LayoutNode::Leaf(GroupId::PRIMARY),
+                    LayoutNode::Branch {
+                        axis: SplitAxis::Vertical,
+                        children: vec![LayoutNode::Leaf(right), LayoutNode::Leaf(down)],
+                    },
+                ],
+            }
+        );
+        assert_eq!(s.split_mode, Some(SplitDirection::Down));
+        assert_eq!(s.groups.leaf_count(), 3);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, right, down]);
+        assert_eq!(s.groups.group(down).unwrap().cursor, (9, 3));
+
+        assert!(s.toggle_split_orientation());
+        assert_eq!(s.groups.layout_shape(), nested_vertical);
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Horizontal));
     }
 
     #[test]

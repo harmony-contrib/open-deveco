@@ -846,6 +846,7 @@ editor:
   split_down: "Split Down"
   split_move_right: "Split and Move Right"
   split_move_down: "Split and Move Down"
+  change_splitter_orientation: "Change Splitter Orientation"
   close_split: "Close Split"
   close_group: "Close Group"
   maximize: "Maximize Editor"

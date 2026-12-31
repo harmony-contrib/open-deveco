@@ -409,6 +409,7 @@ actions! {
         "editor.split_move_down", "", "", || document() && store::can_split_active(), || split_move(SplitDirection::Down);
         "editor.close_split", "", "", || store::editor_group_count() > 1, store::close_split;
         "editor.maximize", "", "", store::can_toggle_editor_maximize, store::toggle_editor_maximize;
+        "editor.change_splitter_orientation", "mod+alt+\\", "mod+alt+\\", store::can_change_splitter_orientation, store::change_splitter_orientation;
         "vcs.open", "mod+9", "", always, plugins::vcs::graph::toggle;
         "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;
     }
