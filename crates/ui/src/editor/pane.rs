@@ -103,6 +103,10 @@ pub fn editor_pane() -> impl IntoElement {
             empty_editor,
         ))
         .child(when(super::conflict::is_open, super::conflict::dialog))
+        .child(when(
+            super::encoding_conflict::is_open,
+            super::encoding_conflict::dialog,
+        ))
 }
 
 fn empty_editor() -> impl IntoElement {
@@ -749,6 +753,7 @@ struct ConditionEditors(usize);
 pub(crate) fn condition_open() -> bool {
     crate::projects::local::<ConditionEditors>().with(|open| open.0 != 0)
         || super::conflict::is_open()
+        || super::encoding_conflict::is_open()
 }
 
 fn apply_condition_draft(
@@ -1803,7 +1808,11 @@ mod empty_tests {
             .size_full()
             .flex_col()
             .child(when(
-                || !store::disk_conflict_open() && store::active_file_index().is_none(),
+                || {
+                    !store::disk_conflict_open()
+                        && !store::encoding_conflict_open()
+                        && store::active_file_index().is_none()
+                },
                 super::empty_editor,
             ))
             .child(when(store::navigation::recent_locations_open, || {

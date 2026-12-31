@@ -7,6 +7,7 @@ pub(crate) mod close;
 pub(crate) mod compare;
 pub(crate) mod conflict;
 pub(crate) mod editing;
+pub(crate) mod encoding_conflict;
 pub(crate) mod find;
 pub(crate) mod group_tabs;
 pub(crate) mod gutter;

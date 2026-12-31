@@ -40,7 +40,7 @@ fn finish(save: bool) {
     };
     match plan.complete(save) {
         Ok(()) => pending().set(Pending::default()),
-        Err(_) if crate::store::disk_conflict_open() => {
+        Err(_) if crate::store::disk_conflict_open() || crate::store::encoding_conflict_open() => {
             pending().set(Pending::default());
         }
         Err(message) => pending().update(|s| s.error = message),

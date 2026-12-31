@@ -232,36 +232,97 @@ pub(crate) fn decode_bytes(bytes: &[u8], encoding: FileEncoding) -> String {
         FileEncoding::Iso88591 => bytes.iter().map(|&b| b as char).collect(),
     }
 }
-pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Vec<u8> {
+/// Characters in a document that the selected encoding cannot represent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unencodable {
+    /// Distinct characters in first-appearance order with occurrence counts.
+    pub(crate) chars: Vec<(char, usize)>,
+    /// Total number of characters that cannot be encoded.
+    pub(crate) total: usize,
+}
+
+impl Unencodable {
+    pub(crate) fn display_list(&self, limit: usize) -> String {
+        let mut parts: Vec<String> = self
+            .chars
+            .iter()
+            .take(limit)
+            .map(|(ch, count)| format!("{} (U+{:04X}) ×{count}", ch.escape_debug(), *ch as u32))
+            .collect();
+        if self.chars.len() > limit {
+            parts.push(format!("+{}", self.chars.len() - limit));
+        }
+        parts.join(", ")
+    }
+}
+
+#[derive(Default)]
+struct UnencodableBuilder {
+    chars: Vec<(char, usize)>,
+    total: usize,
+}
+
+impl UnencodableBuilder {
+    fn push(&mut self, ch: char) {
+        self.total += 1;
+        if let Some((_, count)) = self.chars.iter_mut().find(|(c, _)| *c == ch) {
+            *count += 1;
+        } else {
+            self.chars.push((ch, 1));
+        }
+    }
+
+    fn finish(self) -> Option<Unencodable> {
+        (self.total > 0).then_some(Unencodable {
+            chars: self.chars,
+            total: self.total,
+        })
+    }
+}
+
+/// Encode `text` without substituting replacement characters. Returns the
+/// offending characters instead of writing a lossy file.
+pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Result<Vec<u8>, Unencodable> {
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     match encoding {
-        FileEncoding::Utf8 => body.as_bytes().to_vec(),
+        FileEncoding::Utf8 => Ok(body.as_bytes().to_vec()),
         FileEncoding::Utf8Bom => {
             let mut out = Vec::with_capacity(body.len() + 3);
             out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
             out.extend_from_slice(body.as_bytes());
-            out
+            Ok(out)
         }
-        FileEncoding::Gbk => encoding_rs::GBK.encode(body).0.into_owned(),
-        FileEncoding::Gb18030 => encoding_rs::GB18030.encode(body).0.into_owned(),
+        FileEncoding::Gbk => encode_legacy(body, encoding_rs::GBK),
+        FileEncoding::Gb18030 => encode_legacy(body, encoding_rs::GB18030),
         FileEncoding::Utf16Le => {
             let mut out = vec![0xFF, 0xFE];
             for unit in body.encode_utf16() {
                 out.extend_from_slice(&unit.to_le_bytes());
             }
-            out
+            Ok(out)
         }
         FileEncoding::Utf16Be => {
             let mut out = vec![0xFE, 0xFF];
             for unit in body.encode_utf16() {
                 out.extend_from_slice(&unit.to_be_bytes());
             }
-            out
+            Ok(out)
         }
-        FileEncoding::Iso88591 => body
-            .chars()
-            .map(|c| if (c as u32) <= 0xFF { c as u8 } else { b'?' })
-            .collect(),
+        FileEncoding::Iso88591 => {
+            let mut out = Vec::with_capacity(body.len());
+            let mut bad = UnencodableBuilder::default();
+            for ch in body.chars() {
+                if (ch as u32) <= 0xFF {
+                    out.push(ch as u8);
+                } else {
+                    bad.push(ch);
+                }
+            }
+            match bad.finish() {
+                Some(problem) => Err(problem),
+                None => Ok(out),
+            }
+        }
     }
 }
 fn effective_encoding(s: &IdeState, f: &FileEntry) -> FileEncoding {
@@ -285,6 +346,27 @@ fn effective_encoding(s: &IdeState, f: &FileEntry) -> FileEncoding {
     } else {
         FileEncoding::Utf8
     }
+}
+
+fn encode_legacy(
+    body: &str,
+    encoding: &'static encoding_rs::Encoding,
+) -> Result<Vec<u8>, Unencodable> {
+    let (bytes, _, had_unmappable) = encoding.encode(body);
+    if !had_unmappable {
+        return Ok(bytes.into_owned());
+    }
+    let mut bad = UnencodableBuilder::default();
+    let mut buf = [0u8; 4];
+    for ch in body.chars() {
+        if encoding.encode(ch.encode_utf8(&mut buf)).2 {
+            bad.push(ch);
+        }
+    }
+    Err(bad.finish().unwrap_or(Unencodable {
+        chars: Vec::new(),
+        total: 0,
+    }))
 }
 pub(crate) fn encoding() -> FileEncoding {
     state().with(|s| {
@@ -717,6 +799,12 @@ pub(crate) fn toggle_detect_indent() {
     set_detect_indent(!detect_indent_enabled());
 }
 
+pub(super) fn set_encoding(s: &mut IdeState, path: &std::path::Path, encoding: FileEncoding) {
+    let opts = s.formats.entry(path.to_owned()).or_default();
+    opts.encoding = Some(encoding);
+    opts.bom = Some(encoding == FileEncoding::Utf8Bom);
+}
+
 pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
     if let Some(options) = formats.get_mut(path) {
         options.bom = None;
@@ -917,7 +1005,11 @@ mod tests {
     fn detects_decodes_and_encodes_multibyte_encodings() {
         let sample = "你好 Open-DevEco";
         for enc in FileEncoding::ALL {
-            let bytes = encode_bytes(sample, enc);
+            if enc == FileEncoding::Iso88591 {
+                assert!(encode_bytes(sample, enc).is_err());
+                continue;
+            }
+            let bytes = encode_bytes(sample, enc).expect("sample is representable");
             if matches!(
                 enc,
                 FileEncoding::Utf8
@@ -927,16 +1019,41 @@ mod tests {
             ) {
                 assert_eq!(detect_encoding(&bytes), enc);
             }
-            if enc != FileEncoding::Iso88591 {
-                let decoded = decode_bytes(&bytes, enc);
-                assert_eq!(decoded.strip_prefix('\u{feff}').unwrap_or(&decoded), sample);
-            }
+            let decoded = decode_bytes(&bytes, enc);
+            assert_eq!(decoded.strip_prefix('\u{feff}').unwrap_or(&decoded), sample);
         }
-        let gbk = encode_bytes("中文注释", FileEncoding::Gbk);
+        let gbk = encode_bytes("中文注释", FileEncoding::Gbk).unwrap();
         assert_eq!(detect_encoding(&gbk), FileEncoding::Gb18030);
         assert_eq!(decode_bytes(&gbk, FileEncoding::Gbk), "中文注释");
         let latin1 = vec![b'h', b'i', 0xE9];
         assert_eq!(decode_bytes(&latin1, FileEncoding::Iso88591), "hié");
+    }
+
+    #[test]
+    fn iso_8859_1_round_trips_representable_text_and_reports_conflicting_chars() {
+        let latin = "café résumé ÿ";
+        let bytes = encode_bytes(latin, FileEncoding::Iso88591).unwrap();
+        assert_eq!(bytes, b"caf\xE9 r\xE9sum\xE9 \xFF");
+        assert_eq!(decode_bytes(&bytes, FileEncoding::Iso88591), latin);
+
+        let mixed = "café 测试中文 测试";
+        let problem = encode_bytes(mixed, FileEncoding::Iso88591).unwrap_err();
+        assert_eq!(problem.total, 6);
+        assert_eq!(
+            problem.chars,
+            vec![('测', 2), ('试', 2), ('中', 1), ('文', 1)]
+        );
+        let listed = problem.display_list(2);
+        assert!(listed.contains("测 (U+6D4B) ×2"));
+        assert!(listed.contains("试 (U+8BD5) ×2"));
+        assert!(listed.contains("+2"));
+        assert!(!listed.contains('?'));
+
+        // Failing ISO-8859-1 encoding does not destroy the text; UTF-8 keeps
+        // every character for a lossless save/reopen round trip.
+        let bytes = encode_bytes(mixed, FileEncoding::Utf8).unwrap();
+        assert_eq!(decode_bytes(&bytes, FileEncoding::Utf8), mixed);
+        assert_eq!(detect_encoding(&bytes), FileEncoding::Utf8);
     }
 }
 

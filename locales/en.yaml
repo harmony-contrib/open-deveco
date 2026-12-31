@@ -891,6 +891,13 @@ editor:
     compare: "Compare"
     reloaded: "Reloaded from disk: "
 
+  encoding_conflict:
+    title: "Encoding Cannot Represent Text"
+    message: "%{file} contains %{count} character(s) that %{encoding} cannot represent. The file on disk and your unsaved changes were kept."
+    characters: "Unrepresentable characters"
+    save_utf8: "Save as UTF-8"
+    hint: "Saving as UTF-8 is lossless and preserves every character."
+
 tab_menu:
   close_left: "Close Tabs to the Left"
   close_right: "Close Tabs to the Right"
@@ -2273,6 +2280,7 @@ status:
   saved_file: "Saved file: "
   save_file_failed: "Save failed"
   encoding_pending: "Save to write changes"
+  save_encoding_conflict: "Save blocked: %{encoding} cannot represent all characters in %{file}"
   collapsed_all: "Collapsed all folders"
   located_file: "Located file: "
   closed_other_tabs: "Closed other tabs"

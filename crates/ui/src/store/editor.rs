@@ -105,12 +105,28 @@ pub(crate) struct DiskConflict {
     pub(crate) notice: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncodingConflict {
+    pub(crate) path: PathBuf,
+    pub(crate) label: String,
+    pub(crate) encoding: open_deveco_core::FileEncoding,
+    pub(crate) snapshot: SharedString,
+    pub(crate) problem: super::format::Unencodable,
+}
+
+impl EncodingConflict {
+    pub(crate) fn characters_display(&self) -> String {
+        self.problem.display_list(16)
+    }
+}
+
 #[derive(Clone, Default)]
 struct DiskSyncState {
     baselines: std::collections::HashMap<PathBuf, SharedString>,
     conflicts: std::collections::HashMap<PathBuf, SharedString>,
     dismissed_banners: std::collections::HashMap<PathBuf, SharedString>,
     dialog: Option<DiskConflict>,
+    encoding_dialog: Option<EncodingConflict>,
 }
 
 fn disk_sync() -> Option<Signal<DiskSyncState>> {
@@ -148,6 +164,40 @@ pub(crate) fn close_disk_conflict() {
     if let Some(d) = disk_sync() {
         d.update(|d| d.dialog = None);
     }
+}
+
+pub(crate) fn encoding_conflict() -> Option<EncodingConflict> {
+    disk_sync().and_then(|d| d.with(|d| d.encoding_dialog.clone()))
+}
+
+pub(crate) fn encoding_conflict_open() -> bool {
+    disk_sync().is_some_and(|d| d.with(|d| d.encoding_dialog.is_some()))
+}
+
+pub(crate) fn cancel_encoding_conflict() {
+    if let Some(d) = disk_sync() {
+        d.update(|d| d.encoding_dialog = None);
+    }
+}
+
+/// Retry a blocked save with UTF-8, keeping both the on-disk file and the
+/// edited buffer intact until the lossless write actually succeeds.
+pub(crate) fn save_encoding_conflict_as_utf8(path: &Path) {
+    let Some(conflict) = encoding_conflict().filter(|c| c.path == path) else {
+        cancel_encoding_conflict();
+        return;
+    };
+    let Some(idx) =
+        state().with_untracked(|s| s.files.iter().position(|f| f.full_path == conflict.path))
+    else {
+        cancel_encoding_conflict();
+        return;
+    };
+    cancel_encoding_conflict();
+    state().update(|s| {
+        super::format::set_encoding(s, path, open_deveco_core::FileEncoding::Utf8);
+    });
+    write_file_inner(idx, Some(conflict.snapshot), false, false);
 }
 
 pub(crate) fn has_disk_baseline(path: &Path) -> bool {
@@ -242,6 +292,9 @@ pub(super) fn apply_disk_sync_ops(ops: Vec<DiskSyncOp>) {
                     if d.dialog.as_ref().is_some_and(|c| c.path == path) {
                         d.dialog = None;
                     }
+                    if d.encoding_dialog.as_ref().is_some_and(|c| c.path == path) {
+                        d.encoding_dialog = None;
+                    }
                 }
                 DiskSyncOp::Baseline(path, text) => {
                     d.baselines.insert(path.clone(), text);
@@ -267,6 +320,12 @@ pub(super) fn apply_disk_sync_ops(ops: Vec<DiskSyncOp>) {
                     d.dismissed_banners.retain(|path, _| keep.contains(path));
                     if d.dialog.as_ref().is_some_and(|c| !keep.contains(&c.path)) {
                         d.dialog = None;
+                    }
+                    if d.encoding_dialog
+                        .as_ref()
+                        .is_some_and(|c| !keep.contains(&c.path))
+                    {
+                        d.encoding_dialog = None;
                     }
                 }
             }
@@ -549,7 +608,7 @@ pub(crate) fn resolve_disk_conflict_overwrite(path: &Path) {
             });
         }
         crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
-    } else {
+    } else if !encoding_conflict_open() {
         let err = status_message().to_string();
         if let Some(d) = disk_sync() {
             d.update(|d| {
@@ -3064,6 +3123,7 @@ fn write_file_inner(
     let requested = request_snapshot;
     let mut profile = false;
     let mut written = None;
+    let mut encoding_failure: Option<EncodingConflict> = None;
     let services = app_services();
     state().update(|s| {
         if s.files.get(idx).is_none_or(|file| {
@@ -3092,13 +3152,39 @@ fn write_file_inner(
             let Some(content) = file.content.as_ref() else {
                 return;
             };
+            let full_path = file.full_path.clone();
+            let rel_path = file.path.to_string();
             let snapshot = requested.unwrap_or_else(|| content.clone());
-            let res = if !matches!(
+            let encoded = if matches!(
                 encoding,
                 open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
             ) {
-                let bytes = super::format::encode_bytes(snapshot.as_str(), encoding);
-                std::fs::write(&file.full_path, bytes)
+                None
+            } else {
+                match super::format::encode_bytes(snapshot.as_str(), encoding) {
+                    Ok(bytes) => Some(bytes),
+                    Err(problem) => {
+                        let message = nsh_core::t!(
+                            "status.save_encoding_conflict",
+                            encoding = encoding.label(),
+                            file = rel_path
+                        );
+                        s.status_message = StatusText::Custom(message.clone().into());
+                        push_log(s, format!("[fs] {message}"));
+                        log::warn!("Save blocked for {rel_path}: {encoding:?} cannot represent all characters");
+                        encoding_failure = Some(EncodingConflict {
+                            path: full_path,
+                            label: rel_path,
+                            encoding,
+                            snapshot,
+                            problem,
+                        });
+                        return;
+                    }
+                }
+            };
+            let res = if let Some(bytes) = encoded {
+                std::fs::write(&full_path, bytes)
                     .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
             } else if let Some((owner, path)) = tracked {
                 services
@@ -3107,12 +3193,12 @@ fn write_file_inner(
             } else {
                 services
                     .project
-                    .write_project_file(&file.full_path, snapshot.as_str())
+                    .write_project_file(&full_path, snapshot.as_str())
             };
             if res.is_ok() && *content == snapshot {
                 file.dirty = false;
             }
-            (file.full_path.clone(), file.path.clone(), snapshot, res)
+            (full_path, file.path.clone(), snapshot, res)
         };
         match write_res {
             Ok(()) => {
@@ -3154,6 +3240,12 @@ fn write_file_inner(
             }
         }
     });
+    if let Some(conflict) = encoding_failure {
+        if let Some(d) = disk_sync() {
+            d.update(|d| d.encoding_dialog = Some(conflict));
+        }
+        return false;
+    }
     if let Some((path, snapshot, encoding)) = written {
         if has_disk_baseline(&path)
             || read_disk_text_with_encoding(&services, encoding, &path)
@@ -3751,7 +3843,108 @@ pub(crate) fn test_seed_language_files(entries: &[(&str, LanguageId, &str)]) {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
+    use open_deveco_core::{CoreResult, ProjectTreeItem};
     use std::sync::Arc;
+
+    struct DiskProject(std::sync::Mutex<Option<Vec<PathBuf>>>);
+    impl open_deveco_core::ProjectService for DiskProject {
+        fn name(&self) -> &'static str {
+            "disk-conflict-test-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "disk-conflict".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &open_deveco_core::ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(vec![ProjectTreeItem {
+                relative_path: "A.ets".into(),
+                name: "A.ets".into(),
+                parent_relative_path: None,
+                depth: 0,
+                is_dir: false,
+                language: Some(LanguageId::ArkTs),
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
+            }])
+        }
+        fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+            self.0.lock().unwrap().take()
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+    }
 
     #[component]
     fn Rename() -> impl IntoElement {
@@ -4350,113 +4543,8 @@ mod tab_tests {
     fn save_conflict_blocks_overwrite_and_reconciles_reload_overwrite_and_disk_race()
     -> Result<(), String> {
         use crate::services::{app_services, set_app_services};
-        use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId, ProjectTreeItem};
+        use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId};
         use std::sync::{Arc, Mutex};
-
-        struct DiskProject(Mutex<Option<Vec<PathBuf>>>);
-        impl open_deveco_core::ProjectService for DiskProject {
-            fn name(&self) -> &'static str {
-                "disk-conflict-test-project"
-            }
-            fn detect_project(&self, root: &Path) -> CoreResult<open_deveco_core::ProjectInfo> {
-                Ok(open_deveco_core::ProjectInfo {
-                    arkui_x: None,
-                    name: "disk-conflict".into(),
-                    root: root.to_path_buf(),
-                    bundle_name: None,
-                    modules: Vec::new(),
-                    products: Vec::new(),
-                    build_modes: Vec::new(),
-                })
-            }
-            fn list_recent_projects(
-                &self,
-            ) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
-                Ok(Vec::new())
-            }
-            fn save_recent_project(&self, _: &open_deveco_core::ProjectInfo) -> CoreResult<()> {
-                Ok(())
-            }
-            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-                Ok(vec![ProjectTreeItem {
-                    relative_path: "A.ets".into(),
-                    name: "A.ets".into(),
-                    parent_relative_path: None,
-                    depth: 0,
-                    is_dir: false,
-                    language: Some(LanguageId::ArkTs),
-                    directory_role: None,
-                    module_kind: None,
-                    modified_ms: None,
-                }])
-            }
-            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
-                std::fs::read_to_string(path)
-                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
-            }
-            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
-                std::fs::write(path, content)
-                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
-            }
-            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
-                Ok(())
-            }
-            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn index_resources(
-                &self,
-                _: &Path,
-            ) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
-                Ok(Vec::new())
-            }
-            fn extract_outline(
-                &self,
-                _: &Path,
-                _: &str,
-            ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
-                Ok(Vec::new())
-            }
-            fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
-                Ok(Default::default())
-            }
-            fn save_toolchain_settings(
-                &self,
-                _: &open_deveco_core::ToolchainSettings,
-            ) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_log_level(&self) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-            fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
-                Ok(())
-            }
-            fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
-                Ok(Default::default())
-            }
-            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn take_workspace_changed(&self) -> bool {
-                false
-            }
-            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
-                self.0.lock().unwrap().take()
-            }
-            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-        }
 
         #[derive(Default)]
         struct DiskLsp {
@@ -4534,6 +4622,8 @@ mod tab_tests {
             let done = signal(false);
             let ctx = CTX.lock().unwrap().clone().unwrap();
             super::project::open_here(vec![ctx.root]);
+            focus_group(GroupId::PRIMARY);
+            select_file(0);
 
             view()
                 .size_full()
@@ -5073,6 +5163,139 @@ mod tab_tests {
         app.press("id:close-cancel")?;
         app.wait_for_gone("id:close-dirty", std::time::Duration::from_secs(1))?;
         app.wait_for("tabs=[0] dirty=true enc=UTF-16 LE content=alpha\\nbeta\\n")?;
+        Ok(())
+    }
+
+    #[test]
+    fn save_rejects_unrepresentable_iso_8859_1_text_and_utf8_fallback_round_trips()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::AppServices;
+        use std::sync::{Arc, Mutex};
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+        #[derive(Clone)]
+        struct Ctx {
+            root: PathBuf,
+            file: PathBuf,
+        }
+        static CTX: Mutex<Option<Ctx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("A.ets");
+        std::fs::write(&file, "café\n").unwrap();
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            project: Arc::new(DiskProject(Mutex::new(None))),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some(Ctx { root, file });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            super::project::open_here(vec![ctx.root]);
+            focus_group(GroupId::PRIMARY);
+            select_file(0);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Encoding Save Check",
+                    move || {
+                        let file = ctx.file.clone();
+                        // Representable ISO-8859-1 text writes Latin-1 bytes and reopens intact.
+                        update_active_content("café résumé".into());
+                        assert!(is_tab_dirty(0));
+                        super::format::convert_to_encoding(
+                            open_deveco_core::FileEncoding::Iso88591,
+                        );
+                        save_active_file();
+                        assert!(!is_tab_dirty(0));
+                        assert!(!encoding_conflict_open());
+                        assert_eq!(std::fs::read(&file).unwrap(), b"caf\xE9 r\xE9sum\xE9");
+                        super::format::reload_with_encoding(
+                            open_deveco_core::FileEncoding::Iso88591,
+                        );
+                        assert_eq!(active_content().as_str(), "café résumé");
+
+                        // Unrepresentable text blocks before writing, keeping disk and dirty state.
+                        update_active_content("café 中文 中文".into());
+                        super::format::convert_to_encoding(
+                            open_deveco_core::FileEncoding::Iso88591,
+                        );
+                        let before = std::fs::read(&file).unwrap();
+                        save_active_file();
+                        assert_eq!(std::fs::read(&file).unwrap(), before);
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(active_content().as_str(), "café 中文 中文");
+                        let conflict = encoding_conflict().expect("encoding conflict dialog");
+                        assert_eq!(conflict.encoding, open_deveco_core::FileEncoding::Iso88591);
+                        assert_eq!(conflict.problem.total, 4);
+                        assert_eq!(conflict.problem.chars, vec![('中', 2), ('文', 2)]);
+                        assert_eq!(
+                            conflict.characters_display(),
+                            "中 (U+4E2D) ×2, 文 (U+6587) ×2"
+                        );
+                        assert!(status_message().contains("Save blocked"));
+                        assert!(status_message().contains("ISO-8859-1"));
+
+                        // Cancel keeps the file, dirty buffer and selected encoding unchanged.
+                        cancel_encoding_conflict();
+                        assert!(!encoding_conflict_open());
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(std::fs::read(&file).unwrap(), before);
+                        assert_eq!(
+                            super::format::encoding(),
+                            open_deveco_core::FileEncoding::Iso88591
+                        );
+
+                        // Retrying with UTF-8 saves every character losslessly.
+                        save_active_file();
+                        assert!(encoding_conflict_open());
+                        save_encoding_conflict_as_utf8(&file);
+                        assert!(!encoding_conflict_open());
+                        assert!(!is_tab_dirty(0));
+                        assert_eq!(
+                            super::format::encoding(),
+                            open_deveco_core::FileEncoding::Utf8
+                        );
+                        assert_eq!(std::fs::read(&file).unwrap(), "café 中文 中文".as_bytes());
+                        super::format::reload_with_encoding(open_deveco_core::FileEncoding::Utf8);
+                        assert_eq!(active_content().as_str(), "café 中文 中文");
+                        assert_eq!(std::fs::read(&file).unwrap(), "café 中文 中文".as_bytes());
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("encoding-save-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Encoding Save Check")?;
+        app.press("Run Encoding Save Check")?;
+        app.wait_for("encoding-save-ok")?;
         Ok(())
     }
 }
