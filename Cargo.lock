@@ -8363,6 +8363,7 @@ dependencies = [
  "open-deveco-toolchain",
  "oxc_allocator 0.159.0",
  "oxc_ast 0.159.0",
+ "oxc_ast_visit 0.159.0",
  "oxc_formatter",
  "oxc_parser 0.159.0",
  "oxc_semantic 0.159.0",

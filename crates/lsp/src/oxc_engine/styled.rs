@@ -151,6 +151,9 @@ pub(crate) fn format_styled(
         if language == LanguageId::ArkTs {
             formatted = super::arkts_spacing::apply(path, &formatted, style);
         }
+        if scripts {
+            return super::wrapping::apply_wrapping(path, language, &formatted, style);
+        }
         return Ok(formatted);
     }
     if path

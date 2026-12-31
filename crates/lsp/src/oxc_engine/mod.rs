@@ -9,6 +9,7 @@ pub(crate) use format::format_with_options;
 mod arkts_spacing;
 mod sort_imports;
 mod styled;
+mod wrapping;
 pub(crate) use styled::format_styled;
 mod complete;
 mod constants;

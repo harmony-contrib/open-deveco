@@ -8,6 +8,7 @@ use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
 use open_deveco_core::model::{
     AfterClose, CodeStyles, LanguageStyle, TabPolicy, TabPosition, TabsLayout, TrailingComma,
+    WrapStrategy,
 };
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -116,6 +117,20 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.blank_around_field_struct",
             "editor_options.blank_around_method_struct",
             "editor_options.invalid_blank_lines",
+            "editor_options.wrapping",
+            "editor_options.arrays",
+            "editor_options.array_new_line_after_bracket",
+            "editor_options.array_closing_bracket_new_line",
+            "editor_options.array_align_multiline",
+            "editor_options.objects",
+            "editor_options.variable_declarations",
+            "editor_options.es6_import_export",
+            "editor_options.union_intersection_types",
+            "editor_options.union_align",
+            "editor_options.wrap_do_not",
+            "editor_options.wrap_if_necessary",
+            "editor_options.wrap_chop_down",
+            "editor_options.wrap_always",
             "editorconfig.enabled",
             "editorconfig.hint",
             "editor_options.detect_indent",
@@ -231,9 +246,19 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
     get: impl Fn() -> T + Copy + 'static,
     set: impl Fn(T) + Copy + 'static,
 ) -> View {
+    choice_with_id(key, None, values, get, set)
+}
+
+fn choice_with_id<T: Copy + Eq + 'static, const N: usize>(
+    key: &'static str,
+    test_id: Option<&'static str>,
+    values: [(T, &'static str); N],
+    get: impl Fn() -> T + Copy + 'static,
+    set: impl Fn(T) + Copy + 'static,
+) -> View {
     form_row(
         key,
-        config_menu(
+        config_menu_with_test_id(
             Lucide::Settings,
             move || {
                 let selected = get();
@@ -244,6 +269,7 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
                     .1)()
             },
             || px(290.),
+            test_id,
             values
                 .into_iter()
                 .map(|(value, label)| menu_action(tr(label), move || set(value)).into_element())
@@ -477,6 +503,123 @@ fn supports_import_sort(language: LanguageId) -> bool {
 }
 fn supports_blank_lines(language: LanguageId) -> bool {
     matches!(language, LanguageId::ArkTs | LanguageId::TypeScript)
+}
+
+fn supports_wrapping(language: LanguageId) -> bool {
+    matches!(language, LanguageId::ArkTs | LanguageId::TypeScript)
+}
+
+fn strategy_choice(
+    key: &'static str,
+    test_id: &'static str,
+    get: impl Fn() -> WrapStrategy + Copy + 'static,
+    set: impl Fn(WrapStrategy) + Copy + 'static,
+) -> View {
+    choice_with_id(
+        key,
+        Some(test_id),
+        [
+            (WrapStrategy::DoNotWrap, "editor_options.wrap_do_not"),
+            (
+                WrapStrategy::WrapIfNecessary,
+                "editor_options.wrap_if_necessary",
+            ),
+            (
+                WrapStrategy::ChopDownIfLong,
+                "editor_options.wrap_chop_down",
+            ),
+            (WrapStrategy::WrapAlways, "editor_options.wrap_always"),
+        ],
+        get,
+        set,
+    )
+}
+
+fn wrapping_options(selected: fn() -> LanguageId) -> View {
+    let style = move || profile(selected());
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(heading("editor_options.wrapping"))
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_1()
+                .child(strategy_choice(
+                    "editor_options.arrays",
+                    "code_style.arrays",
+                    move || style().array_wrapping.strategy,
+                    move |value| update(selected(), |s| s.array_wrapping.strategy = value),
+                ))
+                .child(option_checkbox(
+                    "editor_options.array_new_line_after_bracket",
+                    move || style().array_wrapping.new_line_after_open_bracket,
+                    move |value| {
+                        update(selected(), |s| {
+                            s.array_wrapping.new_line_after_open_bracket = value
+                        })
+                    },
+                ))
+                .child(option_checkbox(
+                    "editor_options.array_closing_bracket_new_line",
+                    move || style().array_wrapping.closing_bracket_on_new_line,
+                    move |value| {
+                        update(selected(), |s| {
+                            s.array_wrapping.closing_bracket_on_new_line = value
+                        })
+                    },
+                ))
+                .child(option_checkbox(
+                    "editor_options.array_align_multiline",
+                    move || style().array_wrapping.align_when_multiline,
+                    move |value| {
+                        update(selected(), |s| {
+                            s.array_wrapping.align_when_multiline = value
+                        })
+                    },
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_1()
+                .child(strategy_choice(
+                    "editor_options.objects",
+                    "code_style.objects",
+                    move || style().object_wrapping.strategy,
+                    move |value| update(selected(), |s| s.object_wrapping.strategy = value),
+                ))
+                .child(strategy_choice(
+                    "editor_options.variable_declarations",
+                    "code_style.variables",
+                    move || style().variable_wrapping.strategy,
+                    move |value| update(selected(), |s| s.variable_wrapping.strategy = value),
+                ))
+                .child(strategy_choice(
+                    "editor_options.es6_import_export",
+                    "code_style.imports",
+                    move || style().import_wrapping.strategy,
+                    move |value| update(selected(), |s| s.import_wrapping.strategy = value),
+                ))
+                .child(strategy_choice(
+                    "editor_options.union_intersection_types",
+                    "code_style.union",
+                    move || style().union_wrapping.strategy,
+                    move |value| update(selected(), |s| s.union_wrapping.strategy = value),
+                ))
+                .child(option_checkbox(
+                    "editor_options.union_align",
+                    move || style().union_wrapping.align_when_multiline,
+                    move |value| {
+                        update(selected(), |s| {
+                            s.union_wrapping.align_when_multiline = value
+                        })
+                    },
+                )),
+        )
 }
 
 fn style_page() -> View {
@@ -743,7 +886,11 @@ fn style_page() -> View {
         ))
         .child(secondary_button(tr("editor_options.inherit"), move || {
             store::edit_pref(|p| *slot(&mut p.editor_options.code_style, selected()) = None)
-        }));
+        }))
+        .child(when(
+            move || supports_wrapping(selected()),
+            move || wrapping_options(selected),
+        ));
     let preview = view()
         .min_w(px(238.))
         .flex_1()
@@ -831,7 +978,7 @@ fn style_page() -> View {
 
 // Keep the example local. Changing a draft must never invoke the project's
 // formatter or execute an external language tool.
-fn example(language: LanguageId, s: LanguageStyle) -> String {
+fn legacy_script_example(language: LanguageId, s: LanguageStyle) -> String {
     let indent = if s.spaces {
         " ".repeat(s.indent_width as usize)
     } else {
@@ -982,6 +1129,18 @@ fn example(language: LanguageId, s: LanguageStyle) -> String {
     }
     let normalized = open_deveco_core::normalize_blank_lines(&source, &s.blank_line_rules());
     normalized.trim_end_matches('\n').to_owned()
+}
+
+fn example(language: LanguageId, s: LanguageStyle) -> String {
+    if matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
+        let legacy = legacy_script_example(language, s);
+        let wrapping = open_deveco_core::model::code_style_preview(language, s);
+        let combined = format!("{legacy}\n\n{wrapping}");
+        let normalized = open_deveco_core::normalize_blank_lines(&combined, &s.blank_line_rules());
+        normalized.trim_end_matches('\n').to_owned()
+    } else {
+        open_deveco_core::model::code_style_preview(language, s)
+    }
 }
 
 #[cfg(test)]
@@ -1573,6 +1732,33 @@ mod tests {
                     style.keep_blank_lines_in_code, style.blank_lines_after_imports
                 )
             }))
+            .child(text(move || {
+                let style = store::draft_pref(|p| {
+                    p.editor_options
+                        .code_style
+                        .get(language())
+                        .unwrap_or_default()
+                });
+                format!(
+                    "Wrap {:?} {:?} {} {} {}",
+                    style.array_wrapping.strategy,
+                    style.union_wrapping.strategy,
+                    style.array_wrapping.new_line_after_open_bracket,
+                    style.array_wrapping.closing_bracket_on_new_line,
+                    style.union_wrapping.align_when_multiline,
+                )
+            }))
+            .child(text(|| {
+                let arkts =
+                    store::editor_pref(|p| p.editor_options.code_style.arkts.unwrap_or_default());
+                let typescript = store::editor_pref(|p| {
+                    p.editor_options.code_style.typescript.unwrap_or_default()
+                });
+                format!(
+                    "Saved {:?} {:?}",
+                    arkts.array_wrapping.strategy, typescript.union_wrapping.strategy
+                )
+            }))
             .child(
                 view()
                     .w_full()
@@ -1847,5 +2033,209 @@ mod tests {
         ui.press("id:settings-cancel")?;
         ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
         ui.wait_for("Draft ArkTs keep=false single=true")
+    }
+
+    #[test]
+    fn wrapping_rules_change_only_their_own_preview_constructs() {
+        use open_deveco_core::model::{
+            ArrayWrapping, ImportWrapping, ObjectWrapping, UnionIntersectionWrapping,
+            VariableWrapping,
+        };
+        let base = LanguageStyle::default();
+        let array_plain = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                array_wrapping: ArrayWrapping {
+                    strategy: WrapStrategy::DoNotWrap,
+                    ..Default::default()
+                },
+                ..base
+            },
+        );
+        assert!(
+            array_plain.contains("return [{ name: 'HarmonyOS' }, { name: 'OpenHarmony' }"),
+            "{array_plain}"
+        );
+        assert!(
+            array_plain.contains("const config = {\n    name:"),
+            "{array_plain}"
+        );
+        assert!(array_plain.contains("type Result =\n  |"), "{array_plain}");
+
+        let object_plain = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                object_wrapping: ObjectWrapping {
+                    strategy: WrapStrategy::DoNotWrap,
+                },
+                ..base
+            },
+        );
+        assert!(
+            object_plain.contains("const config = { name: 'HarmonyOS'"),
+            "{object_plain}"
+        );
+        assert!(
+            object_plain.contains("return [\n    { name:"),
+            "{object_plain}"
+        );
+        assert!(
+            object_plain.contains("type Result =\n  |"),
+            "{object_plain}"
+        );
+
+        let variables_plain = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                variable_wrapping: VariableWrapping {
+                    strategy: WrapStrategy::DoNotWrap,
+                },
+                ..base
+            },
+        );
+        assert!(
+            variables_plain.contains("let first = 1, second = 2, third = 3, fourth = 4;"),
+            "{variables_plain}"
+        );
+        assert!(
+            variables_plain.contains("const config = {\n    name:"),
+            "{variables_plain}"
+        );
+
+        let imports_wrapped = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                import_wrapping: ImportWrapping {
+                    strategy: WrapStrategy::WrapAlways,
+                },
+                ..base
+            },
+        );
+        assert!(
+            imports_wrapped.contains("import {\n  zeta,\n} from './zeta';"),
+            "{imports_wrapped}"
+        );
+        assert!(
+            imports_wrapped.contains("const config = {\n    name:"),
+            "{imports_wrapped}"
+        );
+
+        let types_plain = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                union_wrapping: UnionIntersectionWrapping {
+                    strategy: WrapStrategy::DoNotWrap,
+                    align_when_multiline: false,
+                },
+                ..base
+            },
+        );
+        assert!(
+            types_plain.contains(
+                "type Result = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'deferred' | 'suspended';"
+            ),
+            "{types_plain}"
+        );
+        assert!(
+            types_plain.contains(
+                "type Combined = Configuration & Environment & Platform & Deployment & Telemetry & Permission & Resource & Lifecycle;"
+            ),
+            "{types_plain}"
+        );
+        assert!(
+            types_plain.contains("return [\n    { name:"),
+            "{types_plain}"
+        );
+
+        let types_aligned = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                union_wrapping: UnionIntersectionWrapping {
+                    strategy: WrapStrategy::WrapAlways,
+                    align_when_multiline: true,
+                },
+                ..base
+            },
+        );
+        assert!(
+            types_aligned.contains("type Result = 'pending'\n"),
+            "{types_aligned}"
+        );
+        let union_line = types_aligned
+            .lines()
+            .find(|line| line.trim_start().starts_with("| 'running'"))
+            .expect("wrapped union member");
+        assert_eq!(union_line.len() - union_line.trim_start().len(), 14);
+        let intersection_line = types_aligned
+            .lines()
+            .find(|line| line.trim_start().starts_with("Environment &"))
+            .expect("wrapped intersection member");
+        assert_eq!(
+            intersection_line.len() - intersection_line.trim_start().len(),
+            16
+        );
+
+        let brackets = example(
+            LanguageId::ArkTs,
+            LanguageStyle {
+                array_wrapping: ArrayWrapping {
+                    strategy: WrapStrategy::WrapAlways,
+                    new_line_after_open_bracket: false,
+                    closing_bracket_on_new_line: false,
+                    align_when_multiline: false,
+                },
+                ..base
+            },
+        );
+        assert!(
+            brackets.contains("return [{ name: 'HarmonyOS' },\n"),
+            "{brackets}"
+        );
+        assert!(brackets.contains("];"), "{brackets}");
+    }
+
+    #[test]
+    fn wrapping_controls_are_script_only_isolated_and_survive_apply() -> Result<(), String> {
+        let mut ui = code_style_flow();
+        ui.wait_for("Cursor 2:3")?;
+        ui.press("id:status-indent")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("Page CodeStyle")?;
+        ui.wait_for("Wrapping and Braces")?;
+        ui.wait_for("Wrap WrapIfNecessary WrapIfNecessary true true false")?;
+        ui.wait_for("Saved WrapIfNecessary WrapIfNecessary")?;
+
+        ui.press("id:code_style.arrays")?;
+        ui.press("Wrap always")?;
+        ui.wait_for("Wrap WrapAlways WrapIfNecessary true true false")?;
+        ui.press("id:code_style.union")?;
+        ui.press("Do not wrap")?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap true true false")?;
+        ui.press("Align")?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap true true true")?;
+        ui.press("New line after '['")?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap false true true")?;
+
+        ui.press("TypeScript")?;
+        ui.wait_for("StyleLang TypeScript")?;
+        ui.wait_for("Wrap WrapIfNecessary WrapIfNecessary true true false")?;
+        ui.press("JSON / JSON5")?;
+        ui.wait_for_gone("Wrapping and Braces", std::time::Duration::from_secs(1))?;
+        ui.press("C/C++")?;
+        ui.wait_for_gone("Wrapping and Braces", std::time::Duration::from_secs(1))?;
+        ui.press("ArkTS")?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap false true true")?;
+
+        ui.press("id:settings-apply")?;
+        ui.wait_for("Saved WrapAlways WrapIfNecessary")?;
+        ui.press("id:settings-cancel")?;
+        ui.wait_for_gone("id:settings-cancel", std::time::Duration::from_secs(1))?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap false true true")?;
+
+        ui.press("id:status-indent")?;
+        ui.press("Configure Indents for ArkTS…")?;
+        ui.wait_for("Wrap WrapAlways DoNotWrap false true true")?;
+        ui.wait_for("Saved WrapAlways WrapIfNecessary")?;
+        Ok(())
     }
 }
