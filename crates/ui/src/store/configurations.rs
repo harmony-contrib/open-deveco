@@ -17,18 +17,91 @@ pub(crate) struct Draft {
     pub install_flags: String,
     pub port: String,
     pub saved_environment: Vec<(String, String)>,
+    /// Legacy sync/clean switches that the user set independently of a listed
+    /// step. Adding a step mirrors its switch on; removing the last matching
+    /// step restores the switch to this value.
+    manual_sync_before_build: bool,
+    manual_clean_before_build: bool,
 }
 
 impl From<RunConfiguration> for Draft {
     fn from(config: RunConfiguration) -> Self {
+        let has_sync_step = config
+            .before_launch
+            .iter()
+            .any(|step| matches!(step, open_deveco_core::BeforeLaunchStep::SyncProject));
+        let has_clean_step = config
+            .before_launch
+            .iter()
+            .any(|step| matches!(step, open_deveco_core::BeforeLaunchStep::CleanBuild));
         Self {
             build_flags: shell_words::join(&config.extra_args),
             install_flags: shell_words::join(&config.install_args),
             port: config.lldb_port.to_string(),
             launch_flags: shell_words::join(&config.launch_args),
             saved_environment: config.environment.clone(),
+            manual_sync_before_build: config.sync_before_build && !has_sync_step,
+            manual_clean_before_build: config.clean_before_build && !has_clean_step,
             config,
         }
+    }
+}
+
+impl Draft {
+    fn has_before_launch_step(
+        &self,
+        matches: impl Fn(&open_deveco_core::BeforeLaunchStep) -> bool,
+    ) -> bool {
+        self.config.before_launch.iter().any(matches)
+    }
+
+    pub(crate) fn set_sync_before_build(&mut self, enabled: bool) {
+        self.config.sync_before_build = enabled;
+        self.manual_sync_before_build = enabled;
+    }
+
+    pub(crate) fn set_clean_before_build(&mut self, enabled: bool) {
+        self.config.clean_before_build = enabled;
+        self.manual_clean_before_build = enabled;
+    }
+
+    /// Append a Before-Launch step. Legacy sync/clean switches mirror the
+    /// listed step while it exists so older execution paths stay consistent.
+    pub(crate) fn push_before_launch_step(&mut self, step: open_deveco_core::BeforeLaunchStep) {
+        use open_deveco_core::BeforeLaunchStep;
+        match &step {
+            BeforeLaunchStep::SyncProject => self.config.sync_before_build = true,
+            BeforeLaunchStep::CleanBuild => self.config.clean_before_build = true,
+            _ => {}
+        }
+        self.config.before_launch.push(step);
+    }
+
+    /// Remove one Before-Launch step and restore a mirrored legacy switch when
+    /// the last equivalent step disappears.
+    pub(crate) fn remove_before_launch_step(&mut self, index: usize) -> bool {
+        use open_deveco_core::BeforeLaunchStep;
+        if index >= self.config.before_launch.len() {
+            return false;
+        }
+        match self.config.before_launch.remove(index) {
+            BeforeLaunchStep::SyncProject
+                if !self.has_before_launch_step(|step| {
+                    matches!(step, BeforeLaunchStep::SyncProject)
+                }) =>
+            {
+                self.config.sync_before_build = self.manual_sync_before_build;
+            }
+            BeforeLaunchStep::CleanBuild
+                if !self.has_before_launch_step(|step| {
+                    matches!(step, BeforeLaunchStep::CleanBuild)
+                }) =>
+            {
+                self.config.clean_before_build = self.manual_clean_before_build;
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -2613,6 +2686,100 @@ mod tests {
             collect(&editor, &s.project).unwrap().items[0].lldb_port,
             65535
         );
+    }
+
+    #[test]
+    fn removing_before_launch_steps_restores_legacy_switch_state() {
+        use open_deveco_core::BeforeLaunchStep;
+        let mut draft = Draft::from(RunConfiguration {
+            name: "entry".into(),
+            ..Default::default()
+        });
+        draft.push_before_launch_step(BeforeLaunchStep::CleanBuild);
+        assert!(draft.config.clean_before_build);
+        assert!(!draft.config.sync_before_build);
+        draft.push_before_launch_step(BeforeLaunchStep::CleanBuild);
+        draft.push_before_launch_step(BeforeLaunchStep::SyncProject);
+        assert_eq!(draft.config.before_launch.len(), 3);
+
+        assert!(draft.remove_before_launch_step(0));
+        assert!(
+            draft.config.clean_before_build,
+            "duplicate clean keeps switch"
+        );
+        assert!(draft.config.sync_before_build);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(!draft.config.clean_before_build, "last clean restores off");
+        assert!(draft.config.sync_before_build);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(!draft.config.sync_before_build, "last sync restores off");
+        assert!(!draft.remove_before_launch_step(0));
+
+        assert!(!draft.config.sync_before_build);
+        assert!(!draft.config.clean_before_build);
+        assert!(draft.config.before_launch.is_empty());
+        assert!(super::super::build::before_launch_steps(&draft.config).is_empty());
+    }
+
+    #[test]
+    fn removing_steps_preserves_manually_enabled_legacy_switches() {
+        use open_deveco_core::BeforeLaunchStep;
+        let mut draft = Draft::from(RunConfiguration {
+            name: "entry".into(),
+            sync_before_build: true,
+            clean_before_build: true,
+            ..Default::default()
+        });
+        draft.push_before_launch_step(BeforeLaunchStep::SyncProject);
+        draft.push_before_launch_step(BeforeLaunchStep::CleanBuild);
+        draft.push_before_launch_step(BeforeLaunchStep::SyncProject);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(draft.config.sync_before_build);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(draft.config.clean_before_build);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(
+            draft.config.sync_before_build,
+            "manual sync switch restored"
+        );
+        assert!(draft.config.clean_before_build, "manual clean switch kept");
+
+        assert_eq!(
+            super::super::build::before_launch_steps(&draft.config),
+            vec![BeforeLaunchStep::SyncProject, BeforeLaunchStep::CleanBuild]
+        );
+    }
+
+    #[test]
+    fn manual_switch_toggles_define_step_removal_result() {
+        use open_deveco_core::BeforeLaunchStep;
+        let mut draft = Draft::from(RunConfiguration {
+            name: "entry".into(),
+            ..Default::default()
+        });
+        draft.set_sync_before_build(true);
+        draft.push_before_launch_step(BeforeLaunchStep::SyncProject);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(draft.config.sync_before_build);
+
+        draft.set_sync_before_build(false);
+        draft.push_before_launch_step(BeforeLaunchStep::SyncProject);
+        assert!(draft.remove_before_launch_step(0));
+        assert!(!draft.config.sync_before_build);
+    }
+
+    #[test]
+    fn saved_mirrored_switch_does_not_survive_removal_of_its_step() {
+        use open_deveco_core::BeforeLaunchStep;
+        let mut draft = Draft::from(RunConfiguration {
+            name: "entry".into(),
+            clean_before_build: true,
+            before_launch: vec![BeforeLaunchStep::CleanBuild],
+            ..Default::default()
+        });
+        assert!(draft.remove_before_launch_step(0));
+        assert!(!draft.config.clean_before_build);
+        assert!(super::super::build::before_launch_steps(&draft.config).is_empty());
     }
 
     #[test]

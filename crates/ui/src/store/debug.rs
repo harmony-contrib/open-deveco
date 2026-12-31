@@ -411,9 +411,6 @@ pub(super) fn run_configuration_blocking(
             };
             let mut base_req = configurations::request_for(s, config, BuildTask::Build);
             base_req.workspace_root = root.to_owned();
-            if install && config.sync_before_build {
-                base_req.task = BuildTask::Rebuild;
-            }
             for request in &mut requests {
                 request.workspace_root = root.to_owned();
             }
@@ -421,27 +418,6 @@ pub(super) fn run_configuration_blocking(
         })?;
     let mut logs = Vec::new();
     services.device.configure_toolchain(&base_req.toolchain);
-    if install && config.sync_before_build {
-        if cancel.requested() {
-            return Err("Before-Launch cancelled".into());
-        }
-        let report = services.build.run_sync_for(&base_req).map_err(|e| {
-            format!(
-                "Before-Launch configuration '{}' sync failed: {e}",
-                config.name
-            )
-        })?;
-        logs.extend(report.logs);
-        if cancel.requested() {
-            return Err("Before-Launch cancelled".into());
-        }
-        if !report.success {
-            return Err(format!(
-                "Before-Launch configuration '{}' sync failed",
-                config.name
-            ));
-        }
-    }
     let reloadable =
         requests.len() == 1 && launch && install && config.build_mode == BuildMode::Debug;
     let mut packages = Vec::new();

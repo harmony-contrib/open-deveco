@@ -381,6 +381,38 @@ fn nested_app_configuration_builds_and_deploys_once() -> Result<(), String> {
 }
 
 #[test]
+fn nested_app_configuration_legacy_switch_runs_once_before_build() -> Result<(), String> {
+    let build = Arc::new(FakeBuild::default());
+    let device = Arc::new(FakeDevice::default());
+    let entry = plugin_entry("A", vec![reference("B")]);
+    let target = RunConfiguration {
+        sync_before_build: true,
+        ..app_config("B")
+    };
+    let root = PathBuf::from("demo");
+    let services = AppServices {
+        build: build.clone(),
+        device: device.clone(),
+        ..crate::services::test_services()
+    };
+    let configs = vec![entry.clone(), target];
+    run_case(
+        build.clone(),
+        device,
+        RunConfigurations {
+            items: configs.clone(),
+            active: 0,
+        },
+        move || {
+            let cancel = cancel_token();
+            execute_before_launch_steps(&services, &root, &entry, &configs, &[], &cancel, 0)
+                .expect("nested App legacy switch runs once");
+            assert_eq!(build.snapshot(), vec!["sync:entry", "build:entry"]);
+        },
+    )
+}
+
+#[test]
 fn nested_before_launch_steps_run_recursively_before_each_target() -> Result<(), String> {
     let build = Arc::new(FakeBuild::default());
     let device = Arc::new(FakeDevice::default());
