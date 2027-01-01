@@ -73,6 +73,29 @@ impl Default for FileTypeRule {
     }
 }
 
+/// Normalize a file-type extension entry into its canonical storage form.
+///
+/// Surrounding whitespace is trimmed, one leading `*.` or any leading `.`
+/// marker is dropped, and ASCII letters are lowercased. Composite expressions
+/// such as `*.d.ts` therefore keep their inner dot so validation can reject
+/// them instead of silently storing an association that never matches.
+pub fn normalized_file_type_extension(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_star = trimmed.strip_prefix("*.").unwrap_or(trimmed);
+    without_star.trim_start_matches('.').to_ascii_lowercase()
+}
+
+/// Whether an already normalized extension names one concrete filename suffix.
+///
+/// File-type associations match the final path extension only, so multi-segment
+/// patterns (`d.ts`), wildcards, path separators and whitespace are rejected.
+pub fn valid_file_type_extension(extension: &str) -> bool {
+    !extension.is_empty()
+        && extension.chars().all(|ch| {
+            !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '.' | '*' | '?' | '/' | '\\')
+        })
+}
+
 impl FileTypeRule {
     /// Legacy preferences stored an empty language when Settings displayed
     /// Plain Text, so loading migrates that value to its canonical name.
@@ -80,6 +103,16 @@ impl FileTypeRule {
         if self.language.trim().is_empty() {
             self.language = DEFAULT_FILE_TYPE_LANGUAGE.to_owned();
         }
+    }
+
+    /// Canonicalize the extension accepted in Settings fields and stored data.
+    pub fn normalize_extension(&mut self) {
+        self.extension = normalized_file_type_extension(&self.extension);
+    }
+
+    /// Normalize and validate the extension in one step.
+    pub fn has_valid_extension(&self) -> bool {
+        valid_file_type_extension(&normalized_file_type_extension(&self.extension))
     }
 }
 
@@ -109,6 +142,7 @@ impl<'de> serde::Deserialize<'de> for FileTypeRule {
             language: legacy.language,
         };
         rule.normalize_language();
+        rule.normalize_extension();
         Ok(rule)
     }
 }
@@ -675,10 +709,12 @@ impl CodeStyles {
     }
 }
 impl EditorOptions {
-    /// Convert legacy empty file-type languages to the canonical Plain Text name.
+    /// Migrate legacy empty file-type languages to Plain Text and canonicalize
+    /// clear extension spellings such as `*.ets` to `ets`.
     pub fn normalize_file_types(&mut self) {
         for rule in &mut self.file_types {
             rule.normalize_language();
+            rule.normalize_extension();
         }
     }
 
@@ -849,6 +885,70 @@ mod tests {
         });
         prefs.normalize_file_types();
         assert_eq!(prefs.editor_options.file_types[0].language, "plaintext");
+    }
+
+    #[test]
+    fn file_type_extensions_normalize_clear_forms_and_reject_composites() {
+        for (raw, expected) in [
+            ("ets", "ets"),
+            ("*.ets", "ets"),
+            (".ets", "ets"),
+            ("  *.ETS  ", "ets"),
+            ("\t.mjs\n", "mjs"),
+            ("C++", "c++"),
+            ("*.d.ts", "d.ts"),
+            ("", ""),
+            ("   ", ""),
+        ] {
+            assert_eq!(
+                normalized_file_type_extension(raw),
+                expected,
+                "normalizing {raw:?}"
+            );
+        }
+
+        for valid in ["ets", "mjs", "c++", "c_1", "x-y"] {
+            assert!(valid_file_type_extension(valid), "{valid}");
+        }
+        for invalid in [
+            "", "d.ts", "*.d.ts", "*", "ets*", "et?s", "ets.", ".ets", "a/b", "a\\b", "et s",
+            "../ets",
+        ] {
+            assert!(!valid_file_type_extension(invalid), "{invalid}");
+        }
+
+        let mut rule = FileTypeRule {
+            extension: "  *.ETS ".into(),
+            language: "rust".into(),
+        };
+        rule.normalize_extension();
+        assert_eq!(rule.extension, "ets");
+        assert!(rule.has_valid_extension());
+
+        let mut composite = FileTypeRule {
+            extension: "*.d.ts".into(),
+            language: "rust".into(),
+        };
+        composite.normalize_extension();
+        assert_eq!(composite.extension, "d.ts");
+        assert!(!composite.has_valid_extension());
+
+        let migrated: FileTypeRule =
+            serde_json::from_str(r#"{"extension":"*.ets","language":"rust"}"#).unwrap();
+        assert_eq!(migrated.extension, "ets");
+        assert!(migrated.has_valid_extension());
+        let loaded_composite: FileTypeRule =
+            serde_json::from_str(r#"{"extension":"*.d.ts","language":"rust"}"#).unwrap();
+        assert_eq!(loaded_composite.extension, "d.ts");
+        assert!(!loaded_composite.has_valid_extension());
+
+        let mut prefs = crate::IdePreferences::default();
+        prefs.editor_options.file_types.push(FileTypeRule {
+            extension: " .Log ".into(),
+            language: "plaintext".into(),
+        });
+        prefs.normalize_file_types();
+        assert_eq!(prefs.editor_options.file_types[0].extension, "log");
     }
 
     #[test]

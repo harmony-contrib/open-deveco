@@ -2592,6 +2592,9 @@ fn persist_toolchain(close: bool) {
     let memory_supported = crate::maintenance::memory_monitoring_supported();
     preserve_unavailable_memory_settings(&mut prefs, &previous, memory_supported);
     merge_preferences(&mut prefs, &previous, &latest_prefs);
+    for rule in &mut prefs.editor_options.file_types {
+        rule.normalize_extension();
+    }
     preserve_unavailable_ide_heap_settings(&mut prefs, &latest_prefs);
     let save_prefs = prefs != latest_prefs;
     let file_types_changed = previous.editor_options.file_types != prefs.editor_options.file_types;

@@ -6925,6 +6925,7 @@ file_types:
   add: "新增關聯"
   hint: "檔案類型關聯優先於內建與外掛語言偵測。"
   invalid_language: "請為每個檔案類型關聯選擇語言。"
+  invalid_extension: "請輸入單一副檔名，不要包含點、萬用字元或空格，例如 ets。"
   extension_placeholder: "例如 mjs"
 
 file_encodings:
