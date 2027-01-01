@@ -6926,6 +6926,8 @@ file_types:
   hint: "Associations apply before built-in and plugin language detection."
   invalid_language: "Select a language for each file type association."
   invalid_extension: "Enter one extension without dots, wildcards or spaces, for example ets."
+  conflict: "Extension %{extension} is already mapped to %{language}. Replace the existing association, edit either rule, or cancel."
+  replace: "Replace"
   extension_placeholder: "e.g. mjs"
 
 file_encodings:

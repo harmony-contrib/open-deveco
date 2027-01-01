@@ -848,21 +848,7 @@ fn resolve_auto_mode_with_content(
 
 /// Resolve a configured file-type association by name.
 pub(crate) fn language_from_setting(name: &str) -> Option<LanguageId> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "arkts" => Some(LanguageId::ArkTs),
-        "typescript" | "ts" | "javascript" | "js" => Some(LanguageId::TypeScript),
-        "json5" | "json" => Some(LanguageId::Json5),
-        "cpp" | "c++" | "c_cpp" => Some(LanguageId::Cpp),
-        "rust" => Some(LanguageId::Rust),
-        "cangjie" | "cj" => Some(LanguageId::Cangjie),
-        "css" => Some(LanguageId::Css),
-        "xml" | "hml" => Some(LanguageId::Hml),
-        "cmake" => Some(LanguageId::CMake),
-        "idl" => Some(LanguageId::Idl),
-        "taihe" => Some(LanguageId::Taihe),
-        "plaintext" | "plain" | "text" => Some(LanguageId::PlainText),
-        _ => None,
-    }
+    LanguageId::from_setting_name(name)
 }
 
 fn configured_language(path: &Path, prefs: &super::IdePreferences) -> Option<LanguageId> {

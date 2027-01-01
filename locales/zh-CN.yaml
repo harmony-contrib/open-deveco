@@ -6926,6 +6926,8 @@ file_types:
   hint: "文件类型关联优先于内置与插件语言识别。"
   invalid_language: "请为每个文件类型关联选择语言。"
   invalid_extension: "请输入单个扩展名，不要包含点、通配符或空格，例如 ets。"
+  conflict: "扩展名 %{extension} 已被映射为 %{language}。请替换已有映射、编辑任一关联或取消。"
+  replace: "替换"
   extension_placeholder: "例如 mjs"
 
 file_encodings:

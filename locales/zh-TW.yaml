@@ -6926,6 +6926,8 @@ file_types:
   hint: "檔案類型關聯優先於內建與外掛語言偵測。"
   invalid_language: "請為每個檔案類型關聯選擇語言。"
   invalid_extension: "請輸入單一副檔名，不要包含點、萬用字元或空格，例如 ets。"
+  conflict: "副檔名 %{extension} 已被對應為 %{language}。請替換現有對應、編輯任一關聯或取消。"
+  replace: "替換"
   extension_placeholder: "例如 mjs"
 
 file_encodings:

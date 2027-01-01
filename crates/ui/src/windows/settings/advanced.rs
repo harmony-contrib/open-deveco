@@ -9,8 +9,8 @@ use crate::modals::dialogs::form_row;
 use open_deveco_core::FileEncoding;
 use open_deveco_core::model::developer_tools::HotSwap;
 use open_deveco_core::model::{
-    ClangdIndexMode, FileEncodingRule, FileTypeRule, InlayHintOptions,
-    normalized_file_type_extension,
+    ClangdIndexMode, FileEncodingRule, FileTypeConflict, FileTypeRule, InlayHintOptions,
+    file_type_conflicts, normalized_file_type_extension,
 };
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -89,6 +89,13 @@ pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
     {
         return Err(nsh_core::t!("file_types.invalid_extension"));
     }
+    if let Some(conflict) = file_type_conflicts(&prefs.editor_options.file_types)
+        .into_iter()
+        .flatten()
+        .next()
+    {
+        return Err(file_type_conflict_text(&conflict));
+    }
     if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
@@ -152,6 +159,54 @@ struct TypeRow {
     rule: FileTypeRule,
 }
 
+fn file_type_conflict_text(conflict: &FileTypeConflict) -> String {
+    nsh_core::t!(
+        "file_types.conflict",
+        extension = conflict.extension.as_str(),
+        language = language_name(&conflict.earlier_language).to_string()
+    )
+}
+
+fn persist_type_rules(rows: Signal<Vec<TypeRow>>) {
+    let snapshot = rows
+        .get_untracked()
+        .into_iter()
+        .map(|row| row.rule)
+        .collect::<Vec<_>>();
+    store::edit_pref(move |p| p.editor_options.file_types = snapshot);
+}
+
+fn replace_file_type_mapping(rows: Signal<Vec<TypeRow>>, id: u64) {
+    let mut changed = false;
+    rows.update(|list| {
+        let Some(current) = list.iter().find(|row| row.id == id).cloned() else {
+            return;
+        };
+        let extension = normalized_file_type_extension(&current.rule.extension);
+        if extension.is_empty() || current.rule.language.trim().is_empty() {
+            return;
+        }
+        let language = current.rule.language;
+        let mut kept = false;
+        list.retain_mut(|row| {
+            if normalized_file_type_extension(&row.rule.extension) != extension {
+                return true;
+            }
+            if kept {
+                return false;
+            }
+            kept = true;
+            row.rule.extension = extension.clone();
+            row.rule.language = language.clone();
+            true
+        });
+        changed = true;
+    });
+    if changed {
+        persist_type_rules(rows);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct EncodingRow {
     id: u64,
@@ -181,12 +236,7 @@ fn file_types_page() -> View {
                 rule: FileTypeRule::default(),
             });
         });
-        let snapshot = rows
-            .get_untracked()
-            .into_iter()
-            .map(|row| row.rule)
-            .collect::<Vec<_>>();
-        store::edit_pref(move |p| p.editor_options.file_types = snapshot);
+        persist_type_rules(rows);
     };
     view()
         .w_full()
@@ -225,6 +275,15 @@ fn file_types_page() -> View {
             |row| row.id,
             move |row, _| {
                 let id = row.get_untracked().id;
+                let conflict = move || -> Option<FileTypeConflict> {
+                    let list = rows.get();
+                    let index = list.iter().position(|item| item.id == id)?;
+                    let rules = list
+                        .iter()
+                        .map(|item| item.rule.clone())
+                        .collect::<Vec<_>>();
+                    file_type_conflicts(&rules).into_iter().nth(index).flatten()
+                };
                 let invalid = move || !row.get().rule.has_valid_extension();
                 view()
                     .w_full()
@@ -244,6 +303,10 @@ fn file_types_page() -> View {
                                     .placeholder(tr_string("file_types.extension_placeholder"))
                                     .value(move || row.get().rule.extension)
                                     .style_when(invalid, |s| s.border_color(|| theme().destructive))
+                                    .style_when(
+                                        move || conflict().is_some(),
+                                        |s| s.border_color(|| theme().destructive),
+                                    )
                                     .on_change(move |value: &str| {
                                         let value = normalized_file_type_extension(value);
                                         rows.update(|list| {
@@ -253,14 +316,7 @@ fn file_types_page() -> View {
                                                 item.rule.extension = value;
                                             }
                                         });
-                                        let snapshot = rows
-                                            .get_untracked()
-                                            .into_iter()
-                                            .map(|row| row.rule)
-                                            .collect::<Vec<_>>();
-                                        store::edit_pref(move |p| {
-                                            p.editor_options.file_types = snapshot
-                                        });
+                                        persist_type_rules(rows);
                                     }),
                             )
                             .child(
@@ -282,14 +338,7 @@ fn file_types_page() -> View {
                                                             item.rule.language = language.into();
                                                         }
                                                     });
-                                                    let snapshot = rows
-                                                        .get_untracked()
-                                                        .into_iter()
-                                                        .map(|row| row.rule)
-                                                        .collect::<Vec<_>>();
-                                                    store::edit_pref(move |p| {
-                                                        p.editor_options.file_types = snapshot
-                                                    });
+                                                    persist_type_rules(rows);
                                                 })
                                                 .into_element()
                                             })
@@ -306,30 +355,42 @@ fn file_types_page() -> View {
                                         rows.update(|list| {
                                             list.retain(|item| item.id != id);
                                         });
-                                        let snapshot = rows
-                                            .get_untracked()
-                                            .into_iter()
-                                            .map(|row| row.rule)
-                                            .collect::<Vec<_>>();
-                                        store::edit_pref(move |p| {
-                                            p.editor_options.file_types = snapshot
-                                        });
+                                        persist_type_rules(rows);
                                     },
                                 )
                                 .test_id(&format!("file_types.remove-{id}")),
                             ),
                     )
-                    .child(when(invalid, move || {
-                        view()
-                            .test_id(&format!("file_types.error-{id}"))
-                            .w_full()
-                            .child(
-                                text(tr("file_types.invalid_extension"))
+                    .child(when(
+                        move || invalid() || conflict().is_some(),
+                        move || {
+                            view()
+                                .test_id(&format!("file_types.error-{id}"))
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text(move || match conflict() {
+                                        Some(conflict) => file_type_conflict_text(&conflict).into(),
+                                        None => tr("file_types.invalid_extension")(),
+                                    })
+                                    .flex_1()
                                     .text_size(px(12.))
                                     .whitespace_normal()
                                     .text_color(|| theme().destructive),
-                            )
-                    }))
+                                )
+                                .child(when(
+                                    move || conflict().is_some(),
+                                    move || {
+                                        secondary_button(tr("file_types.replace"), move || {
+                                            replace_file_type_mapping(rows, id);
+                                        })
+                                        .test_id(&format!("file_types.replace-{id}"))
+                                    },
+                                ))
+                        },
+                    ))
             },
         ))
         .child(note("file_types.hint"))
@@ -2062,6 +2123,178 @@ mod tests {
             app.screen().input_text("id:file_encodings.pattern-0")?,
             Some("entry/Main.ets")
         );
+        Ok(())
+    }
+
+    fn seed_file_type_preferences(rules: Vec<FileTypeRule>) {
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        prefs.editor_options.file_types = rules;
+        store::seed_preferences_for_test(prefs);
+    }
+
+    #[component]
+    fn RustFileTypesWindowFixture() -> impl IntoElement {
+        init_file_types_fixture();
+        seed_file_type_preferences(vec![FileTypeRule {
+            extension: "ets".into(),
+            language: "rust".into(),
+        }]);
+        store::select_settings_page(SettingsPage::FileTypes);
+        file_types_window()
+    }
+
+    #[test]
+    fn file_types_duplicate_conflict_blocks_save_and_replace_applies_css() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<RustFileTypesWindowFixture>(),
+            )
+        })
+        .expect("file types conflict settings window");
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+
+        // Adding a normalized duplicate immediately flags the conflicting row.
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", " .ETS ")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-1")?,
+            Some("ets")
+        );
+        app.wait_for("draft-rules [ets=rust,ets=plaintext] error []")?;
+        app.press("Plain Text")?;
+        app.wait_for("role:menuitem[CSS]")?;
+        app.press("role:menuitem[CSS]")?;
+        app.wait_for_gone("role:menuitem[CSS]", timeout)?;
+        app.wait_for("draft-rules [ets=rust,ets=css] error []")?;
+        app.wait_for("id:file_types.error-1")?;
+        app.wait_for("id:file_types.error-1 >> text:/already mapped to Rust/")?;
+        assert!(app.screen().layout("id:file_types.error-0")?.is_none());
+
+        // OK and Apply both stay blocked and nothing is persisted.
+        app.press("id:settings-ok")?;
+        app.wait_for("text:/invalid input: .*already mapped to Rust/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert!(app.screen().layout("id:file_types.row-1")?.is_some());
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("text:/invalid input: .*already mapped to Rust/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+
+        // Replacing the earlier mapping resolves the conflict to the new language.
+        app.press("id:file_types.replace-1")?;
+        app.wait_for_gone("id:file_types.row-1", timeout)?;
+        app.wait_for_gone("id:file_types.error-1", timeout)?;
+        app.wait_for("draft-rules [ets=css] error []")?;
+        app.wait_for_gone("text:/invalid input: .*already mapped to Rust/", timeout)?;
+        assert!(app.screen().layout("id:file_types.error-0")?.is_none());
+
+        // Apply saves without closing the dialog; OK then closes it.
+        app.press("id:settings-apply")?;
+        app.wait_for("saved-rules [ets=css] resolved css")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=css] resolved css")?;
+
+        // Reopening shows the single normalized association.
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-0")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        assert!(app.screen().layout("id:file_types.row-1")?.is_none());
+        app.wait_for("draft-rules [ets=css] error []")?;
+        app.wait_for("CSS")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_duplicate_conflict_edit_and_cancel_discard_draft() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<RustFileTypesWindowFixture>(),
+            )
+        })
+        .expect("file types conflict settings window");
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", " .ETS ")?;
+        app.press("Plain Text")?;
+        app.wait_for("role:menuitem[CSS]")?;
+        app.press("role:menuitem[CSS]")?;
+        app.wait_for_gone("role:menuitem[CSS]", timeout)?;
+        app.wait_for("draft-rules [ets=rust,ets=css] error []")?;
+        app.wait_for("id:file_types.error-1")?;
+        app.wait_for("id:file_types.error-1 >> text:/already mapped to Rust/")?;
+
+        // Editing the duplicate to a different extension clears only that row.
+        app.clear("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", "ts")?;
+        app.wait_for("draft-rules [ets=rust,ts=css] error []")?;
+        app.wait_for_gone("id:file_types.error-1", timeout)?;
+        assert!(app.screen().layout("id:file_types.error-0")?.is_none());
+
+        // Restoring the duplicate brings the warning back; Cancel discards it.
+        app.clear("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", ".ETS")?;
+        app.wait_for("draft-rules [ets=rust,ets=css] error []")?;
+        app.wait_for("id:file_types.error-1")?;
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-0")?;
+        assert!(app.screen().layout("id:file_types.row-1")?.is_none());
+        assert!(app.screen().layout("id:file_types.error-0")?.is_none());
+        app.wait_for("Rust")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_same_language_duplicates_are_consistent_and_save() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<RustFileTypesWindowFixture>(),
+            )
+        })
+        .expect("file types duplicate settings window");
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", "ETS")?;
+        app.wait_for("id:file_types.error-1")?;
+        app.press("Plain Text")?;
+        app.wait_for("role:menuitem[Rust]")?;
+        app.press("role:menuitem[Rust]")?;
+        app.wait_for_gone("role:menuitem[Rust]", timeout)?;
+        app.wait_for("draft-rules [ets=rust,ets=rust] error []")?;
+        app.wait_for_gone("id:file_types.error-1", timeout)?;
+
+        // Identical normalized extension and language are redundant but consistent.
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=rust,ets=rust] resolved rust")?;
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-1")?;
+        assert!(app.screen().layout("id:file_types.error-1")?.is_none());
+        app.wait_for("draft-rules [ets=rust,ets=rust] error []")?;
         Ok(())
     }
 }

@@ -56,6 +56,21 @@ fn default_true() -> bool {
 /// Canonical language name stored for the default Plain Text association.
 pub const DEFAULT_FILE_TYPE_LANGUAGE: &str = "plaintext";
 
+/// Normalize an association language into the key used to decide whether two
+/// rules map an extension to the same effective language. Aliases such as
+/// `ts`/`typescript` and blank legacy values resolve to one canonical key.
+pub fn normalize_file_type_language(raw: &str) -> String {
+    if let Some(language) = LanguageId::from_setting_name(raw) {
+        return language.setting_name().to_owned();
+    }
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        DEFAULT_FILE_TYPE_LANGUAGE.to_owned()
+    } else {
+        trimmed
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FileTypeRule {
     /// Extension without a leading dot, for example "mjs".
@@ -97,6 +112,11 @@ pub fn valid_file_type_extension(extension: &str) -> bool {
 }
 
 impl FileTypeRule {
+    /// Canonicalize the extension accepted in Settings fields and stored data.
+    pub fn normalize_extension(&mut self) {
+        self.extension = normalized_file_type_extension(&self.extension);
+    }
+
     /// Legacy preferences stored an empty language when Settings displayed
     /// Plain Text, so loading migrates that value to its canonical name.
     pub fn normalize_language(&mut self) {
@@ -105,15 +125,67 @@ impl FileTypeRule {
         }
     }
 
-    /// Canonicalize the extension accepted in Settings fields and stored data.
-    pub fn normalize_extension(&mut self) {
-        self.extension = normalized_file_type_extension(&self.extension);
+    /// Normalize both fields for loading and persistence.
+    pub fn normalize(&mut self) {
+        self.normalize_extension();
+        self.normalize_language();
     }
 
     /// Normalize and validate the extension in one step.
     pub fn has_valid_extension(&self) -> bool {
         valid_file_type_extension(&normalized_file_type_extension(&self.extension))
     }
+}
+
+/// A later file-type association that cannot change language resolution
+/// because an earlier association already maps the same normalized extension
+/// to a different language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTypeConflict {
+    /// Index of the earlier association that wins for the shared extension.
+    pub earlier: usize,
+    /// Normalized extension shared by both associations.
+    pub extension: String,
+    /// Configured language of the winning earlier association.
+    pub earlier_language: String,
+}
+
+/// Find later associations whose normalized extension is already mapped to a
+/// different effective language by an earlier association. Normalization is
+/// case-insensitive and ignores surrounding whitespace and leading dots.
+/// Identical extensions mapped to the same language are redundant but
+/// consistent, so they do not conflict; empty extensions never match files.
+pub fn file_type_conflicts(rules: &[FileTypeRule]) -> Vec<Option<FileTypeConflict>> {
+    let mut first: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut conflicts = Vec::with_capacity(rules.len());
+    for (index, rule) in rules.iter().enumerate() {
+        let extension = normalized_file_type_extension(&rule.extension);
+        if extension.is_empty() {
+            conflicts.push(None);
+            continue;
+        }
+        match first.get(&extension) {
+            Some(&earlier) => {
+                let earlier_rule = &rules[earlier];
+                if normalize_file_type_language(&earlier_rule.language)
+                    != normalize_file_type_language(&rule.language)
+                {
+                    conflicts.push(Some(FileTypeConflict {
+                        earlier,
+                        extension,
+                        earlier_language: earlier_rule.language.clone(),
+                    }));
+                } else {
+                    conflicts.push(None);
+                }
+            }
+            None => {
+                first.insert(extension, index);
+                conflicts.push(None);
+            }
+        }
+    }
+    conflicts
 }
 
 impl<'de> serde::Deserialize<'de> for FileTypeRule {
@@ -141,8 +213,7 @@ impl<'de> serde::Deserialize<'de> for FileTypeRule {
             extension: legacy.extension,
             language: legacy.language,
         };
-        rule.normalize_language();
-        rule.normalize_extension();
+        rule.normalize();
         Ok(rule)
     }
 }
@@ -709,12 +780,12 @@ impl CodeStyles {
     }
 }
 impl EditorOptions {
-    /// Migrate legacy empty file-type languages to Plain Text and canonicalize
-    /// clear extension spellings such as `*.ets` to `ets`.
+    /// Normalize file-type associations loaded outside serde: extensions lose
+    /// whitespace, leading dots and case, and legacy empty languages migrate to
+    /// the canonical Plain Text name.
     pub fn normalize_file_types(&mut self) {
         for rule in &mut self.file_types {
-            rule.normalize_language();
-            rule.normalize_extension();
+            rule.normalize();
         }
     }
 
@@ -949,6 +1020,80 @@ mod tests {
         });
         prefs.normalize_file_types();
         assert_eq!(prefs.editor_options.file_types[0].extension, "log");
+    }
+
+    #[test]
+    fn file_type_rules_normalize_extensions_and_flag_ambiguous_duplicates() {
+        assert_eq!(normalized_file_type_extension("  .ETS \t"), "ets");
+        assert_eq!(normalized_file_type_extension("..d.ts"), "d.ts");
+        assert_eq!(normalized_file_type_extension("  "), "");
+        assert_eq!(normalize_file_type_language("  TS "), "typescript");
+        assert_eq!(normalize_file_type_language("xml"), "hml");
+        assert_eq!(normalize_file_type_language("  "), "plaintext");
+        assert_eq!(normalize_file_type_language("Custom"), "custom");
+
+        let loaded: FileTypeRule =
+            serde_json::from_str(r#"{"extension":"  .ETS  ","language":"Rust"}"#).unwrap();
+        assert_eq!(loaded.extension, "ets");
+        assert_eq!(loaded.language, "Rust");
+
+        let mut prefs = crate::IdePreferences::default();
+        prefs.editor_options.file_types = vec![
+            FileTypeRule {
+                extension: "  .ETS  ".into(),
+                language: "Rust".into(),
+            },
+            FileTypeRule {
+                extension: "ets".into(),
+                language: "rust".into(),
+            },
+        ];
+        prefs.normalize_file_types();
+        assert_eq!(prefs.editor_options.file_types[0].extension, "ets");
+        assert_eq!(prefs.editor_options.file_types[1].extension, "ets");
+
+        let rule = |extension: &str, language: &str| FileTypeRule {
+            extension: extension.into(),
+            language: language.into(),
+        };
+        let conflicts = file_type_conflicts(&[
+            rule("ets", "rust"),
+            rule(" .ETS ", "Rust"),
+            rule("ETS", "css"),
+            rule(".ets", "ts"),
+            rule("ts", "css"),
+            rule("", "rust"),
+            rule(" . ", "css"),
+        ]);
+        assert_eq!(conflicts.len(), 7);
+        assert!(conflicts[0].is_none());
+        assert!(conflicts[1].is_none(), "same language is consistent");
+        assert_eq!(
+            conflicts[2],
+            Some(FileTypeConflict {
+                earlier: 0,
+                extension: "ets".into(),
+                earlier_language: "rust".into(),
+            })
+        );
+        assert_eq!(
+            conflicts[3],
+            Some(FileTypeConflict {
+                earlier: 0,
+                extension: "ets".into(),
+                earlier_language: "rust".into(),
+            })
+        );
+        assert!(conflicts[4].is_none());
+        assert!(conflicts[5].is_none(), "empty extension never matches");
+        assert!(conflicts[6].is_none(), "dots-only extension never matches");
+
+        let aliases = file_type_conflicts(&[
+            rule("ets", "typescript"),
+            rule(".ETS", "ts"),
+            rule("ets", "javascript"),
+        ]);
+        assert!(aliases.iter().all(Option::is_none));
     }
 
     #[test]
