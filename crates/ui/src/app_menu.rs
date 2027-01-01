@@ -188,6 +188,13 @@ fn registered_action(id: &'static str) -> Item {
     )
 }
 
+fn split_move_items() -> [Item; 2] {
+    [
+        registered_action("editor.split_move_right"),
+        registered_action("editor.split_move_down"),
+    ]
+}
+
 fn editor_maximize_item() -> Item {
     let action = crate::workbench::action("editor.maximize");
     let label = if store::editor_group_maximized() {
@@ -1689,6 +1696,7 @@ fn window_menu(
                 },
             ));
         }
+        items.extend(split_move_items());
         items.push(action_if(
             split,
             "editor.change_splitter_orientation",
@@ -1719,6 +1727,8 @@ fn window_menu(
                     }
                 },
             ),
+            registered_action("editor.split_move_right"),
+            registered_action("editor.split_move_down"),
             action_if(
                 split,
                 "editor.change_splitter_orientation",

@@ -6454,4 +6454,270 @@ mod tests {
         app.press("Close Group")?;
         app.wait_for("MaxEditorMenu:Maximize Editor:true:false:false")
     }
+
+    #[component]
+    fn SplitMoveMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+
+        let window_children = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu")
+                .children
+        };
+        let window_item = |key: &'static str| {
+            window_children()
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Window menu item {key}"))
+        };
+        let window_label = |label: &'static str| {
+            window_children()
+                .into_iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("missing Window menu item {label}"))
+        };
+        let tabs_item = |key: &'static str| {
+            window_item("settings.editor_tabs")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Editor Tabs item {key}"))
+        };
+        let tabs_label = |label: &'static str| {
+            window_item("settings.editor_tabs")
+                .children
+                .into_iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("missing Editor Tabs item {label}"))
+        };
+
+        // No open document disables both copies and moves in either menu.
+        store::seed_test_files(&[]);
+        assert_eq!(store::active_file_index(), None);
+        assert!(!(crate::workbench::action("editor.split_move_right").enabled)());
+        assert!(!(crate::workbench::action("editor.split_move_down").enabled)());
+        for item in [
+            window_label("Split Right"),
+            window_label("Split Down"),
+            window_item("editor.split_move_right"),
+            window_item("editor.split_move_down"),
+            tabs_label("Split Right"),
+            tabs_label("Split Down"),
+            tabs_item("editor.split_move_right"),
+            tabs_item("editor.split_move_down"),
+        ] {
+            assert!(item.disabled && item.run.is_none(), "{}", item.label);
+        }
+
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+        ]);
+        store::select_file(0);
+        for (key, label) in [
+            ("editor.split_move_right", "Split and Move Right"),
+            ("editor.split_move_down", "Split and Move Down"),
+        ] {
+            assert_eq!(crate::workbench::action_label(key), label);
+            assert!((crate::workbench::action(key).enabled)(), "{key}");
+            for item in [window_item(key), tabs_item(key)] {
+                assert_eq!(item.key, Some(key));
+                assert_eq!(item.label, label);
+                assert!(!item.disabled && item.run.is_some(), "{key}");
+            }
+        }
+        for label in ["Split Right", "Split Down"] {
+            for item in [window_label(label), tabs_label(label)] {
+                assert_eq!(item.label, label);
+                assert!(!item.disabled && item.run.is_some(), "{label}");
+            }
+        }
+
+        // Copying a split keeps the source tab and adds a target view.
+        for (direction, label) in [
+            (store::SplitDirection::Right, "Split Right"),
+            (store::SplitDirection::Down, "Split Down"),
+        ] {
+            assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0, 1]);
+            assert!(store::group_tabs(store::GroupId::SPLIT).is_empty());
+            assert_eq!(store::editor_group_count(), 1);
+            let item = tabs_label(label);
+            (item.run.as_ref().expect("split copy action"))();
+            assert_eq!(store::editor_group_count(), 2, "{label}");
+            assert_eq!(store::split_mode(), Some(direction), "{label}");
+            assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0, 1]);
+            assert_eq!(store::group_tabs(store::GroupId::SPLIT), vec![0]);
+            assert_eq!(store::open_tabs(), vec![0, 1]);
+            assert_eq!(
+                store::group_tabs(store::GroupId::PRIMARY).len()
+                    + store::group_tabs(store::GroupId::SPLIT).len(),
+                3,
+                "{label}"
+            );
+            store::close_split();
+            assert_eq!(store::editor_group_count(), 1);
+            store::focus_group(store::GroupId::PRIMARY);
+            store::select_file(0);
+        }
+
+        // Moving a split removes the tab from the source and adds it to the
+        // target, so one fewer visible tab exists across both groups.
+        for (key, direction, top_level, moved, remaining) in [
+            (
+                "editor.split_move_right",
+                store::SplitDirection::Right,
+                true,
+                1usize,
+                0usize,
+            ),
+            (
+                "editor.split_move_down",
+                store::SplitDirection::Down,
+                false,
+                0usize,
+                1usize,
+            ),
+        ] {
+            store::focus_group(store::GroupId::PRIMARY);
+            store::select_file(moved);
+            assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0, 1]);
+            let item = if top_level {
+                window_item(key)
+            } else {
+                tabs_item(key)
+            };
+            assert!(!item.disabled && item.run.is_some(), "{key}");
+            (item.run.as_ref().expect("split move action"))();
+            assert_eq!(store::editor_group_count(), 2, "{key}");
+            assert_eq!(store::split_mode(), Some(direction), "{key}");
+            assert_eq!(
+                store::group_tabs(store::GroupId::PRIMARY),
+                vec![remaining],
+                "{key}"
+            );
+            assert_eq!(
+                store::group_tabs(store::GroupId::SPLIT),
+                vec![moved],
+                "{key}"
+            );
+            assert_eq!(store::open_tabs(), vec![0, 1], "{key}");
+            assert_eq!(store::focused_group(), store::GroupId::SPLIT, "{key}");
+            assert_eq!(store::active_file_index(), Some(moved), "{key}");
+            assert_eq!(
+                store::group_tabs(store::GroupId::PRIMARY).len()
+                    + store::group_tabs(store::GroupId::SPLIT).len(),
+                2,
+                "{key}"
+            );
+            store::close_split();
+            assert_eq!(store::editor_group_count(), 1);
+        }
+        view().child(text("Split move menu"))
+    }
+
+    #[test]
+    fn editor_tabs_menu_exposes_split_move_and_keeps_split_copy_separate() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SplitMoveMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        Headless::start(config)
+            .expect("split move menu")
+            .wait_for("Split move menu")
+    }
+
+    #[component]
+    fn SplitMoveSingleTabMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+
+        let window_item = |key: &'static str| {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Window menu item {key}"))
+        };
+        let tabs_item = |key: &'static str| {
+            window_item("settings.editor_tabs")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Editor Tabs item {key}"))
+        };
+
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+        ]);
+        store::select_file(1);
+        let move_right = window_item("editor.split_move_right");
+        assert!(!move_right.disabled && move_right.run.is_some());
+        (move_right.run.as_ref().expect("split move right"))();
+        assert_eq!(store::editor_group_count(), 2);
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+        assert_eq!(store::group_tabs(store::GroupId::SPLIT), vec![1]);
+        assert_eq!(store::focused_group(), store::GroupId::SPLIT);
+
+        // A non-primary source with one tab leaves no empty split behind.
+        let move_down = tabs_item("editor.split_move_down");
+        assert!(!move_down.disabled && move_down.run.is_some());
+        (move_down.run.as_ref().expect("split move down"))();
+        assert_eq!(store::editor_group_count(), 2);
+        assert_eq!(
+            store::group_ids(),
+            vec![store::GroupId::PRIMARY, store::GroupId(2)]
+        );
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+        assert!(store::group_tabs(store::GroupId::SPLIT).is_empty());
+        assert_eq!(store::group_tabs(store::GroupId(2)), vec![1]);
+        assert_eq!(store::open_tabs(), vec![0, 1]);
+        assert_eq!(store::focused_group(), store::GroupId(2));
+        assert_eq!(store::active_file_index(), Some(1));
+
+        // Moving the only primary tab rekeys the new group as primary.
+        store::close_split();
+        assert_eq!(store::editor_group_count(), 1);
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0, 1]);
+        store::seed_test_files(&[("Only.ets", "only", false, false)]);
+        store::select_file(0);
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+
+        let move_single = tabs_item("editor.split_move_right");
+        assert!(!move_single.disabled && move_single.run.is_some());
+        (move_single.run.as_ref().expect("split move single tab"))();
+        assert_eq!(store::editor_group_count(), 1);
+        assert_eq!(store::group_ids(), vec![store::GroupId::PRIMARY]);
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+        assert!(store::group_tabs(store::GroupId::SPLIT).is_empty());
+        assert_eq!(store::open_tabs(), vec![0]);
+        assert_eq!(store::focused_group(), store::GroupId::PRIMARY);
+        assert_eq!(store::active_file_index(), Some(0));
+        assert_eq!(store::split_mode(), None);
+        view().child(text("Split move single tab menu"))
+    }
+
+    #[test]
+    fn split_move_menu_cleans_up_emptied_source_groups() -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<SplitMoveSingleTabMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        Headless::start(config)
+            .expect("split move single tab menu")
+            .wait_for("Split move single tab menu")
+    }
 }
