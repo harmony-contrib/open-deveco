@@ -157,6 +157,64 @@ enum ToolInstallEvent {
     Done(Result<Option<PathBuf>, String>),
 }
 
+#[derive(Clone, Copy)]
+struct ToolInstallKeys {
+    tag: &'static str,
+    installing: &'static str,
+    installed: &'static str,
+}
+
+fn tool_install_keys(kind: ToolInstallKind) -> ToolInstallKeys {
+    match kind {
+        ToolInstallKind::Arkdown => ToolInstallKeys {
+            tag: "arkdown",
+            installing: "build_sync.installing_arkdown",
+            installed: "build_sync.installed_arkdown",
+        },
+        ToolInstallKind::OhpmRs => ToolInstallKeys {
+            tag: "ohpm-rs",
+            installing: "build_sync.installing_ohpm_rs",
+            installed: "build_sync.installed_ohpm_rs",
+        },
+    }
+}
+
+fn arkdown_upgrade_notice(current: &str, min: &str) -> String {
+    nsh_core::t!("build_sync.upgrading_arkdown", current = current, min = min)
+}
+
+/// Shows the startup progress detail, status bar message and build log line
+/// before the installer worker starts.
+fn show_tool_install_startup(
+    kind: ToolInstallKind,
+    reveal_panel: bool,
+    startup_notice: Option<&str>,
+) {
+    let keys = tool_install_keys(kind);
+    let msg = startup_notice
+        .map(str::to_owned)
+        .unwrap_or_else(|| nsh_core::t!(keys.installing));
+    let host = crate::projects::local::<ToolInstallState>();
+    host.update(|s| {
+        let entry = entry_mut(s, kind);
+        entry.installing = true;
+        entry.percent = 5;
+        entry.detail = msg.clone().into();
+    });
+    if reveal_panel {
+        build_output::select(build_output::Page::Tools);
+    }
+    state().update(|s| {
+        if reveal_panel {
+            s.open_tool(BottomTab::BuildOutput);
+        }
+        push_log(s, format!("[{}] {msg}", keys.tag));
+        if let Some(notice) = startup_notice {
+            s.status_message = StatusText::Custom(notice.to_owned().into());
+        }
+    });
+}
+
 fn spawn_tool_install(kind: ToolInstallKind) {
     spawn_tool_install_with_options(kind, true, None);
 }
@@ -170,49 +228,13 @@ fn spawn_tool_install_with_options(
     if host.with_untracked(|s| entry_ref(s, kind).installing) {
         return;
     }
-    let (tag, installing_key, installed_key) = match kind {
-        ToolInstallKind::Arkdown => (
-            "arkdown",
-            "build_sync.installing_arkdown",
-            "build_sync.installed_arkdown",
-        ),
-        ToolInstallKind::OhpmRs => (
-            "ohpm-rs",
-            "build_sync.installing_ohpm_rs",
-            "build_sync.installed_ohpm_rs",
-        ),
-    };
-    let initial_detail: SharedString = startup_notice
-        .clone()
-        .unwrap_or_else(|| nsh_core::t!(installing_key))
-        .into();
-    host.update(|s| {
-        let entry = entry_mut(s, kind);
-        entry.installing = true;
-        entry.percent = 5;
-        entry.detail = initial_detail.clone();
-    });
+    let keys = tool_install_keys(kind);
+    show_tool_install_startup(kind, reveal_panel, startup_notice.as_deref());
 
     let services = app_services();
     let save_services = services.clone();
     let toolchain = state().with_untracked(|s| s.toolchain.clone());
     let (tx, rx) = mpsc::channel::<ToolInstallEvent>();
-
-    if reveal_panel {
-        build_output::select(build_output::Page::Tools);
-    }
-    state().update(|s| {
-        if reveal_panel {
-            s.open_tool(BottomTab::BuildOutput);
-        }
-        let msg = startup_notice
-            .clone()
-            .unwrap_or_else(|| nsh_core::t!(installing_key));
-        push_log(s, format!("[{tag}] {msg}"));
-        if let Some(notice) = startup_notice {
-            s.status_message = StatusText::Custom(notice.into());
-        }
-    });
 
     std::thread::spawn(move || {
         let tx_log = tx.clone();
@@ -279,7 +301,7 @@ fn spawn_tool_install_with_options(
                                 let entry = entry_mut(s, kind);
                                 entry.installing = false;
                                 entry.percent = 100;
-                                entry.detail = nsh_core::t!(installed_key).into();
+                                entry.detail = nsh_core::t!(keys.installed).into();
                             });
                             state().update(|s| {
                                 if let Some(ref path) = resolved {
@@ -297,8 +319,11 @@ fn spawn_tool_install_with_options(
                                     let _ =
                                         save_services.project.save_toolchain_settings(&s.toolchain);
                                 }
-                                push_log(s, format!("[{tag}] {}", nsh_core::t!(installed_key)));
-                                s.status_message = StatusText::Key(installed_key);
+                                push_log(
+                                    s,
+                                    format!("[{}] {}", keys.tag, nsh_core::t!(keys.installed)),
+                                );
+                                s.status_message = StatusText::Key(keys.installed);
                             });
                         }
                         Err(err) => {
@@ -310,7 +335,7 @@ fn spawn_tool_install_with_options(
                                 entry.detail = msg.clone().into();
                             });
                             state().update(|s| {
-                                push_log(s, format!("[{tag}] {msg}"));
+                                push_log(s, format!("[{}] {msg}", keys.tag));
                                 s.status_message = StatusText::Custom(msg.into());
                             });
                         }
@@ -421,11 +446,7 @@ pub(crate) fn check_arkdown_version_on_startup() {
         log::info!(
             "Detected outdated arkdown {current} (minimum {MIN_ARKDOWN_VERSION}); starting automatic upgrade"
         );
-        let notice = nsh_core::t!(
-            "build_sync.upgrading_arkdown",
-            current = current,
-            min = MIN_ARKDOWN_VERSION
-        );
+        let notice = arkdown_upgrade_notice(&current, MIN_ARKDOWN_VERSION);
         spawn_tool_install_with_options(ToolInstallKind::Arkdown, false, Some(notice));
     });
 }
@@ -2974,5 +2995,92 @@ mod sync_after_create_tests {
         app.wait_for("id:run-hvigor-before-launch")?;
         app.press("id:run-hvigor-before-launch")?;
         app.wait_for("verified")
+    }
+}
+
+#[cfg(test)]
+mod arkdown_upgrade_tests {
+    use super::*;
+    use crate::i18n::{LanguageOption, init_i18n};
+    use std::sync::Mutex;
+
+    const CURRENT: &str = "0.1.9";
+    const MINIMUM: &str = "0.1.10";
+
+    static TEST_LANGUAGE: Mutex<Option<LanguageOption>> = Mutex::new(None);
+
+    fn text_for(screen: &nsh_testing::Screen, id: &str) -> Option<String> {
+        screen
+            .layout_nodes()
+            .into_iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .and_then(|node| node.text)
+            .map(|text| text.text.text.clone())
+    }
+
+    #[component]
+    fn ArkdownUpgradeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        let lang = TEST_LANGUAGE.lock().unwrap().unwrap_or(LanguageOption::En);
+        init_i18n(lang);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .test_id("arkdown-upgrade-start")
+                    .on_press(|| {
+                        let notice = arkdown_upgrade_notice(CURRENT, MINIMUM);
+                        show_tool_install_startup(ToolInstallKind::Arkdown, false, Some(&notice));
+                    })
+                    .child(text("start")),
+            )
+            .child(text(arkdown_install_detail).test_id("arkdown-upgrade-progress"))
+            .child(text(status_message).test_id("arkdown-upgrade-status"))
+            .child(
+                text(|| output_logs().last().cloned().unwrap_or_default())
+                    .test_id("arkdown-upgrade-log"),
+            )
+    }
+
+    #[test]
+    fn arkdown_upgrade_notice_renders_versions_in_status_progress_and_log() -> Result<(), String> {
+        for lang in LanguageOption::ALL {
+            *TEST_LANGUAGE.lock().unwrap() = Some(lang);
+            let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<ArkdownUpgradeHarness>(),
+            ))
+            .unwrap();
+            app.wait_for("id:arkdown-upgrade-start")?;
+            app.press("id:arkdown-upgrade-start")?;
+            let ids = [
+                "arkdown-upgrade-progress",
+                "arkdown-upgrade-status",
+                "arkdown-upgrade-log",
+            ];
+            app.wait_until(
+                &format!("{} Arkdown upgrade strings", lang.tag()),
+                Duration::from_secs(2),
+                |screen| {
+                    ids.iter().copied().all(|id| {
+                        text_for(screen, id)
+                            .is_some_and(|text| text.contains(CURRENT) && text.contains(MINIMUM))
+                    })
+                },
+            )?;
+            for id in ids {
+                let text = text_for(app.screen(), id)
+                    .unwrap_or_else(|| panic!("{}: missing {id}", lang.tag()));
+                assert!(text.contains(CURRENT), "{}: {id}: {text}", lang.tag());
+                assert!(text.contains(MINIMUM), "{}: {id}: {text}", lang.tag());
+                assert!(
+                    !text.contains('{') && !text.contains('}'),
+                    "{}: {id}: unresolved placeholder in {text}",
+                    lang.tag()
+                );
+            }
+        }
+        Ok(())
     }
 }

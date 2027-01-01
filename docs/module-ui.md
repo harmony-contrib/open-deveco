@@ -328,6 +328,7 @@ Profiler 的故障日志使用独立页签。Profiler、代码检查、故障日
    - 凡调用 `projects::local::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
+   - 文案变量使用 NSH 占位语法 `%{name}`，由 `nsh_core::t!("key", name = value)` 替换，不使用裸花括号。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
 3. **测试命令**：`cargo test -p open-deveco-ui`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（DevEco 键位为 `Alt+F7`，VS Code 键位为 `Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`Shift+F6` 或 `F2`，行内修改，插件提供的跨文件编辑需要预览后确认）、Code Actions（`Alt+Enter` 或 `Mod+.`，方向键和回车选择，也可使用数字键）、Signature Help（输入 `(` 或 `,` 在光标附近显示当前参数，方向键切换重载）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
