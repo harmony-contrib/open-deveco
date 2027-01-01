@@ -340,6 +340,11 @@ fn default_true() -> bool {
 }
 
 impl IdePreferences {
+    /// Migrate legacy file-type associations loaded outside serde as well.
+    pub fn normalize_file_types(&mut self) {
+        self.editor_options.normalize_file_types();
+    }
+
     /// Visual style used to draw a rule's diagnostics in the editor.
     pub fn editor_highlight(&self, code: &str) -> EditorHighlightStyle {
         self.inspection_highlighting

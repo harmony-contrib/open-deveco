@@ -866,10 +866,11 @@ impl Default for IdeState {
             }
         };
 
-        let pref_persisted = services.project.load_preferences().unwrap_or_else(|e| {
+        let mut pref_persisted = services.project.load_preferences().unwrap_or_else(|e| {
             notice = Some(e.to_string().into());
             IdePreferences::default()
         });
+        pref_persisted.normalize_file_types();
         let mut preferences = pref_persisted.clone();
         // Older releases stored the HTTP proxy only in SDK Manager. Adopt it
         // before taking the shared draft, so visiting SDK cannot create edits.

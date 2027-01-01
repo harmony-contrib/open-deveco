@@ -6924,6 +6924,7 @@ file_types:
   language: "Язык"
   add: "Добавить связь"
   hint: "Связи расширений применяются раньше встроенного и плагинного определения языка."
+  invalid_language: "Выберите язык для каждой связи типа файла."
   extension_placeholder: "например mjs"
 
 file_encodings:

@@ -53,13 +53,64 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+/// Canonical language name stored for the default Plain Text association.
+pub const DEFAULT_FILE_TYPE_LANGUAGE: &str = "plaintext";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FileTypeRule {
     /// Extension without a leading dot, for example "mjs".
     pub extension: String,
     /// Portable language name such as "typescript" or "plaintext".
     pub language: String,
+}
+
+impl Default for FileTypeRule {
+    fn default() -> Self {
+        Self {
+            extension: String::new(),
+            language: DEFAULT_FILE_TYPE_LANGUAGE.to_owned(),
+        }
+    }
+}
+
+impl FileTypeRule {
+    /// Legacy preferences stored an empty language when Settings displayed
+    /// Plain Text, so loading migrates that value to its canonical name.
+    pub fn normalize_language(&mut self) {
+        if self.language.trim().is_empty() {
+            self.language = DEFAULT_FILE_TYPE_LANGUAGE.to_owned();
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FileTypeRule {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(default)]
+        struct LegacyFileTypeRule {
+            extension: String,
+            language: String,
+        }
+        impl Default for LegacyFileTypeRule {
+            fn default() -> Self {
+                let rule = FileTypeRule::default();
+                Self {
+                    extension: rule.extension,
+                    language: rule.language,
+                }
+            }
+        }
+        let legacy: LegacyFileTypeRule = serde::Deserialize::deserialize(deserializer)?;
+        let mut rule = Self {
+            extension: legacy.extension,
+            language: legacy.language,
+        };
+        rule.normalize_language();
+        Ok(rule)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,6 +675,13 @@ impl CodeStyles {
     }
 }
 impl EditorOptions {
+    /// Convert legacy empty file-type languages to the canonical Plain Text name.
+    pub fn normalize_file_types(&mut self) {
+        for rule in &mut self.file_types {
+            rule.normalize_language();
+        }
+    }
+
     pub fn valid(&self) -> bool {
         let s = self.code_style;
         (1..=1000).contains(&self.editor_tabs.limit)
@@ -746,6 +804,51 @@ mod tests {
         let restored: EditorTabs = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, tabs);
         assert!(restored.small_font);
+    }
+
+    #[test]
+    fn file_type_rules_default_to_plaintext_and_migrate_empty_language() {
+        let default_rule = FileTypeRule::default();
+        assert_eq!(default_rule.extension, "");
+        assert_eq!(default_rule.language, DEFAULT_FILE_TYPE_LANGUAGE);
+        assert_eq!(
+            serde_json::to_value(&default_rule).unwrap()["language"],
+            "plaintext"
+        );
+
+        for raw in [
+            r#"{"extension":"ets","language":""}"#,
+            r#"{"extension":"ets","language":"   "}"#,
+            r#"{"extension":"ets"}"#,
+        ] {
+            let migrated: FileTypeRule = serde_json::from_str(raw).unwrap();
+            assert_eq!(migrated.extension, "ets");
+            assert_eq!(migrated.language, "plaintext", "migrating {raw}");
+        }
+
+        let explicit: FileTypeRule =
+            serde_json::from_str(r#"{"extension":"ets","language":"rust"}"#).unwrap();
+        assert_eq!(explicit.language, "rust");
+        let reopened: FileTypeRule =
+            serde_json::from_str(&serde_json::to_string(&explicit).unwrap()).unwrap();
+        assert_eq!(reopened, explicit);
+
+        let legacy_prefs: crate::IdePreferences = serde_json::from_str(
+            r#"{"editor_options":{"file_types":[{"extension":"ets","language":""}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_prefs.editor_options.file_types[0].language,
+            "plaintext"
+        );
+
+        let mut prefs = crate::IdePreferences::default();
+        prefs.editor_options.file_types.push(FileTypeRule {
+            extension: "ets".into(),
+            language: " ".into(),
+        });
+        prefs.normalize_file_types();
+        assert_eq!(prefs.editor_options.file_types[0].language, "plaintext");
     }
 
     #[test]

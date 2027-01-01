@@ -5180,6 +5180,60 @@ mod tab_tests {
     }
 
     #[test]
+    fn file_type_plaintext_association_resolves_ets_and_migrates_empty_language() {
+        let path = Path::new("entry/src/main/ets/pages/active.ets");
+        let catalog = app_services().plugins.catalog();
+        assert_eq!(
+            language_for_prefs_with(path, &open_deveco_core::IdePreferences::default(), &catalog),
+            LanguageId::ArkTs
+        );
+
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        prefs
+            .editor_options
+            .file_types
+            .push(open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "plaintext".into(),
+            });
+        assert_eq!(
+            language_for_prefs_with(path, &prefs, &catalog),
+            LanguageId::PlainText
+        );
+        assert_eq!(language_for_prefs(path, &prefs), LanguageId::PlainText);
+
+        // Legacy preferences with an empty language migrate to Plain Text on load.
+        let legacy: open_deveco_core::IdePreferences = serde_json::from_str(
+            r#"{"editor_options":{"file_types":[{"extension":"ets","language":""}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.editor_options.file_types[0].language, "plaintext");
+        assert_eq!(
+            language_for_prefs_with(path, &legacy, &catalog),
+            LanguageId::PlainText
+        );
+
+        // Preferences loaded outside serde are normalized by the same migration.
+        let mut in_memory = open_deveco_core::IdePreferences::default();
+        in_memory
+            .editor_options
+            .file_types
+            .push(open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "  ".into(),
+            });
+        in_memory.normalize_file_types();
+        assert_eq!(in_memory.editor_options.file_types[0].language, "plaintext");
+        assert_eq!(
+            language_for_prefs_with(path, &in_memory, &catalog),
+            LanguageId::PlainText
+        );
+
+        let default_rule = open_deveco_core::model::FileTypeRule::default();
+        assert_eq!(default_rule.language, "plaintext");
+    }
+
+    #[test]
     fn language_mode_overrides_persist_across_refresh_rename_and_split() -> Result<(), String> {
         let original = app_services();
         let _restore = ServicesRestore(original.clone());

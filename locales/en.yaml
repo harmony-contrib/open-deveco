@@ -6924,6 +6924,7 @@ file_types:
   language: "Language"
   add: "Add Association"
   hint: "Associations apply before built-in and plugin language detection."
+  invalid_language: "Select a language for each file type association."
   extension_placeholder: "e.g. mjs"
 
 file_encodings:
