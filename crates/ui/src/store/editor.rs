@@ -366,16 +366,7 @@ pub(super) fn read_disk_text_with_encoding(
     encoding: open_deveco_core::FileEncoding,
     path: &Path,
 ) -> open_deveco_core::CoreResult<String> {
-    if matches!(
-        encoding,
-        open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
-    ) {
-        services.project.read_project_file(path)
-    } else {
-        std::fs::read(path)
-            .map(|bytes| super::format::decode_bytes(&bytes, encoding))
-            .map_err(|err| open_deveco_core::CoreError::Internal(err.to_string()))
-    }
+    super::format::read_text_with_encoding(services.project.as_ref(), encoding, path)
 }
 
 pub(super) fn apply_disk_reload(
@@ -385,14 +376,16 @@ pub(super) fn apply_disk_reload(
     disk_text: String,
     disk_ops: &mut Vec<DiskSyncOp>,
 ) -> Option<super::debug::BreakpointEditSync> {
+    let path = s.files.get(idx)?.full_path.clone();
+    let disk_encoding = super::format::disk_encoding_for(s, &path);
     let file = s.files.get_mut(idx)?;
-    let path = file.full_path.clone();
     let language = file.language;
     let prev = file.content.clone();
     let next_shared: SharedString = disk_text.clone().into();
     file.content = Some(next_shared.clone());
     file.dirty = false;
     super::format::discard_pending_encoding(&mut s.formats, &path);
+    super::format::record_disk_encoding(&mut s.formats, &path, disk_encoding);
     let media =
         open_deveco_core::MediaKind::from_path(&path).is_some() || analysis::is_package(&path);
     if !media && let Err(err) = services.lsp.change_document(&path, language, &disk_text) {
@@ -1315,6 +1308,11 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
             s.workspace_files_interacted = true;
         }
         s.dismiss_side();
+        let fallback_encoding = s
+            .files
+            .get(index)
+            .map(|entry| super::format::disk_encoding_for(s, &entry.full_path))
+            .unwrap_or(open_deveco_core::FileEncoding::Utf8);
         let (full_path, rel_path, language, loaded_text, media) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
@@ -1354,15 +1352,21 @@ fn select_with(index: usize, record: bool, focus_owner: bool) {
             {
                 let disk_res = match &pre_disk {
                     Some((p, res)) if p == &entry.full_path => res.clone(),
-                    _ => services.project.read_project_file(&entry.full_path),
+                    _ => {
+                        read_disk_text_with_encoding(&services, fallback_encoding, &entry.full_path)
+                    }
                 };
                 match disk_res {
                     Ok(text) => {
                         let shared: SharedString = text.into();
+                        let full_path = entry.full_path.clone();
                         entry.content = Some(shared.clone());
-                        deferred
-                            .disk
-                            .push(DiskSyncOp::Baseline(entry.full_path.clone(), shared));
+                        super::format::record_disk_encoding(
+                            &mut s.formats,
+                            &full_path,
+                            fallback_encoding,
+                        );
+                        deferred.disk.push(DiskSyncOp::Baseline(full_path, shared));
                         loaded_from_disk = true;
                     }
                     Err(err) => {
@@ -2338,6 +2342,10 @@ fn split_into(
     let mut deferred = DeferredTabOps::default();
     ui.update(|s| {
         let (display_name, rel_path) = {
+            let encoding = s
+                .files
+                .get(index)
+                .map(|entry| super::format::disk_encoding_for(s, &entry.full_path));
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
@@ -2346,13 +2354,14 @@ fn split_into(
             {
                 entry.content = Some(SharedString::default());
             } else if entry.content.is_none() {
-                match services.project.read_project_file(&entry.full_path) {
+                let encoding = encoding.unwrap_or(open_deveco_core::FileEncoding::Utf8);
+                match read_disk_text_with_encoding(&services, encoding, &entry.full_path) {
                     Ok(text) => {
                         let shared: SharedString = text.into();
+                        let full_path = entry.full_path.clone();
                         entry.content = Some(shared.clone());
-                        deferred
-                            .disk
-                            .push(DiskSyncOp::Baseline(entry.full_path.clone(), shared));
+                        super::format::record_disk_encoding(&mut s.formats, &full_path, encoding);
+                        deferred.disk.push(DiskSyncOp::Baseline(full_path, shared));
                     }
                     Err(err) => {
                         let msg = format!(
@@ -3239,7 +3248,9 @@ fn write_file_inner(
             };
             let full_path = file.full_path.clone();
             let rel_path = file.path.to_string();
-            let snapshot = requested.unwrap_or_else(|| content.clone());
+            let raw_snapshot = requested.unwrap_or_else(|| content.clone());
+            let snapshot = super::format::normalize_for_disk(raw_snapshot.as_str(), encoding)
+                .unwrap_or_else(|| raw_snapshot.clone());
             let bytes = match super::format::encode_bytes(snapshot.as_str(), encoding) {
                 Ok(bytes) => bytes,
                 Err(problem) => {
@@ -3290,9 +3301,11 @@ fn write_file_inner(
                     .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()));
                 (None, res)
             };
-            if res.is_ok() && *content == snapshot {
+            if res.is_ok() && *content == raw_snapshot {
                 file.dirty = false;
-                if let Some(text) = &saved_text
+                if snapshot != raw_snapshot {
+                    file.content = Some(snapshot.clone());
+                } else if let Some(text) = &saved_text
                     && file.content.as_deref() != Some(text.as_str())
                 {
                     file.content = Some(text.clone().into());
@@ -3305,6 +3318,7 @@ fn write_file_inner(
         match write_res {
             Ok(()) => {
                 super::format::mark_saved(&mut s.formats, &full_path);
+                super::format::record_disk_encoding(&mut s.formats, &full_path, encoding);
                 if let Some(history) = s.plugin_undo.as_mut() {
                     history.saved(&full_path, &saved_snapshot);
                 }
@@ -3452,6 +3466,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
         return true;
     }
     let services = app_services();
+    let encoding = state().with_untracked(|s| super::format::disk_encoding_for(s, &file));
     let mut opened = false;
     let mut baseline = None;
     state().update(|s| {
@@ -3461,7 +3476,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
         let readable = if raster {
             file.is_file().then(String::new)
         } else if file.is_file() {
-            services.project.read_project_file(&file).ok()
+            read_disk_text_with_encoding(&services, encoding, &file).ok()
         } else {
             None
         };
@@ -3492,6 +3507,7 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
             s.navigation.visit_file(&file);
             super::navigation::request(s, line, column);
             if !raster {
+                super::format::record_disk_encoding(&mut s.formats, &file, encoding);
                 baseline = Some((file.clone(), text.clone().into()));
             }
             if !media {
@@ -6091,10 +6107,16 @@ mod tab_tests {
                             s.screen = AppScreen::Workspace;
                             s.project.root = ctx.root.clone();
                             s.project.name = "bom-rule-test".into();
-                            s.preferences.editor_options.file_encodings = vec![FileEncodingRule {
-                                pattern: "*.ets".into(),
-                                encoding: FileEncoding::Utf8Bom,
-                            }];
+                            s.preferences.editor_options.file_encodings = vec![
+                                FileEncodingRule {
+                                    pattern: "*.ets".into(),
+                                    encoding: FileEncoding::Utf8Bom,
+                                },
+                                FileEncodingRule {
+                                    pattern: ctx.untracked.to_string_lossy().into_owned(),
+                                    encoding: FileEncoding::Utf8Bom,
+                                },
+                            ];
                             s.files = vec![
                                 FileEntry {
                                     full_path: ctx.tracked.clone(),
@@ -6203,6 +6225,339 @@ mod tab_tests {
         app.wait_for("id:bom-rule-run")?;
         app.press("id:bom-rule-run")?;
         app.wait_for("bom-rule-save-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn encoding_rules_drive_status_menu_save_override_and_tab_switch() -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use nsh_testing::Headless;
+        use open_deveco_core::{AppServices, FileEncoding, LanguageId};
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+        #[derive(Clone)]
+        struct Fixture {
+            root: PathBuf,
+            a: PathBuf,
+            b: PathBuf,
+        }
+        static FIXTURE: std::sync::Mutex<Option<Fixture>> = std::sync::Mutex::new(None);
+        struct ClearFixture;
+        impl Drop for ClearFixture {
+            fn drop(&mut self) {
+                *FIXTURE.lock().unwrap() = None;
+            }
+        }
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::highlighter::register_ide_languages();
+            let fixture = FIXTURE.lock().unwrap().clone().unwrap();
+            state().update(|s| {
+                s.screen = AppScreen::Workspace;
+                s.project.root = fixture.root.clone();
+                s.project.name = "encoding-rule-test".into();
+                s.formats.clear();
+                s.files = vec![
+                    FileEntry {
+                        full_path: fixture.a.clone(),
+                        path: "active.ets".into(),
+                        display_name: "active.ets".into(),
+                        language: LanguageId::ArkTs,
+                        content: None,
+                        dirty: false,
+                        pinned: false,
+                    },
+                    FileEntry {
+                        full_path: fixture.b.clone(),
+                        path: "notes.txt".into(),
+                        display_name: "notes.txt".into(),
+                        language: LanguageId::PlainText,
+                        content: Some("其他\n".into()),
+                        dirty: false,
+                        pinned: false,
+                    },
+                ];
+                s.open_tabs = vec![0, 1];
+                s.active_file_index = Some(0);
+            });
+            crate::workbench::bind(false);
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::editor::status::controls())
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button("Open A", || select_file(0))
+                                .test_id("enc-open"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Tab B", || select_file(1))
+                                .test_id("enc-tab-b"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Tab A", || select_file(0))
+                                .test_id("enc-tab-a"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Edit A", || {
+                                update_active_content("中文A\n".into());
+                            })
+                            .test_id("enc-edit-a"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Edit B1", || {
+                                update_active_content("其他B\n".into());
+                            })
+                            .test_id("enc-edit-b1"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Edit B2", || {
+                                update_active_content("其他C\n".into());
+                            })
+                            .test_id("enc-edit-b2"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Save", save_active_file)
+                                .test_id("enc-save"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Override UTF8", || {
+                                super::format::convert_to_encoding(FileEncoding::Utf8);
+                            })
+                            .test_id("enc-override-utf8"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Rule ETS GBK", || {
+                                state().update(|s| {
+                                    s.preferences.editor_options.file_encodings =
+                                        vec![open_deveco_core::model::FileEncodingRule {
+                                            pattern: "*.ets".into(),
+                                            encoding: FileEncoding::Gbk,
+                                        }];
+                                });
+                            })
+                            .test_id("enc-rule-gbk"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Rule TXT GBK", || {
+                                state().update(|s| {
+                                    s.preferences.editor_options.file_encodings = vec![
+                                        open_deveco_core::model::FileEncodingRule {
+                                            pattern: "*.ets".into(),
+                                            encoding: FileEncoding::Gbk,
+                                        },
+                                        open_deveco_core::model::FileEncodingRule {
+                                            pattern: "*.txt".into(),
+                                            encoding: FileEncoding::Gbk,
+                                        },
+                                    ];
+                                });
+                            })
+                            .test_id("enc-rule-txt-gbk"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Rule TXT UTF16LE", || {
+                                state().update(|s| {
+                                    s.preferences.editor_options.file_encodings = vec![
+                                        open_deveco_core::model::FileEncodingRule {
+                                            pattern: "*.ets".into(),
+                                            encoding: FileEncoding::Gbk,
+                                        },
+                                        open_deveco_core::model::FileEncodingRule {
+                                            pattern: "*.txt".into(),
+                                            encoding: FileEncoding::Utf16Le,
+                                        },
+                                    ];
+                                });
+                            })
+                            .test_id("enc-rule-txt-utf16le"),
+                        ),
+                )
+                .child(
+                    view()
+                        .test_id("enc-state")
+                        .child(text(|| {
+                            format!("Status encoding {}", super::format::encoding().label())
+                        }))
+                        .child(text(|| {
+                            format!("Content {}", active_content().as_str().replace('\n', "\\n"))
+                        }))
+                        .child(text(|| {
+                            let dirty = active_file_index().is_some_and(is_tab_dirty);
+                            format!("Dirty {dirty}")
+                        })),
+                )
+                .child(text(status_message))
+        }
+
+        fn radio_checked(app: &Headless, label: &str) -> Result<Option<bool>, String> {
+            let node = app
+                .screen()
+                .accessibility(Some(&format!("role:menuitemradio[/^{label}$/]")))?;
+            Ok(node
+                .and_then(|n| n.checked)
+                .map(|c| c == nsh_core::Checked::True))
+        }
+
+        fn assert_encoding(app: &mut Headless, label: &str) -> Result<(), String> {
+            app.wait_for(&format!("Status encoding {label}"))?;
+            let trigger = app
+                .screen()
+                .accessibility(Some("id:status-encoding"))?
+                .map(|n| n.name)
+                .unwrap_or_default();
+            assert_eq!(trigger, label, "status bar encoding label");
+            app.press("id:status-encoding")?;
+            app.wait_for("id:status-encoding-convert")?;
+            app.press("id:status-encoding-convert")?;
+            app.wait_for(&format!("role:menuitemradio[/^{label}$/]"))?;
+            assert_eq!(
+                radio_checked(app, label)?,
+                Some(true),
+                "encoding menu should mark {label}"
+            );
+            for other in ["UTF-8", "GBK", "UTF-16 LE"] {
+                if other != label {
+                    assert_ne!(
+                        radio_checked(app, other)?,
+                        Some(true),
+                        "{other} must not be marked while {label} is active"
+                    );
+                }
+            }
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+            app.wait_for_gone(
+                "id:status-encoding-convert",
+                std::time::Duration::from_secs(1),
+            )?;
+            Ok(())
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let a = root.join("active.ets");
+        let b = root.join("notes.txt");
+        let gbk_original = vec![0xD6, 0xD0, 0xCE, 0xC4, 0x0A];
+        std::fs::write(&a, &gbk_original).unwrap();
+        std::fs::write(&b, "其他\n".as_bytes()).unwrap();
+        *FIXTURE.lock().unwrap() = Some(Fixture {
+            root: root.clone(),
+            a: a.clone(),
+            b: b.clone(),
+        });
+        let _clear = ClearFixture;
+        let original_services = app_services();
+        let _restore = Restore(original_services.clone());
+        set_app_services(AppServices {
+            project: Arc::new(DiskProject(std::sync::Mutex::new(None))),
+            ..original_services
+        });
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(1280.), px(800.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Status encoding UTF-8")?;
+
+        // A rule applies before opening: the GBK bytes load and show as GBK.
+        app.press("id:enc-rule-gbk")?;
+        assert_encoding(&mut app, "GBK")?;
+        app.press("id:enc-open")?;
+        app.wait_for("Content 中文\\n")?;
+        app.wait_for("Dirty false")?;
+        assert_encoding(&mut app, "GBK")?;
+
+        // Editing under a rule keeps the effective GBK display and writes GBK.
+        app.press("id:enc-edit-a")?;
+        app.wait_for("Content 中文A\\n")?;
+        app.wait_for("Dirty true")?;
+        assert_encoding(&mut app, "GBK")?;
+        assert_eq!(std::fs::read(&a).unwrap(), gbk_original);
+        app.press("id:enc-save")?;
+        app.wait_for("Dirty false")?;
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            vec![0xD6, 0xD0, 0xCE, 0xC4, 0x41, 0x0A]
+        );
+        assert_encoding(&mut app, "GBK")?;
+
+        // Switching tabs switches the effective encoding with it.
+        app.press("id:enc-tab-b")?;
+        app.wait_for("Content 其他\\n")?;
+        assert_encoding(&mut app, "UTF-8")?;
+        app.press("id:enc-tab-a")?;
+        app.wait_for("Content 中文A\\n")?;
+        assert_encoding(&mut app, "GBK")?;
+
+        // Changing a rule immediately updates the target and next save bytes.
+        app.press("id:enc-tab-b")?;
+        app.wait_for("Content 其他\\n")?;
+        app.press("id:enc-rule-txt-gbk")?;
+        assert_encoding(&mut app, "GBK")?;
+        app.press("id:enc-edit-b1")?;
+        app.wait_for("Content 其他B\\n")?;
+        app.wait_for("Dirty true")?;
+        app.press("id:enc-save")?;
+        app.wait_for("Dirty false")?;
+        assert_eq!(
+            std::fs::read(&b).unwrap(),
+            vec![0xC6, 0xE4, 0xCB, 0xFB, 0x42, 0x0A]
+        );
+        assert_encoding(&mut app, "GBK")?;
+
+        app.press("id:enc-rule-txt-utf16le")?;
+        assert_encoding(&mut app, "UTF-16 LE")?;
+        app.press("id:enc-edit-b2")?;
+        app.wait_for("Content 其他C\\n")?;
+        app.wait_for("Dirty true")?;
+        app.press("id:enc-save")?;
+        app.wait_for("Dirty false")?;
+        let mut expected_utf16 = vec![0xFF, 0xFE];
+        for unit in "其他C\n".encode_utf16() {
+            expected_utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(std::fs::read(&b).unwrap(), expected_utf16);
+        assert_encoding(&mut app, "UTF-16 LE")?;
+
+        // An explicit single-file override beats the ETS rule until saved.
+        app.press("id:enc-tab-a")?;
+        app.wait_for("Content 中文A\\n")?;
+        assert_encoding(&mut app, "GBK")?;
+        app.press("id:enc-override-utf8")?;
+        assert_encoding(&mut app, "UTF-8")?;
+        app.wait_for("Dirty true")?;
+        assert_eq!(
+            std::fs::read(&a).unwrap(),
+            vec![0xD6, 0xD0, 0xCE, 0xC4, 0x41, 0x0A]
+        );
+        app.press("id:enc-save")?;
+        app.wait_for("Dirty false")?;
+        assert_eq!(std::fs::read(&a).unwrap(), "中文A\n".as_bytes());
+        assert_encoding(&mut app, "UTF-8")?;
+
+        // The override is remembered across tabs while B follows its own rule.
+        app.press("id:enc-tab-b")?;
+        app.wait_for("Content 其他C\\n")?;
+        assert_encoding(&mut app, "UTF-16 LE")?;
+        app.press("id:enc-tab-a")?;
+        app.wait_for("Content 中文A\\n")?;
+        assert_encoding(&mut app, "UTF-8")?;
         Ok(())
     }
 }

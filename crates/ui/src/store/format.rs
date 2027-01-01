@@ -37,6 +37,9 @@ pub(super) struct Options {
     encoding: Option<FileEncoding>,
     /// Encoding currently on disk while `encoding` selects a pending conversion.
     persisted_encoding: Option<FileEncoding>,
+    /// Encoding of the bytes last read from or written to disk. Difference from
+    /// the effective target after a rule change is pending until the next save.
+    disk_encoding: Option<FileEncoding>,
     /// The document was clean when the pending encoding conversion began, and
     /// no text change has happened since.
     encoding_only_dirty: bool,
@@ -359,6 +362,43 @@ pub(crate) fn decode_bytes(bytes: &[u8], encoding: FileEncoding) -> String {
     }
 }
 
+/// Read a text document from disk using the encoding that applies to it.
+pub(crate) fn read_text_with_encoding(
+    project: &dyn open_deveco_core::ProjectService,
+    encoding: FileEncoding,
+    path: &std::path::Path,
+) -> open_deveco_core::CoreResult<String> {
+    if encoding == FileEncoding::Utf8 {
+        project.read_project_file(path)
+    } else if encoding == FileEncoding::Utf8Bom {
+        project.read_project_file(path).map(|text| {
+            if text.starts_with('\u{feff}') {
+                text
+            } else {
+                format!("\u{feff}{text}")
+            }
+        })
+    } else {
+        project
+            .read_project_file_bytes(path)
+            .map(|bytes| decode_bytes(&bytes, encoding))
+            .map_err(|err| open_deveco_core::CoreError::Internal(err.to_string()))
+    }
+}
+
+/// Normalize a UTF-8 snapshot to the BOM state of the effective encoding.
+pub(crate) fn normalize_for_disk(text: &str, encoding: FileEncoding) -> Option<SharedString> {
+    match encoding {
+        FileEncoding::Utf8 => text
+            .strip_prefix('\u{feff}')
+            .map(|body| body.to_owned().into()),
+        FileEncoding::Utf8Bom if !text.starts_with('\u{feff}') => {
+            Some(format!("\u{feff}{text}").into())
+        }
+        _ => None,
+    }
+}
+
 /// One malformed byte sequence that a lossy decode replaced with U+FFFD.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InvalidBytes {
@@ -623,27 +663,42 @@ pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Result<Vec<u8>
         }
     }
 }
-fn effective_encoding(s: &IdeState, f: &FileEntry) -> FileEncoding {
-    let opts = options(s, f);
+/// Resolve the encoding a document will use for its next save. A manual
+/// single-file override wins over per-file encoding rules; otherwise the
+/// first matching rule applies, falling back to the UTF-8 BOM state of the
+/// buffer. This is also the encoding shown in the status bar and encoding
+/// menu, including while a conversion is still pending its save.
+fn resolve_encoding(
+    rules: &[open_deveco_core::model::FileEncodingRule],
+    root: &std::path::Path,
+    path: &std::path::Path,
+    opts: Options,
+    content: Option<&str>,
+) -> FileEncoding {
     if let Some(encoding) = opts.encoding {
         return encoding;
     }
-    if let Some(encoding) = encoding_rule_for(
-        &s.preferences.editor_options.file_encodings,
-        &s.project.root,
-        &f.full_path,
-    ) {
+    if let Some(encoding) = encoding_rule_for(rules, root, path) {
         return encoding;
     }
-    if opts.bom.unwrap_or_else(|| {
-        f.content
-            .as_deref()
-            .is_some_and(|text| text.starts_with('\u{feff}'))
-    }) {
+    if opts
+        .bom
+        .unwrap_or_else(|| content.is_some_and(|text| text.starts_with('\u{feff}')))
+    {
         FileEncoding::Utf8Bom
     } else {
         FileEncoding::Utf8
     }
+}
+
+fn effective_encoding(s: &IdeState, f: &FileEntry) -> FileEncoding {
+    resolve_encoding(
+        &s.preferences.editor_options.file_encodings,
+        &s.project.root,
+        &f.full_path,
+        options(s, f),
+        f.content.as_deref(),
+    )
 }
 
 fn encode_legacy(
@@ -674,31 +729,26 @@ pub(crate) fn encoding() -> FileEncoding {
     })
 }
 pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding {
-    if let Some(file) = s.files.iter().find(|file| file.full_path == path) {
-        return effective_encoding(s, file);
-    }
-    if let Some(encoding) = s.formats.get(path).and_then(|o| o.encoding) {
-        return encoding;
-    }
-    if let Some(encoding) = encoding_rule_for(
+    let opts = s.formats.get(path).copied().unwrap_or_default();
+    let content = s
+        .files
+        .iter()
+        .find(|f| f.full_path == path)
+        .and_then(|f| f.content.as_deref());
+    resolve_encoding(
         &s.preferences.editor_options.file_encodings,
         &s.project.root,
         path,
-    ) {
-        return encoding;
-    }
-    if s.formats.get(path).and_then(|o| o.bom).unwrap_or(false) {
-        FileEncoding::Utf8Bom
-    } else {
-        FileEncoding::Utf8
-    }
+        opts,
+        content,
+    )
 }
 /// Encoding used to decode bytes on disk. While a conversion is pending, disk
 /// still holds the previous encoding until a save commits the new one.
 pub(crate) fn disk_encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding {
-    s.formats
-        .get(path)
-        .and_then(|o| o.persisted_encoding)
+    let opts = s.formats.get(path);
+    opts.and_then(|o| o.persisted_encoding)
+        .or_else(|| opts.and_then(|o| o.disk_encoding))
         .unwrap_or_else(|| encoding_for(s, path))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1009,6 +1059,7 @@ fn commit_encoding_reload(
         opts.encoding = Some(encoding);
         opts.bom = Some(encoding == FileEncoding::Utf8Bom);
         opts.persisted_encoding = None;
+        opts.disk_encoding = Some(encoding);
         opts.encoding_only_dirty = false;
         bp_sync =
             super::editor::apply_disk_reload(s, &services, index, text.clone(), &mut disk_ops);
@@ -1555,7 +1606,10 @@ pub(crate) fn convert_to_encoding(target: FileEncoding) {
             let file = file(s, s.groups.focused)?;
             let options = options(s, file);
             let before = effective_encoding(s, file);
-            let persisted = options.persisted_encoding.unwrap_or(before);
+            let persisted = options
+                .persisted_encoding
+                .or(options.disk_encoding)
+                .unwrap_or(before);
             Some((
                 file.full_path.clone(),
                 before,
@@ -1575,6 +1629,7 @@ pub(crate) fn convert_to_encoding(target: FileEncoding) {
     edit(|o| {
         o.encoding = Some(target);
         o.bom = Some(target == FileEncoding::Utf8Bom);
+        o.disk_encoding = Some(persisted);
         o.persisted_encoding = pending.then_some(persisted);
         if pending {
             if !was_pending {
@@ -1899,6 +1954,7 @@ pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
         options.bom = None;
         options.encoding = None;
         options.persisted_encoding = None;
+        options.disk_encoding = None;
         options.encoding_only_dirty = false;
         options.ending = None;
     }
@@ -1908,6 +1964,42 @@ pub(super) fn mark_saved(formats: &mut Formats, path: &std::path::Path) {
     if let Some(options) = formats.get_mut(path) {
         options.persisted_encoding = None;
         options.encoding_only_dirty = false;
+    }
+}
+
+/// Record the encoding whose bytes were just written to or read from disk.
+pub(super) fn record_disk_encoding(
+    formats: &mut Formats,
+    path: &std::path::Path,
+    encoding: FileEncoding,
+) {
+    formats.entry(path.to_owned()).or_default().disk_encoding = Some(encoding);
+}
+
+/// Seed the current disk encoding for documents restored with the project.
+pub(super) fn seed_disk_encodings(s: &mut IdeState) {
+    let rules = s.preferences.editor_options.file_encodings.clone();
+    let root = s.project.root.clone();
+    let formats = &mut s.formats;
+    for file in &s.files {
+        if file.content.is_none() {
+            continue;
+        }
+        let opts = formats.get(&file.full_path).copied().unwrap_or_default();
+        if opts.disk_encoding.is_some() {
+            continue;
+        }
+        let encoding = resolve_encoding(
+            &rules,
+            &root,
+            &file.full_path,
+            opts,
+            file.content.as_deref(),
+        );
+        formats
+            .entry(file.full_path.clone())
+            .or_default()
+            .disk_encoding = Some(encoding);
     }
 }
 
@@ -1930,6 +2022,7 @@ pub(super) fn discard_pending_encoding(formats: &mut Formats, path: &std::path::
     {
         options.encoding = Some(persisted);
         options.bom = Some(persisted == FileEncoding::Utf8Bom);
+        options.disk_encoding = Some(persisted);
         options.encoding_only_dirty = false;
     }
 }
@@ -2709,6 +2802,67 @@ mod encoding_rule_tests {
             encoding_rule_for(&reversed, root, file),
             Some(FileEncoding::Gbk)
         );
+    }
+
+    #[test]
+    fn effective_encoding_combines_manual_rules_bom_and_disk_state() {
+        let root = std::path::Path::new("/workspace");
+        let path = root.join("active.ets");
+        let mut state = IdeState::default();
+        state.project.root = root.to_path_buf();
+        state.files.push(FileEntry {
+            full_path: path.clone(),
+            path: "active.ets".into(),
+            display_name: "active.ets".into(),
+            language: LanguageId::ArkTs,
+            content: Some("中文\n".into()),
+            dirty: false,
+            pinned: false,
+        });
+        state.preferences.editor_options.file_encodings = vec![FileEncodingRule {
+            pattern: "*.ets".into(),
+            encoding: FileEncoding::Gbk,
+        }];
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Gbk);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Gbk);
+
+        // A rule change updates the effective target immediately while disk
+        // keeps the encoding last read from or written to it.
+        state.formats.entry(path.clone()).or_default().disk_encoding = Some(FileEncoding::Utf8);
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Gbk);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf8);
+        state.preferences.editor_options.file_encodings = vec![FileEncodingRule {
+            pattern: "*.ets".into(),
+            encoding: FileEncoding::Utf16Le,
+        }];
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf16Le);
+        assert_eq!(disk_encoding_for(&state, &path), FileEncoding::Utf8);
+
+        // An explicit single-file override wins over any matching rule.
+        state.formats.entry(path.clone()).or_default().encoding = Some(FileEncoding::Utf8);
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8);
+
+        // Without overrides or rules the BOM state of the buffer decides.
+        state.formats.remove(&path);
+        state.preferences.editor_options.file_encodings.clear();
+        state.files[0].content = Some("\u{feff}中文\n".into());
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8Bom);
+        assert_eq!(
+            normalize_for_disk("\u{feff}中文\n", FileEncoding::Utf8).as_deref(),
+            Some("中文\n")
+        );
+        assert_eq!(
+            normalize_for_disk("中文\n", FileEncoding::Utf8Bom).as_deref(),
+            Some("\u{feff}中文\n")
+        );
+        assert!(normalize_for_disk("中文\n", FileEncoding::Utf8).is_none());
+
+        // A matching rule overrides the content BOM fallback.
+        state.preferences.editor_options.file_encodings = vec![FileEncodingRule {
+            pattern: "*.ets".into(),
+            encoding: FileEncoding::Utf8,
+        }];
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8);
     }
 }
 

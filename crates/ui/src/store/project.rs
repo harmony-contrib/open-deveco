@@ -510,8 +510,13 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
             log::warn!("Failed to load workspace session: {e}");
             None
         });
-    let restored =
-        super::session::open_tabs(&services, &project.root, &mut files, session.as_ref());
+    let restored = super::session::open_tabs(
+        &services,
+        &project.root,
+        &mut files,
+        session.as_ref(),
+        &saved_prefs.editor_options.file_encodings,
+    );
     let mut open_tabs = restored.tabs;
     let mut active_file_index = restored.active;
     let mut lsp_documents = restored.documents;
@@ -529,7 +534,17 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
         && let Some(idx) = pick_initial_file_index(&files)
         && let Some(entry) = files.get_mut(idx)
     {
-        match services.project.read_project_file(&entry.full_path) {
+        let encoding = super::format::encoding_rule_for(
+            &saved_prefs.editor_options.file_encodings,
+            &project.root,
+            &entry.full_path,
+        )
+        .unwrap_or(open_deveco_core::FileEncoding::Utf8);
+        match super::format::read_text_with_encoding(
+            services.project.as_ref(),
+            encoding,
+            &entry.full_path,
+        ) {
             Ok(text) => {
                 lsp_documents.push(idx);
                 entry.content = Some(text.into());
@@ -673,6 +688,7 @@ pub(crate) fn open_here_with_options(paths: Vec<PathBuf>, options: OpenOptions) 
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
+        super::format::seed_disk_encodings(s);
         baselines = session_disk_baselines(s);
         s.groups = Default::default();
         s.active_file_index = active_file_index;
@@ -1203,6 +1219,7 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
             &project.root,
             &mut files,
             session.as_ref(),
+            &saved_prefs.editor_options.file_encodings,
         );
         let mut open_tabs = restored.tabs;
         let mut active_file_index = restored.active;
@@ -1213,7 +1230,17 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
             && let Some(idx) = pick_initial_file_index(&files)
             && let Some(entry) = files.get_mut(idx)
         {
-            match worker_services.project.read_project_file(&entry.full_path) {
+            let encoding = super::format::encoding_rule_for(
+                &saved_prefs.editor_options.file_encodings,
+                &project.root,
+                &entry.full_path,
+            )
+            .unwrap_or(open_deveco_core::FileEncoding::Utf8);
+            match super::format::read_text_with_encoding(
+                worker_services.project.as_ref(),
+                encoding,
+                &entry.full_path,
+            ) {
                 Ok(text) => {
                     lsp_documents.push(idx);
                     entry.content = Some(text.into());
@@ -1512,6 +1539,7 @@ pub(crate) fn open_project_async_with(paths: Vec<PathBuf>, options: OpenOptions)
                                 let preserved_selection =
                                     merge_session_files(s, &files, &open_tabs, active_file_index);
                                 s.native_projects = native::index(&s.files);
+                                super::format::seed_disk_encodings(s);
                                 baselines = session_disk_baselines(s);
                                 reveal_active_ancestors(s);
                                 s.rename_target = None;
@@ -2703,12 +2731,17 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
         s.files
             .iter()
             .filter(|f| !f.dirty && f.content.is_some() && paths.contains(&f.full_path))
-            .map(|f| f.full_path.clone())
+            .map(|f| {
+                (
+                    f.full_path.clone(),
+                    super::format::disk_encoding_for(s, &f.full_path),
+                )
+            })
             .collect::<Vec<_>>()
     });
     let mut contents = Vec::new();
-    for path in wanted {
-        match services.project.read_project_file(&path) {
+    for (path, encoding) in wanted {
+        match super::format::read_text_with_encoding(services.project.as_ref(), encoding, &path) {
             Ok(value) => contents.push((path, value)),
             Err(err) => set_status_custom(err.to_string()),
         }
@@ -2793,7 +2826,12 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
             {
                 continue;
             }
-            match services.project.read_project_file(&full_path) {
+            let encoding = super::format::disk_encoding_for(s, &full_path);
+            match super::format::read_text_with_encoding(
+                services.project.as_ref(),
+                encoding,
+                &full_path,
+            ) {
                 Ok(content) => {
                     if let Err(err) = services.lsp.change_document(&full_path, language, &content) {
                         log::warn!("Project Structure refresh: {err}");
@@ -2851,12 +2889,17 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
             .map(|f| (f.full_path.clone(), f.content.clone()))
             .collect::<std::collections::HashMap<_, _>>()
     });
-    let paths = previous.keys().cloned().collect::<Vec<_>>();
+    let paths = state().with_untracked(|s| {
+        previous
+            .keys()
+            .map(|path| (path.clone(), super::format::disk_encoding_for(s, path)))
+            .collect::<Vec<_>>()
+    });
     crate::plugins::background_task(
         move |_| {
             let mut loaded = Vec::new();
-            for path in paths {
-                match project.read_project_file(&path) {
+            for (path, encoding) in paths {
+                match super::format::read_text_with_encoding(project.as_ref(), encoding, &path) {
                     Ok(text) => loaded.push((path, text)),
                     Err(err) => log::warn!("Failed to reload {}: {err}", path.display()),
                 }
