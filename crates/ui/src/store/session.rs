@@ -1,7 +1,8 @@
 //! Session paths are hints only: restore from the current project inventory and disk.
 use super::*;
 use open_deveco_core::{
-    AppServices, MediaKind, WorkspacePanel, WorkspaceSession, WorkspaceSplit, WorkspaceTab,
+    AppServices, FileEncoding, MediaKind, WorkspacePanel, WorkspaceSession, WorkspaceSplit,
+    WorkspaceTab,
 };
 use std::{collections::HashMap, path::Path};
 
@@ -91,6 +92,7 @@ pub(super) fn open_tabs(
     root: &Path,
     files: &mut [FileEntry],
     session: Option<&WorkspaceSession>,
+    rules: &[open_deveco_core::model::FileEncodingRule],
 ) -> RestoredTabs {
     let Some(saved) = session.filter(|s| !s.tabs.is_empty()) else {
         return RestoredTabs {
@@ -126,7 +128,13 @@ pub(super) fn open_tabs(
             return;
         }
         let is_media = MediaKind::from_path(&entry.full_path).is_some();
-        match services.project.read_project_file(&entry.full_path) {
+        let encoding = super::format::encoding_rule_for(rules, root, &entry.full_path)
+            .unwrap_or(FileEncoding::Utf8);
+        match super::format::read_text_with_encoding(
+            services.project.as_ref(),
+            encoding,
+            &entry.full_path,
+        ) {
             Ok(text) => {
                 if !is_media {
                     documents.push(idx);
@@ -314,7 +322,13 @@ mod tests {
             s.files[0].pinned = false;
             s.split_mode = None;
             s.split_file_index = None;
-            let restored = open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            let restored = open_tabs(
+                &app_services(),
+                &s.project.root,
+                &mut s.files,
+                Some(&saved),
+                &s.preferences.editor_options.file_encodings,
+            );
             (s.open_tabs, s.active_file_index) = (restored.tabs, restored.active);
             restore_layout(s, Some(&saved));
             assert_eq!(s.open_tabs, [0, 1]);
@@ -392,7 +406,13 @@ mod tests {
                 file.content = None;
                 file.pinned = false;
             }
-            let restored = open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            let restored = open_tabs(
+                &app_services(),
+                &s.project.root,
+                &mut s.files,
+                Some(&saved),
+                &s.preferences.editor_options.file_encodings,
+            );
             (s.open_tabs, s.active_file_index) = (restored.tabs, restored.active);
             assert_eq!(s.open_tabs, vec![0, 1]);
             assert_eq!(s.active_file_index, Some(1));
