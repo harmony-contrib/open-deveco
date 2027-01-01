@@ -345,6 +345,34 @@ pub(crate) fn cancel_popup() {
     crate::projects::after_render(|| EditorTarget::active().focus_source());
 }
 
+fn popup_restored_selection(
+    items: &[StructureSymbol],
+    selected: Option<&StructureSymbol>,
+) -> usize {
+    selected
+        .and_then(|symbol| {
+            popup_visible(items, "")
+                .iter()
+                .position(|row| row.item == *symbol)
+        })
+        .unwrap_or(0)
+}
+
+/// Escape clears an active filter first, restoring the unfiltered tree while
+/// keeping the selected symbol selected by identity. A second Escape closes
+/// the popup and returns focus to the editor.
+pub(crate) fn escape_popup(items: Memo<Vec<StructureSymbol>>, selected: Option<StructureSymbol>) {
+    if popup_query().trim().is_empty() {
+        cancel_popup();
+        return;
+    }
+    let restored = items.with_untracked(|items| popup_restored_selection(items, selected.as_ref()));
+    popup_form().update(|form| {
+        form.query.clear();
+        form.selected = restored;
+    });
+}
+
 pub(crate) fn popup_query() -> String {
     popup_form().with(|form| form.query.clone())
 }
@@ -595,6 +623,20 @@ mod tests {
             [false, true]
         );
         assert!(popup_visible(&items, "missing").is_empty());
+    }
+
+    #[test]
+    fn popup_escape_maps_filtered_selection_back_to_unfiltered_ordinal() {
+        let items = fixture();
+        let filtered = popup_visible(&items, " INNER ");
+        assert_eq!(filtered.len(), 3);
+        let inner = filtered
+            .iter()
+            .find(|row| row.matches && row.item.symbol.name == "inner")
+            .expect("matching inner row");
+        assert_eq!(popup_restored_selection(&items, Some(&inner.item)), 3);
+        assert_eq!(popup_restored_selection(&items, Some(&items[2])), 2);
+        assert_eq!(popup_restored_selection(&items, None), 0);
     }
 
     #[test]

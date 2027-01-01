@@ -139,11 +139,15 @@ fn symbol_row(value: ReadSignal<Row>, position: ReadSignal<usize>) -> impl IntoE
 }
 
 pub(crate) fn file_structure_modal() -> impl IntoElement {
-    super::dismiss_on_escape(store::structure::cancel_popup);
     let items = store::structure::symbols();
     let rows = computed(move || {
         let query = store::structure::popup_query();
         items.with(|items| store::structure::popup_visible(items, &query))
+    });
+    super::dismiss_on_escape(move || {
+        let selected = store::structure::popup_selected();
+        let item = rows.with_untracked(|rows| rows.get(selected).map(|row| row.item.clone()));
+        store::structure::escape_popup(items, item);
     });
     let jump_selected = move || {
         if !store::structure::popup_open() {
@@ -306,6 +310,7 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
         crate::projects::test_scope();
     }
 
@@ -314,11 +319,11 @@ mod tests {
         init();
         store::seed_project_root(std::path::PathBuf::from("/samples/file-structure-957"));
         store::seed_plugin_editor_arkts(
-            "@Entry\n@Component\nstruct Index {\n  @State count: number = 0\n\n  build() {}\n}",
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {}\n}",
         );
         store::seed_outline_symbols(vec![
             outline_symbol("Index", "@Entry @Component struct", 3, 0),
-            outline_symbol("count", "@State field", 4, 1),
+            outline_symbol("message", "@State field", 4, 1),
             outline_symbol("build", "method", 6, 1),
         ]);
         store::set_editor_cursor_pos(1, 1);
@@ -341,6 +346,15 @@ mod tests {
             .child(text(|| {
                 format!("Selected {}", store::structure::popup_selected())
             }))
+            .child(text(|| {
+                format!("content={}", store::active_content().replace('\n', "|"))
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
             .child(when(store::structure::popup_open, file_structure_modal))
     }
 
@@ -389,6 +403,124 @@ mod tests {
         app.wait_for("Sidebar true true")
     }
 
+    #[test]
+    fn escape_clears_filter_preserves_selection_and_enter_jumps() -> Result<(), String> {
+        let mut app = start_popup();
+        app.wait_for("Cursor 1:1")?;
+        app.wait_for("id:workspace-editor")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.type_text("id:file-structure-filter", "message")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for_gone("id:file-structure-row-2", TIMEOUT)?;
+        app.wait_for("Selected 1")?;
+
+        app.press_key("escape")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for("Selected 1")?;
+        app.wait_until("filter cleared", TIMEOUT, |screen| {
+            screen
+                .input_text("id:file-structure-filter")
+                .is_ok_and(|text| text == Some(""))
+        })?;
+        assert!(app.screen().matches("id:file-structure-modal")?);
+
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 4:10")
+    }
+
+    #[component]
+    fn EntryAbilityHarness() -> impl IntoElement {
+        init();
+        store::seed_project_root(std::path::PathBuf::from(
+            "/samples/file-structure-1112-entry-ability",
+        ));
+        store::seed_plugin_editor_arkts(
+            "import { UIAbility } from '@kit.AbilityKit';\n\nexport default class EntryAbility extends UIAbility {\n  onCreate(): void {}\n\n  onWindowStageCreate(): void {}\n\n  onWindowStageDestroy(): void {}\n}",
+        );
+        store::seed_outline_symbols(vec![
+            outline_symbol("EntryAbility", "class", 3, 0),
+            outline_symbol("onCreate", "method", 4, 1),
+            outline_symbol("onWindowStageCreate", "method", 6, 1),
+            outline_symbol("onWindowStageDestroy", "method", 8, 1),
+        ]);
+        store::set_editor_cursor_pos(1, 1);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(text(|| {
+                format!("Selected {}", store::structure::popup_selected())
+            }))
+            .child(when(store::structure::popup_open, file_structure_modal))
+    }
+
+    #[test]
+    fn escape_restores_entry_ability_filtered_rows_and_symbol_selection() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EntryAbilityHarness>());
+        config.viewport = Size::new(px(900.), px(620.));
+        config.environment.os = Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-3")?;
+
+        app.type_text("id:file-structure-filter", "onw")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.wait_for_gone("id:file-structure-row-1", TIMEOUT)?;
+        app.wait_for("Selected 1")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 2")?;
+
+        app.press_key("escape")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for("Selected 3")?;
+        app.wait_until("filter cleared", TIMEOUT, |screen| {
+            screen
+                .input_text("id:file-structure-filter")
+                .is_ok_and(|text| text == Some(""))
+        })?;
+        assert!(app.screen().matches("id:file-structure-modal")?);
+
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 8:3")
+    }
+
+    #[test]
+    fn second_escape_closes_modal_and_restores_editor_focus() -> Result<(), String> {
+        let mut app = start_popup();
+        app.wait_for("Cursor 1:1")?;
+        app.wait_for("id:workspace-editor")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.type_text("id:file-structure-filter", "message")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for_gone("id:file-structure-row-2", TIMEOUT)?;
+        app.wait_for("Selected 1")?;
+
+        app.press_key("escape")?;
+        app.wait_for("Selected 1")?;
+        assert!(app.screen().matches("id:file-structure-modal")?);
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.press_key("q")?;
+        app.wait_for("text:/content=.*q/")
+    }
+
     #[component]
     fn EmptyHarness() -> impl IntoElement {
         init();
@@ -420,11 +552,22 @@ mod tests {
         app.wait_for("id:file-structure-modal")?;
         app.wait_for("id:file-structure-empty")?;
         app.wait_for("No recognizable outline symbols in active file")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-empty")?;
         app.press_key("enter")?;
         app.wait_for("Cursor 1:1")?;
         app.wait_for("id:file-structure-modal")?;
         app.type_text("id:file-structure-filter", "missing")?;
         app.wait_for("No matching symbols")?;
+        app.press_key("escape")?;
+        app.wait_for("id:file-structure-empty")?;
+        app.wait_for("No recognizable outline symbols in active file")?;
+        assert!(app.screen().matches("id:file-structure-modal")?);
         app.press_key("escape")?;
         app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
         app.wait_for("Cursor 1:1")
@@ -571,7 +714,7 @@ mod tests {
     }
 
     #[component]
-    fn EntryAbilityHarness() -> impl IntoElement {
+    fn EntryAbilityAncestorHarness() -> impl IntoElement {
         init();
         store::seed_project_root(std::path::PathBuf::from(
             "/samples/file-structure-entry-ability-1113",
@@ -602,7 +745,8 @@ mod tests {
 
     #[test]
     fn popup_filter_keeps_entry_ability_owner_for_matching_methods() -> Result<(), String> {
-        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EntryAbilityHarness>());
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<EntryAbilityAncestorHarness>());
         config.viewport = Size::new(px(900.), px(620.));
         config.environment.os = Os::Linux;
         let mut app = Headless::start(config).unwrap();
