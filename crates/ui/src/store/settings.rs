@@ -831,6 +831,18 @@ pub(crate) fn test_seed_toolchain(saved: ToolchainSettings) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_preferences_for_test(prefs: open_deveco_core::IdePreferences) {
+    let _ = app_services().project.save_preferences(&prefs);
+    state().update(|s| {
+        s.preferences = prefs.clone();
+        s.pref_draft = prefs.clone();
+        s.pref_persisted = prefs;
+        s.preference_error = None;
+        s.show_settings_modal = false;
+    });
+}
+
+#[cfg(test)]
 pub(crate) fn test_sync_toolchain_merge(incoming: ToolchainSettings) {
     state().update(|s| update_remote_toolchain(s, &incoming));
 }

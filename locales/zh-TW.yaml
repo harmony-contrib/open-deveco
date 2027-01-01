@@ -6933,6 +6933,7 @@ file_encodings:
   add: "新增規則"
   hint: "規則依序從專案根目錄比對精確路徑、目錄前綴、絕對路徑或 *.ext 萬用字元，包括 *.d.ts 等多段後綴。相對規則不再以字尾命中巢狀模組。"
   pattern_placeholder: "例如 legacy/*、entry/src/Main.ets 或 *.log"
+  conflict: "樣式 %{pattern} 已被前面的規則對應為 %{encoding}。前面的規則優先生效，因此此規則不會生效。請修改其樣式或編碼，或刪除此規則。"
 
 inlay_hints:
   types: "類型"
