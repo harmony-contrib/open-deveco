@@ -8,7 +8,10 @@ use crate::i18n::{tr, tr_string};
 use crate::modals::dialogs::form_row;
 use open_deveco_core::FileEncoding;
 use open_deveco_core::model::developer_tools::HotSwap;
-use open_deveco_core::model::{ClangdIndexMode, FileEncodingRule, FileTypeRule, InlayHintOptions};
+use open_deveco_core::model::{
+    ClangdIndexMode, FileEncodingRule, FileTypeRule, InlayHintOptions,
+    normalized_file_type_extension,
+};
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
     use SettingsPage::*;
@@ -77,6 +80,14 @@ pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
         .any(|rule| rule.language.trim().is_empty())
     {
         return Err(nsh_core::t!("file_types.invalid_language"));
+    }
+    if prefs
+        .editor_options
+        .file_types
+        .iter()
+        .any(|rule| !rule.has_valid_extension())
+    {
+        return Err(nsh_core::t!("file_types.invalid_extension"));
     }
     if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
@@ -151,9 +162,12 @@ fn file_types_page() -> View {
     let initial: Vec<TypeRow> = store::draft_pref(|p| p.editor_options.file_types.clone())
         .into_iter()
         .enumerate()
-        .map(|(index, rule)| TypeRow {
-            id: index as u64,
-            rule,
+        .map(|(index, mut rule)| {
+            rule.normalize_extension();
+            TypeRow {
+                id: index as u64,
+                rule,
+            }
         })
         .collect();
     let rows = signal(initial);
@@ -211,85 +225,111 @@ fn file_types_page() -> View {
             |row| row.id,
             move |row, _| {
                 let id = row.get_untracked().id;
+                let invalid = move || !row.get().rule.has_valid_extension();
                 view()
                     .w_full()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .test_id(&format!("file_types.row-{id}"))
                     .child(
-                        text_field()
-                            .test_id(&format!("file_types.extension-{id}"))
-                            .w(px(160.))
-                            .placeholder(tr_string("file_types.extension_placeholder"))
-                            .value(move || row.get().rule.extension)
-                            .on_change(move |value: &str| {
-                                let value = value.trim_start_matches('.').to_ascii_lowercase();
-                                rows.update(|list| {
-                                    if let Some(item) = list.iter_mut().find(|item| item.id == id) {
-                                        item.rule.extension = value;
-                                    }
-                                });
-                                let snapshot = rows
-                                    .get_untracked()
-                                    .into_iter()
-                                    .map(|row| row.rule)
-                                    .collect::<Vec<_>>();
-                                store::edit_pref(move |p| p.editor_options.file_types = snapshot);
-                            }),
-                    )
-                    .child(
                         view()
-                            .flex_1()
-                            .child(config_menu(
-                                Lucide::ChevronDown,
-                                move || language_name(&row.get().rule.language),
-                                || px(220.),
-                                LANGUAGES
-                                    .into_iter()
-                                    .map(|language| {
-                                        menu_action(language_name(language), move || {
-                                            rows.update(|list| {
-                                                if let Some(item) =
-                                                    list.iter_mut().find(|item| item.id == id)
-                                                {
-                                                    item.rule.language = language.into();
-                                                }
-                                            });
-                                            let snapshot = rows
-                                                .get_untracked()
-                                                .into_iter()
-                                                .map(|row| row.rule)
-                                                .collect::<Vec<_>>();
-                                            store::edit_pref(move |p| {
-                                                p.editor_options.file_types = snapshot
-                                            });
-                                        })
-                                        .into_element()
-                                    })
-                                    .collect(),
-                            ))
-                            .test_id(&format!("file_types.language-{id}")),
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text_field()
+                                    .test_id(&format!("file_types.extension-{id}"))
+                                    .w(px(160.))
+                                    .placeholder(tr_string("file_types.extension_placeholder"))
+                                    .value(move || row.get().rule.extension)
+                                    .style_when(invalid, |s| s.border_color(|| theme().destructive))
+                                    .on_change(move |value: &str| {
+                                        let value = normalized_file_type_extension(value);
+                                        rows.update(|list| {
+                                            if let Some(item) =
+                                                list.iter_mut().find(|item| item.id == id)
+                                            {
+                                                item.rule.extension = value;
+                                            }
+                                        });
+                                        let snapshot = rows
+                                            .get_untracked()
+                                            .into_iter()
+                                            .map(|row| row.rule)
+                                            .collect::<Vec<_>>();
+                                        store::edit_pref(move |p| {
+                                            p.editor_options.file_types = snapshot
+                                        });
+                                    }),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .child(config_menu(
+                                        Lucide::ChevronDown,
+                                        move || language_name(&row.get().rule.language),
+                                        || px(220.),
+                                        LANGUAGES
+                                            .into_iter()
+                                            .map(|language| {
+                                                menu_action(language_name(language), move || {
+                                                    rows.update(|list| {
+                                                        if let Some(item) = list
+                                                            .iter_mut()
+                                                            .find(|item| item.id == id)
+                                                        {
+                                                            item.rule.language = language.into();
+                                                        }
+                                                    });
+                                                    let snapshot = rows
+                                                        .get_untracked()
+                                                        .into_iter()
+                                                        .map(|row| row.rule)
+                                                        .collect::<Vec<_>>();
+                                                    store::edit_pref(move |p| {
+                                                        p.editor_options.file_types = snapshot
+                                                    });
+                                                })
+                                                .into_element()
+                                            })
+                                            .collect(),
+                                    ))
+                                    .test_id(&format!("file_types.language-{id}")),
+                            )
+                            .child(
+                                icon_button(
+                                    Lucide::Trash,
+                                    tr("modals.delete"),
+                                    || false,
+                                    move || {
+                                        rows.update(|list| {
+                                            list.retain(|item| item.id != id);
+                                        });
+                                        let snapshot = rows
+                                            .get_untracked()
+                                            .into_iter()
+                                            .map(|row| row.rule)
+                                            .collect::<Vec<_>>();
+                                        store::edit_pref(move |p| {
+                                            p.editor_options.file_types = snapshot
+                                        });
+                                    },
+                                )
+                                .test_id(&format!("file_types.remove-{id}")),
+                            ),
                     )
-                    .child(
-                        icon_button(
-                            Lucide::Trash,
-                            tr("modals.delete"),
-                            || false,
-                            move || {
-                                rows.update(|list| {
-                                    list.retain(|item| item.id != id);
-                                });
-                                let snapshot = rows
-                                    .get_untracked()
-                                    .into_iter()
-                                    .map(|row| row.rule)
-                                    .collect::<Vec<_>>();
-                                store::edit_pref(move |p| p.editor_options.file_types = snapshot);
-                            },
-                        )
-                        .test_id(&format!("file_types.remove-{id}")),
-                    )
+                    .child(when(invalid, move || {
+                        view()
+                            .test_id(&format!("file_types.error-{id}"))
+                            .w_full()
+                            .child(
+                                text(tr("file_types.invalid_extension"))
+                                    .text_size(px(12.))
+                                    .whitespace_normal()
+                                    .text_color(|| theme().destructive),
+                            )
+                    }))
             },
         ))
         .child(note("file_types.hint"))
@@ -1654,6 +1694,123 @@ mod tests {
         app.press("id:settings-ok")?;
         app.wait_for_gone("id:settings-footer", timeout)?;
         app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_normalize_star_dot_leading_dot_and_whitespace() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.type_text("id:file_types.extension-0", "*.ets")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for_gone("id:file_types.error-0", timeout)?;
+        app.wait_for("draft-rules [ets=plaintext] error []")?;
+        app.press("Plain Text")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-1")?;
+        app.type_text("id:file_types.extension-1", ".mjs")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-1")?,
+            Some("mjs")
+        );
+        app.wait_for("draft-rules [ets=rust,mjs=plaintext] error []")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-2")?;
+        app.type_text("id:file_types.extension-2", "  *.TS  ")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-2")?,
+            Some("ts")
+        );
+        app.wait_for("draft-rules [ets=rust,mjs=plaintext,ts=plaintext] error []")?;
+        app.wait_for_gone("id:file_types.error-2", timeout)?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=rust,mjs=plaintext,ts=plaintext] resolved rust")?;
+
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-2")?;
+        for (id, expected) in [
+            ("file_types.extension-0", "ets"),
+            ("file_types.extension-1", "mjs"),
+            ("file_types.extension-2", "ts"),
+        ] {
+            assert_eq!(
+                app.screen().input_text(&format!("id:{id}"))?,
+                Some(expected),
+                "{id}"
+            );
+        }
+        app.wait_for("draft-rules [ets=rust,mjs=plaintext,ts=plaintext] error []")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_invalid_composite_pattern_is_flagged_and_blocks_apply() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.type_text("id:file_types.extension-0", "*.d.ts")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("d.ts")
+        );
+        app.wait_for("draft-rules [d.ts=plaintext] error []")?;
+        app.wait_for("id:file_types.error-0")?;
+        app.wait_for("id:file_types.error-0 >> text:/one extension/")?;
+        app.press("Plain Text")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("draft-rules [d.ts=rust] error []")?;
+
+        // Both Apply and OK stay blocked and persist nothing.
+        app.press("id:settings-apply")?;
+        app.wait_for("text:/invalid input: .*one extension/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert!(app.screen().layout("id:file_types.row-0")?.is_some());
+        app.wait_for("saved-rules [] resolved arkts")?;
+        app.press("id:settings-ok")?;
+        app.wait_for("text:/invalid input: .*one extension/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        // Correcting the pattern clears the inline error and saves canonical ets.
+        app.clear("id:file_types.extension-0")?;
+        app.type_text("id:file_types.extension-0", "*.ets")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for_gone("id:file_types.error-0", timeout)?;
+        app.wait_for_gone("text:/invalid input: .*one extension/", timeout)?;
+        app.press("id:settings-apply")?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        app.wait_for_gone("Unsaved settings changes", timeout)?;
         Ok(())
     }
 

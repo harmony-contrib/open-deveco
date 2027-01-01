@@ -867,17 +867,12 @@ pub(crate) fn language_from_setting(name: &str) -> Option<LanguageId> {
 
 fn configured_language(path: &Path, prefs: &super::IdePreferences) -> Option<LanguageId> {
     let ext = path.extension().and_then(|ext| ext.to_str())?;
-    let name = prefs
-        .editor_options
-        .file_types
-        .iter()
-        .find(|rule| {
-            rule.extension
-                .trim_start_matches('.')
-                .eq_ignore_ascii_case(ext)
-        })
-        .map(|rule| rule.language.clone())?;
-    language_from_setting(&name)
+    let rule = prefs.editor_options.file_types.iter().find(|rule| {
+        let extension = open_deveco_core::model::normalized_file_type_extension(&rule.extension);
+        open_deveco_core::model::valid_file_type_extension(&extension)
+            && extension.eq_ignore_ascii_case(ext)
+    })?;
+    language_from_setting(&rule.language)
 }
 
 /// Resolve the language when preferences and the plugin catalog were already captured.
@@ -5307,6 +5302,55 @@ mod tab_tests {
 
         let default_rule = open_deveco_core::model::FileTypeRule::default();
         assert_eq!(default_rule.language, "plaintext");
+    }
+
+    #[test]
+    fn file_type_extension_rules_resolve_ets_after_normalization() {
+        let path = Path::new("entry/src/main/ets/pages/active.ets");
+        let catalog = app_services().plugins.catalog();
+        let rule = |extension: &str, language: &str| {
+            let mut prefs = open_deveco_core::IdePreferences::default();
+            prefs
+                .editor_options
+                .file_types
+                .push(open_deveco_core::model::FileTypeRule {
+                    extension: extension.into(),
+                    language: language.into(),
+                });
+            prefs
+        };
+
+        // A valid single-segment rule maps active.ets to the chosen language.
+        assert_eq!(
+            language_for_prefs_with(path, &rule("ets", "rust"), &catalog),
+            LanguageId::Rust
+        );
+
+        // Clear `*.ets` spelling is canonicalized on load and still resolves.
+        let loaded: open_deveco_core::IdePreferences = serde_json::from_str(
+            r#"{"editor_options":{"file_types":[{"extension":"*.ets","language":"rust"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(loaded.editor_options.file_types[0].extension, "ets");
+        assert_eq!(
+            language_for_prefs_with(path, &loaded, &catalog),
+            LanguageId::Rust
+        );
+
+        // In-memory legacy data that skipped load normalization resolves too.
+        assert_eq!(
+            language_for_prefs_with(path, &rule("  *.ETS ", "rust"), &catalog),
+            LanguageId::Rust
+        );
+
+        // Composite or malformed patterns never silently claim active.ets.
+        for invalid in ["*.d.ts", "d.ts", "ets.ts", "ets*", "ets/", ""] {
+            assert_eq!(
+                language_for_prefs_with(path, &rule(invalid, "rust"), &catalog),
+                LanguageId::ArkTs,
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
