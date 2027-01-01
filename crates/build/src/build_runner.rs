@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -52,16 +52,25 @@ impl BuildRunner {
         &self,
         toolchain: &ToolchainSettings,
     ) -> CoreResult<Option<String>> {
-        use std::io::Read;
-        use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
-
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
         append_user_node_dirs(toolchain, &mut path_dirs);
         let Ok(arkdown) = Self::resolve_arkdown(toolchain, &path_dirs) else {
             return Ok(None);
         };
-        let mut cmd = Command::new(&arkdown);
+        Ok(self.probe_arkdown_version(&arkdown, &env_pairs, &path_dirs))
+    }
+
+    fn probe_arkdown_version(
+        &self,
+        arkdown: &Path,
+        env_pairs: &[(String, String)],
+        path_dirs: &[PathBuf],
+    ) -> Option<String> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let mut cmd = Command::new(arkdown);
         cmd.arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -72,11 +81,11 @@ impl BuildRunner {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        for (k, v) in &env_pairs {
+        for (k, v) in env_pairs {
             cmd.env(k, v);
         }
         if !path_dirs.is_empty() {
-            let mut merged = path_dirs;
+            let mut merged = path_dirs.to_vec();
             if let Some(existing) = std::env::var_os("PATH") {
                 merged.extend(std::env::split_paths(&existing));
             }
@@ -91,7 +100,7 @@ impl BuildRunner {
                     "Failed to probe arkdown version at {}: {err}",
                     arkdown.display()
                 );
-                return Ok(None);
+                return None;
             }
         };
         let stdout_handle = child.stdout.take().map(|pipe| {
@@ -112,11 +121,11 @@ impl BuildRunner {
                     let _ = child.kill();
                     let _ = child.wait();
                     log::warn!("Timed out probing arkdown version at {}", arkdown.display());
-                    return Ok(None);
+                    return None;
                 }
                 Err(err) => {
                     log::warn!("Failed waiting for arkdown --version: {err}");
-                    return Ok(None);
+                    return None;
                 }
             }
         };
@@ -125,9 +134,9 @@ impl BuildRunner {
             .unwrap_or_default();
         if !status.success() {
             log::warn!("arkdown --version exited with status {status}");
-            return Ok(None);
+            return None;
         }
-        Ok(parse_arkdown_version(&stdout))
+        parse_arkdown_version(&stdout)
     }
 
     pub(super) fn install_arkdown_cli(
@@ -149,50 +158,55 @@ impl BuildRunner {
         })?;
         if let Some(parent) = npm.parent()
             && !parent.as_os_str().is_empty()
+            && !path_dirs.contains(&parent.to_path_buf())
         {
             path_dirs.push(parent.to_path_buf());
         }
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut args = vec!["install", "-g", "@ohos-rs/arkdown@latest"];
-        #[cfg(unix)]
-        let prefix_dir = {
-            // If npm lives under a read-only system/root prefix (such as
-            // DevEco Studio's bundled /opt/devecostudio/tools/node), install
-            // into ~/.local so `npm install -g` succeeds without EACCES.
-            let ro_prefix = npm
-                .parent()
-                .and_then(|bin| bin.parent())
-                .is_some_and(|prefix| {
-                    let lib = prefix.join("lib").join("node_modules");
-                    !is_writable_dir(prefix) || (lib.exists() && !is_writable_dir(&lib))
-                });
-            if ro_prefix {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local"))
-            } else {
-                None
+        let prefix = arkdown_tool_prefix();
+        std::fs::create_dir_all(&prefix).map_err(|err| {
+            CoreError::ProcessFailed(format!(
+                "failed to create arkdown tool directory {}: {err}",
+                prefix.display()
+            ))
+        })?;
+        let prefix_str = prefix.display().to_string();
+        // Always install into Open-DevEco's own user tool directory. The npm
+        // binary (including DevEco Studio's bundled npm) must never select its
+        // own application/SDK prefix, whether or not that directory is writable.
+        let args = [
+            "install",
+            "-g",
+            "@ohos-rs/arkdown@latest",
+            "--prefix",
+            prefix_str.as_str(),
+        ];
+        let mut install_dirs = Vec::with_capacity(path_dirs.len() + 2);
+        for dir in [prefix.join("bin"), prefix.clone()] {
+            if !install_dirs.contains(&dir) {
+                install_dirs.push(dir);
             }
+        }
+        for dir in path_dirs {
+            if !install_dirs.contains(&dir) {
+                install_dirs.push(dir);
+            }
+        }
+        self.run_install_command(&npm, &args, &env_pairs, &install_dirs, "arkdown", on_log)?;
+        let resolved = resolve_installed_arkdown(&prefix).ok_or_else(|| {
+            CoreError::ProcessFailed(format!(
+                "arkdown installation could not be verified: no executable found under {}",
+                prefix.display()
+            ))
+        })?;
+        let Some(version) = self.probe_arkdown_version(&resolved, &env_pairs, &install_dirs) else {
+            return Err(CoreError::ProcessFailed(format!(
+                "arkdown installation could not be verified: {} --version did not report a valid version",
+                resolved.display()
+            )));
         };
-        #[cfg(unix)]
-        let prefix_str = prefix_dir.as_ref().map(|p| {
-            let bin = p.join("bin");
-            if !path_dirs.contains(&bin) {
-                path_dirs.push(bin);
-            }
-            p.display().to_string()
-        });
-        #[cfg(unix)]
-        if let Some(ref prefix) = prefix_str {
-            args.push("--prefix");
-            args.push(prefix.as_str());
-        }
-        self.run_install_command(&npm, &args, &env_pairs, &path_dirs, "arkdown", on_log)?;
-        let resolved = Self::resolve_arkdown(toolchain, &path_dirs).ok();
-        if let Some(ref path) = resolved {
-            on_log(format!("[arkdown] installed at {}", path.display()));
-        } else {
-            on_log("[arkdown] installation completed".into());
-        }
-        Ok(resolved)
+        log::info!("Installed arkdown {version} at {}", resolved.display());
+        on_log(format!("[arkdown] installed at {}", resolved.display()));
+        Ok(Some(resolved))
     }
 
     pub(super) fn install_ohpm_rs_cli(
@@ -467,20 +481,31 @@ fn resolve_tool(
     })
 }
 
-#[cfg(unix)]
-fn is_writable_dir(dir: &std::path::Path) -> bool {
-    let probe = dir.join(format!(".open-deveco-write-check-{}", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+fn arkdown_tool_prefix() -> PathBuf {
+    open_deveco_core::AppPaths::discover()
+        .data_dir
+        .join("tools")
+}
+
+fn resolve_installed_arkdown(prefix: &Path) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["arkdown.exe", "arkdown.cmd", "arkdown.bat", "arkdown"]
+    } else {
+        &["arkdown"]
+    };
+    let dirs = if cfg!(windows) {
+        [prefix.to_path_buf(), prefix.join("bin")]
+    } else {
+        [prefix.join("bin"), prefix.to_path_buf()]
+    };
+    dirs.iter()
+        .find_map(|dir| {
+            names
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|path| path.is_file())
+        })
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 #[cfg(test)]
@@ -517,6 +542,273 @@ mod portable_tests {
         let mut dirs = Vec::new();
         append_user_node_dirs(&tools, &mut dirs);
         assert!(dirs.contains(&node));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod install_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TestEnv {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl TestEnv {
+        fn new() -> Self {
+            Self {
+                _lock: ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner()),
+                saved: Vec::new(),
+            }
+        }
+
+        fn set_path(&mut self, key: &'static str, value: &Path) {
+            if !self.saved.iter().any(|(saved, _)| *saved == key) {
+                self.saved.push((key, std::env::var_os(key)));
+            }
+            // SAFETY: every test that mutates process environment holds ENV_LOCK
+            // for the whole test, and the previous values are restored on drop.
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..).rev() {
+                // SAFETY: this guard only restores values it saved while holding ENV_LOCK.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    struct RestorePermissions(PathBuf);
+
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            fn restore(path: &Path) {
+                let Ok(meta) = std::fs::symlink_metadata(path) else {
+                    return;
+                };
+                if meta.is_dir() {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+                    if let Ok(entries) = std::fs::read_dir(path) {
+                        for entry in entries.flatten() {
+                            restore(&entry.path());
+                        }
+                    }
+                } else {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+                }
+            }
+            restore(&self.0);
+        }
+    }
+
+    fn write_executable(path: &Path, body: &str, mode: u32) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn set_readonly_tree(root: &Path) {
+        fn walk(path: &Path) {
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    walk(&entry.unwrap().path());
+                }
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+            } else {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+        }
+        walk(root);
+    }
+
+    struct FakeStudio {
+        studio: PathBuf,
+        stale_arkdown: PathBuf,
+        record: PathBuf,
+    }
+
+    fn setup_fake_studio(tmp: &Path, version_line: &str) -> FakeStudio {
+        let studio = tmp.join("DevEco Studio.app/Contents");
+        std::fs::create_dir_all(studio.join("tools/hvigor/bin")).unwrap();
+        std::fs::create_dir_all(studio.join("tools/node/bin")).unwrap();
+        std::fs::create_dir_all(studio.join("sdk")).unwrap();
+        let record = tmp.join("npm-args.log");
+        let npm = studio.join("tools/node/bin/npm");
+        let script = format!(
+            r#"#!/bin/sh
+record='{record}'
+printf '%s\n' "$@" > "$record"
+prefix=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--prefix" ]; then
+    prefix="$arg"
+  fi
+  prev="$arg"
+done
+if [ -z "$prefix" ]; then
+  prefix="$(cd "$(dirname "$0")/.." && pwd)"
+fi
+mkdir -p "$prefix/bin" "$prefix/lib/node_modules/@ohos-rs/arkdown" || exit 1
+cat > "$prefix/bin/arkdown" <<'ARKDOWN_EOF'
+#!/bin/sh
+echo '{version_line}'
+ARKDOWN_EOF
+chmod +x "$prefix/bin/arkdown"
+echo "added 1 package"
+"#,
+            record = record.display(),
+            version_line = version_line,
+        );
+        write_executable(&npm, &script, 0o755);
+        let stale_arkdown = studio.join("tools/node/bin/arkdown");
+        write_executable(&stale_arkdown, "#!/bin/sh\necho 'arkdown 0.1.9'\n", 0o755);
+        FakeStudio {
+            studio,
+            stale_arkdown,
+            record,
+        }
+    }
+
+    fn toolchain_for(studio: &FakeStudio) -> ToolchainSettings {
+        ToolchainSettings {
+            sdk_path: Some(studio.studio.join("sdk").display().to_string()),
+            node_path: Some(
+                studio
+                    .studio
+                    .join("tools/node/bin/node")
+                    .display()
+                    .to_string(),
+            ),
+            arkdown_path: Some(studio.stale_arkdown.display().to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn recorded_args(record: &Path) -> Vec<String> {
+        std::fs::read_to_string(record)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn assert_install_uses_user_prefix(studio: &FakeStudio, expected_prefix: &Path) {
+        let runner = BuildRunner::new();
+        let toolchain = toolchain_for(studio);
+        let mut logs = Vec::new();
+        let resolved = runner
+            .install_arkdown_cli(&toolchain, &mut |line| logs.push(line))
+            .unwrap()
+            .expect("verified arkdown path");
+        assert_eq!(resolved, expected_prefix.join("bin/arkdown"));
+        assert!(resolved.starts_with(expected_prefix));
+        assert!(logs.iter().any(|line| line.contains("installed at")));
+
+        let args = recorded_args(&studio.record);
+        let prefix_pos = args
+            .iter()
+            .position(|arg| arg == "--prefix")
+            .expect("npm must receive --prefix");
+        assert_eq!(Path::new(&args[prefix_pos + 1]), expected_prefix);
+        assert!(args.iter().any(|arg| arg == "install"));
+        assert!(args.iter().any(|arg| arg == "-g"));
+        assert!(args.iter().any(|arg| arg == "@ohos-rs/arkdown@latest"));
+
+        assert_eq!(
+            std::fs::read_to_string(&studio.stale_arkdown)
+                .unwrap()
+                .trim(),
+            "#!/bin/sh\necho 'arkdown 0.1.9'"
+        );
+        assert!(!studio.studio.join("tools/node/lib").exists());
+
+        let installed = ToolchainSettings {
+            arkdown_path: Some(resolved.display().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            runner
+                .detect_arkdown_version(&installed)
+                .unwrap()
+                .as_deref(),
+            Some("0.1.11")
+        );
+    }
+
+    #[test]
+    fn installs_into_open_deveco_tools_even_when_bundled_npm_app_is_writable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let studio = setup_fake_studio(tmp.path(), "arkdown 0.1.11");
+        assert_install_uses_user_prefix(&studio, &profile.join("data/tools"));
+    }
+
+    #[test]
+    fn installs_into_open_deveco_tools_when_bundled_npm_app_is_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let studio = setup_fake_studio(tmp.path(), "arkdown 0.1.11");
+        let _restore = RestorePermissions(studio.studio.clone());
+        set_readonly_tree(&studio.studio);
+        assert_install_uses_user_prefix(&studio, &profile.join("data/tools"));
+    }
+
+    #[test]
+    fn custom_open_deveco_home_isolates_installed_arkdown_from_home_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom_home = tmp.path().join("portable profile");
+        let fake_user_home = tmp.path().join("user-home");
+        let mut env = TestEnv::new();
+        env.set_path("HOME", &fake_user_home);
+        env.set_path("OPEN_DEVECO_HOME", &custom_home);
+        let studio = setup_fake_studio(tmp.path(), "arkdown 0.1.11");
+        let expected = custom_home.join("data/tools");
+        assert_install_uses_user_prefix(&studio, &expected);
+        assert!(!expected.starts_with(&fake_user_home));
+        assert!(!fake_user_home.join(".local").exists());
+    }
+
+    #[test]
+    fn errors_when_installed_cli_fails_version_verification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let studio = setup_fake_studio(tmp.path(), "not-a-version");
+        let runner = BuildRunner::new();
+        let mut logs = Vec::new();
+        let error = runner
+            .install_arkdown_cli(&toolchain_for(&studio), &mut |line| logs.push(line))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("could not be verified"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            recorded_args(&studio.record)
+                .iter()
+                .any(|arg| arg == "--prefix")
+        );
     }
 }
 

@@ -3918,6 +3918,7 @@ build_sync:
   err_npm_not_found: "npm was not found. Install Node.js or configure its path in Toolchains"
   err_cargo_not_found: "cargo was not found. Install Rust/Cargo or configure CARGO_HOME in Toolchains"
   err_arkdown_install_cancelled: "Arkdown installation was cancelled"
+  err_arkdown_install_unverified: "Arkdown was installed but the CLI could not be verified. Check the installation log"
   err_ohpm_rs_install_cancelled: "ohpm-rs installation was cancelled"
   err_installer_disconnected: "Installer channel disconnected unexpectedly"
   repair_configure_signing: "Configure Signing"
