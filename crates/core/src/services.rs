@@ -1031,6 +1031,18 @@ pub trait ProjectService: Send + Sync {
         std::fs::read(file_path)
     }
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
+    /// Write raw bytes to a project file. UTF-8 content (including a UTF-8
+    /// BOM) delegates to `write_project_file` so existing service wrappers
+    /// keep intercepting saves; byte-only services override this directly.
+    fn write_project_file_bytes(&self, file_path: &Path, content: &[u8]) -> CoreResult<()> {
+        let text = std::str::from_utf8(content).map_err(|err| {
+            crate::CoreError::InvalidInput(format!(
+                "cannot write non-UTF-8 project file bytes to {}: {err}",
+                file_path.display()
+            ))
+        })?;
+        self.write_project_file(file_path, text)
+    }
     fn prepare_resource(
         &self,
         _root: &Path,

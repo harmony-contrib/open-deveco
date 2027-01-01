@@ -404,3 +404,78 @@ fn mixed_restore_removes_newly_created_files_when_existing_writes_fail() {
     assert!(result.is_err());
     assert!(!root.join("lost").exists());
 }
+
+#[test]
+fn write_project_file_bytes_preserves_utf8_bom_without_duplicating() {
+    let (_tmp, p, root) = fixture();
+    let path = root.join("src/Active.ets");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bom = vec![0xEF, 0xBB, 0xBF];
+    bom.extend_from_slice(b"alpha\n");
+    p.write_project_file_bytes(&path, &bom).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bom);
+    assert_eq!(p.read_project_file_bytes(&path).unwrap(), bom);
+    assert_eq!(p.read_project_file(&path).unwrap(), "\u{feff}alpha\n");
+    p.write_project_file_bytes(&path, &bom).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bom);
+    p.write_project_file_bytes(&path, b"alpha\n").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"alpha\n");
+    assert_eq!(p.read_project_file(&path).unwrap(), "alpha\n");
+}
+
+#[test]
+fn history_review_preserves_utf8_bom_content_and_restores_marker() {
+    use open_deveco_core::history::ReviewMode;
+    let (_tmp, p, root) = fixture();
+    let rel = "src/Active.ets";
+    fs::create_dir_all(root.join("src")).unwrap();
+    let path = root.join(rel);
+    fs::write(&path, "alpha\n").unwrap();
+    let bom = "\u{feff}alpha\n";
+    let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+    bom_bytes.extend_from_slice(b"alpha\n");
+
+    // First save adds UTF-8 BOM bytes and records the unbommed original.
+    p.write_history_document(&root, Path::new(rel), bom)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bom_bytes);
+    let timeline = p.local_history_timeline(&root, rel, false, "").unwrap();
+    assert_eq!(timeline.revisions.len(), 1);
+    let preview = p
+        .preview_local_history(&root, timeline.revisions[0].id)
+        .unwrap();
+    assert_eq!(preview.text.as_deref(), Some("alpha\n"));
+    assert_eq!(preview.current.as_deref(), Some(bom));
+
+    // Repeating the same canonical save neither duplicates bytes nor history.
+    p.write_history_document(&root, Path::new(rel), bom)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bom_bytes);
+    assert_eq!(
+        p.local_history_timeline(&root, rel, false, "")
+            .unwrap()
+            .revisions
+            .len(),
+        1
+    );
+
+    // Clearing back to UTF-8 records the BOM original and removes BOM bytes.
+    p.write_history_document(&root, Path::new(rel), "beta\n")
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"beta\n");
+    let timeline = p.local_history_timeline(&root, rel, false, "").unwrap();
+    assert_eq!(timeline.revisions.len(), 2);
+    let clear_id = timeline.revisions[0].id;
+    let preview = p.preview_local_history(&root, clear_id).unwrap();
+    assert_eq!(preview.text.as_deref(), Some(bom));
+    assert_eq!(preview.current.as_deref(), Some("beta\n"));
+
+    // Rolling the review back restores the BOM-marked bytes verbatim.
+    let review = p
+        .review_local_history(&root, rel, false, clear_id, ReviewMode::Rollback)
+        .unwrap();
+    assert_eq!(review.files[0].text.as_deref(), Some(bom));
+    assert_eq!(review.files[0].current.as_deref(), Some("beta\n"));
+    p.apply_history_review(&root, &review).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bom_bytes);
+}

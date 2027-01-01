@@ -81,11 +81,11 @@ pub(crate) fn display(text: SharedString) -> SharedString {
     }
 }
 
-pub(super) fn encode(formats: &Formats, f: &FileEntry, next: SharedString) -> SharedString {
+pub(super) fn encode(s: &IdeState, f: &FileEntry, next: SharedString) -> SharedString {
     let old = f.content.as_deref().unwrap_or("");
-    let opts = formats.get(&f.full_path).copied().unwrap_or_default();
+    let opts = options(s, f);
     let ending = opts.ending.unwrap_or_else(|| Ending::detect(old));
-    let bom = opts.bom.unwrap_or_else(|| old.starts_with('\u{feff}'));
+    let bom = effective_encoding(s, f) == FileEncoding::Utf8Bom;
     let normalized = display(next);
     let text = match ending {
         Ending::Lf => normalized,
@@ -580,23 +580,24 @@ pub(crate) fn encoding() -> FileEncoding {
     })
 }
 pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding {
-    s.formats
-        .get(path)
-        .and_then(|o| o.encoding)
-        .or_else(|| {
-            encoding_rule_for(
-                &s.preferences.editor_options.file_encodings,
-                &s.project.root,
-                path,
-            )
-        })
-        .unwrap_or_else(|| {
-            if s.formats.get(path).and_then(|o| o.bom).unwrap_or(false) {
-                FileEncoding::Utf8Bom
-            } else {
-                FileEncoding::Utf8
-            }
-        })
+    if let Some(file) = s.files.iter().find(|file| file.full_path == path) {
+        return effective_encoding(s, file);
+    }
+    if let Some(encoding) = s.formats.get(path).and_then(|o| o.encoding) {
+        return encoding;
+    }
+    if let Some(encoding) = encoding_rule_for(
+        &s.preferences.editor_options.file_encodings,
+        &s.project.root,
+        path,
+    ) {
+        return encoding;
+    }
+    if s.formats.get(path).and_then(|o| o.bom).unwrap_or(false) {
+        FileEncoding::Utf8Bom
+    } else {
+        FileEncoding::Utf8
+    }
 }
 /// Encoding used to decode bytes on disk. While a conversion is pending, disk
 /// still holds the previous encoding until a save commits the new one.
@@ -2023,6 +2024,62 @@ mod tests {
         assert_eq!(encode_bytes(sample, Utf16Be).unwrap(), b"\xFE\xFF\0a\0b");
         assert_eq!(encode_bytes(sample, Gbk).unwrap(), b"ab");
         assert_eq!(encode_bytes(sample, Iso88591).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn encode_uses_rule_and_manual_override_utf8_bom_semantics() {
+        use open_deveco_core::model::FileEncodingRule;
+        let root = std::path::Path::new("/workspace");
+        let path = root.join("src/active.ets");
+        let mut state = IdeState::default();
+        state.project.root = root.to_path_buf();
+        state.preferences.editor_options.file_encodings = vec![FileEncodingRule {
+            pattern: "*.ets".into(),
+            encoding: FileEncoding::Utf8Bom,
+        }];
+        let file = FileEntry {
+            full_path: path.clone(),
+            path: "src/active.ets".into(),
+            display_name: "active.ets".into(),
+            language: LanguageId::ArkTs,
+            content: Some("body\n".into()),
+            dirty: false,
+            pinned: false,
+        };
+        assert_eq!(effective_encoding(&state, &file), FileEncoding::Utf8Bom);
+        assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8Bom);
+        assert_eq!(
+            encode(&state, &file, "next\n".into()).as_str(),
+            "\u{feff}next\n"
+        );
+
+        // An explicit per-file override wins over the matching rule.
+        state.formats.insert(
+            path.clone(),
+            Options {
+                encoding: Some(FileEncoding::Utf8),
+                bom: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(encode(&state, &file, "next\n".into()).as_str(), "next\n");
+        state.formats.get_mut(&path).unwrap().encoding = Some(FileEncoding::Utf8Bom);
+        state.formats.get_mut(&path).unwrap().bom = Some(true);
+        assert_eq!(
+            encode(&state, &file, "next\n".into()).as_str(),
+            "\u{feff}next\n"
+        );
+
+        // Without formats, BOM auto-detection still follows content.
+        state.formats.clear();
+        state.preferences.editor_options.file_encodings.clear();
+        let mut bom_file = file;
+        bom_file.content = Some("\u{feff}body\n".into());
+        assert_eq!(effective_encoding(&state, &bom_file), FileEncoding::Utf8Bom);
+        assert_eq!(
+            encode(&state, &bom_file, "next\n".into()).as_str(),
+            "\u{feff}next\n"
+        );
     }
 
     #[test]

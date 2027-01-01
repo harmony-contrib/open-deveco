@@ -559,7 +559,7 @@ pub fn format_active_file() {
                 let services = app_services();
                 match result {
                     Ok(formatted) => {
-                        let formatted = super::format::encode(&s.formats, file, formatted.into());
+                        let formatted = super::format::encode(s, file, formatted.into());
                         if formatted != content {
                             let prev_content = if let Some(file) = s.files.get_mut(idx) {
                                 super::navigation::edited(

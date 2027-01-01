@@ -28,7 +28,7 @@ pub use entries::{create_project_entry, rename_project_file};
 pub use files::{
     create_scratch_file, delete_scratch_file, list_project_files, list_project_files_excluding,
     list_scratch_files, read_file_bytes, read_project_file, rename_scratch_file,
-    write_project_file,
+    write_project_file_bytes,
 };
 pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};

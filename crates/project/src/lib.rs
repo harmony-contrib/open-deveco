@@ -501,8 +501,12 @@ impl ProjectService for ProjectManager {
     }
 
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
+        self.write_project_file_bytes(file_path, content.as_bytes())
+    }
+
+    fn write_project_file_bytes(&self, file_path: &Path, content: &[u8]) -> CoreResult<()> {
         log::info!("Writing project file {}", file_path.display());
-        let result = scanner::write_project_file(file_path, content).inspect_err(|err| {
+        let result = scanner::write_project_file_bytes(file_path, content).inspect_err(|err| {
             log::error!("Failed to write file {}: {err}", file_path.display());
         });
         if result.is_ok() && editor_support::is_editorconfig_path(file_path) {
