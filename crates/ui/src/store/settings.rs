@@ -2550,13 +2550,14 @@ fn persist_toolchain(close: bool) {
         }
         return;
     }
-    let db_prefs = match services.project.load_preferences() {
+    let mut db_prefs = match services.project.load_preferences() {
         Ok(prefs) => prefs,
         Err(err) => {
             report_toolchain_error("Failed to load the latest preferences", &err);
             return;
         }
     };
+    db_prefs.normalize_file_types();
     let quality_changed = [
         SettingsPage::Editor,
         SettingsPage::Inspections,
@@ -3236,7 +3237,8 @@ pub(crate) fn try_quick_preference(
     let mut next = previous.clone();
     change(&mut next);
     let persisted = state().with_untracked(|s| s.pref_persisted.clone());
-    let db = app_services().project.load_preferences()?;
+    let mut db = app_services().project.load_preferences()?;
+    db.normalize_file_types();
     let latest = effective_latest_preferences(&db, &previous, &persisted);
     merge_preferences(&mut next, &previous, &latest);
     let notice_prefs = next.notifications.clone();

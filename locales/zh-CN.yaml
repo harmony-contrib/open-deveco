@@ -6924,6 +6924,7 @@ file_types:
   language: "语言"
   add: "添加关联"
   hint: "文件类型关联优先于内置与插件语言识别。"
+  invalid_language: "请为每个文件类型关联选择语言。"
   extension_placeholder: "例如 mjs"
 
 file_encodings:

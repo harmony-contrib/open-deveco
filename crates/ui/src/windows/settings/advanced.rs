@@ -70,6 +70,14 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 }
 
 pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
+    if prefs
+        .editor_options
+        .file_types
+        .iter()
+        .any(|rule| rule.language.trim().is_empty())
+    {
+        return Err(nsh_core::t!("file_types.invalid_language"));
+    }
     if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
@@ -91,19 +99,20 @@ fn note(key: &'static str) -> impl IntoElement {
 }
 
 fn language_name(key: &str) -> SharedString {
-    tr(match key {
-        "arkts" => "editor_options.arkts",
-        "typescript" => "editor_options.typescript",
-        "cpp" => "editor_options.cpp",
-        "json5" => "editor_options.json5",
-        "xml" => "editor_options.xml",
-        "css" => "editor_options.css",
-        "rust" => "editor_options.lang_rust",
-        "cangjie" => "editor_options.lang_cangjie",
-        "cmake" => "editor_options.lang_cmake",
-        "idl" => "editor_options.lang_idl",
-        _ => "editor_options.lang_plain",
-    })()
+    match key.trim().to_ascii_lowercase().as_str() {
+        "arkts" => tr("editor_options.arkts")(),
+        "typescript" | "ts" | "javascript" | "js" => tr("editor_options.typescript")(),
+        "cpp" | "c++" | "c_cpp" => tr("editor_options.cpp")(),
+        "json5" | "json" => tr("editor_options.json5")(),
+        "xml" | "hml" => tr("editor_options.xml")(),
+        "css" => tr("editor_options.css")(),
+        "rust" => tr("editor_options.lang_rust")(),
+        "cangjie" | "cj" => tr("editor_options.lang_cangjie")(),
+        "cmake" => tr("editor_options.lang_cmake")(),
+        "idl" => tr("editor_options.lang_idl")(),
+        "plaintext" | "plain" | "text" | "" => tr("editor_options.lang_plain")(),
+        _ => SharedString::from(key.trim().to_owned()),
+    }
 }
 
 const LANGUAGES: [&str; 9] = [
@@ -1093,5 +1102,232 @@ mod tests {
         >()))
         .unwrap();
         app.wait_for("memory-validation-ok")
+    }
+
+    fn init_file_types_fixture() {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+    }
+
+    fn file_types_window() -> impl IntoElement {
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                secondary_button("Reopen File Types", || {
+                    store::select_settings_page(SettingsPage::FileTypes);
+                })
+                .test_id("file_types.reopen"),
+            )
+            .child(
+                text(|| {
+                    let rules = store::editor_pref(|p| p.editor_options.file_types.clone())
+                        .into_iter()
+                        .map(|rule| format!("{}={}", rule.extension, rule.language))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let resolved = store::plugin_language_id("entry/src/main/ets/pages/active.ets");
+                    format!("saved-rules [{rules}] resolved {resolved}")
+                })
+                .test_id("file_types.saved"),
+            )
+            .child(
+                text(|| {
+                    let rules = store::draft_pref(|p| p.editor_options.file_types.clone())
+                        .into_iter()
+                        .map(|rule| format!("{}={}", rule.extension, rule.language))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let error = store::preference_error()
+                        .map(|error| error.to_string())
+                        .unwrap_or_default();
+                    format!("draft-rules [{rules}] error [{error}]")
+                })
+                .test_id("file_types.draft"),
+            )
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(super::super::settings_window_content())
+            }))
+    }
+
+    #[component]
+    fn FileTypesWindowFixture() -> impl IntoElement {
+        init_file_types_fixture();
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::FileTypes);
+        file_types_window()
+    }
+
+    #[component]
+    fn LegacyFileTypesWindowFixture() -> impl IntoElement {
+        init_file_types_fixture();
+        store::select_settings_page(SettingsPage::FileTypes);
+        let legacy: open_deveco_core::IdePreferences = serde_json::from_str(
+            r#"{"editor_options":{"file_types":[{"extension":"ets","language":""}]}}"#,
+        )
+        .unwrap();
+        store::edit_pref(move |p| {
+            p.editor_options.file_types = legacy.editor_options.file_types;
+        });
+        file_types_window()
+    }
+
+    #[component]
+    fn EmptyLanguageFileTypesWindowFixture() -> impl IntoElement {
+        init_file_types_fixture();
+        store::select_settings_page(SettingsPage::FileTypes);
+        store::edit_pref(|p| {
+            p.editor_options.file_types = vec![FileTypeRule {
+                extension: "ets".into(),
+                language: String::new(),
+            }];
+        });
+        file_types_window()
+    }
+
+    #[test]
+    fn file_types_default_plain_text_saves_plaintext_and_applies_to_ets() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("Plain Text")?;
+        app.wait_for("draft-rules [=plaintext] error []")?;
+        app.type_text("id:file_types.extension-0", "ets")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for("draft-rules [ets=plaintext] error []")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=plaintext] resolved plaintext")?;
+
+        // Reopening shows the saved association instead of an empty language.
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-0")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for("Plain Text")?;
+        app.wait_for("draft-rules [ets=plaintext] error []")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_explicit_language_selection_persists_and_reopens() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:file_types.add")?;
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.type_text("id:file_types.extension-0", "ets")?;
+
+        app.press("Plain Text")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+        app.wait_for_gone("Plain Text", timeout)?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:file_types.extension-0")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for("Rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+
+        // Explicitly choosing Plain Text persists the canonical name too.
+        app.press("Rust")?;
+        app.wait_for("Plain Text")?;
+        app.press("Plain Text")?;
+        app.wait_for("draft-rules [ets=plaintext] error []")?;
+        app.wait_for_gone("Rust", timeout)?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=plaintext] resolved plaintext")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_legacy_empty_language_loads_as_plaintext() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                LegacyFileTypesWindowFixture,
+            >())
+        })
+        .expect("legacy file types settings window");
+        app.wait_for("id:file_types.extension-0")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("ets")
+        );
+        app.wait_for("Plain Text")?;
+        app.wait_for("draft-rules [ets=plaintext] error []")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=plaintext] resolved plaintext")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_empty_language_is_blocked_until_selected() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                EmptyLanguageFileTypesWindowFixture,
+            >())
+        })
+        .expect("invalid file types settings window");
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("draft-rules [ets=] error []")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for("invalid input: Select a language for each file type association.")?;
+        app.wait_for(
+            "draft-rules [ets=] error [invalid input: Select a language for each file type association.]",
+        )?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        // Choosing a language clears the error and allows saving.
+        app.press("Plain Text")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("draft-rules [ets=rust] error []")?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        Ok(())
     }
 }
