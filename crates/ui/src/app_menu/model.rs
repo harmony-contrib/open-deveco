@@ -6834,4 +6834,67 @@ mod tests {
             .expect("split move single tab menu")
             .wait_for("Split move single tab menu")
     }
+
+    #[component]
+    fn ReadOnlyCloseMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_test_files(&[
+            ("editable.ets", "alpha", false, false),
+            ("locked.ets", "beta", false, false),
+            ("other.ets", "gamma", false, false),
+        ]);
+        store::select_file(1);
+        store::format::toggle_lock();
+        store::select_file(0);
+        let tab_item = |key: &'static str| {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("settings.editor_tabs"))
+                .expect("Editor Tabs menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap_or_else(|| panic!("missing Editor Tabs item {key}"))
+        };
+        let read_only = tab_item("tab_menu.close_read_only");
+        assert_eq!(read_only.label, "Close All Read-Only");
+        assert!(!read_only.disabled && read_only.run.is_some());
+        let all = tab_item("tab_menu.close_all");
+        assert_eq!(all.label, "Close All Tabs");
+        assert!(!all.disabled && all.run.is_some());
+
+        (read_only.run.as_ref().expect("close read-only tabs"))();
+        assert_eq!(store::group_tabs(false), vec![0, 2]);
+        let read_only = tab_item("tab_menu.close_read_only");
+        assert!(read_only.disabled && read_only.run.is_none());
+
+        store::toggle_pin_tab(0);
+        store::toggle_pin_tab(2);
+        let all = tab_item("tab_menu.close_all");
+        assert!(all.disabled && all.run.is_none());
+        let read_only = tab_item("tab_menu.close_read_only");
+        assert!(read_only.disabled && read_only.run.is_none());
+        view().child(text("ReadOnlyCloseMenu"))
+    }
+
+    #[test]
+    fn editor_tabs_menu_offers_close_read_only_and_disables_close_all_for_pinned_tabs()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ReadOnlyCloseMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("read only close menu");
+        app.wait_for("ReadOnlyCloseMenu")?;
+        Ok(())
+    }
 }

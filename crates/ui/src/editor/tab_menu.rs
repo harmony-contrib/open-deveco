@@ -106,6 +106,17 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
             },
         )
         .into_element(),
+        context_menu_action(
+            None,
+            tr("tab_menu.close_read_only"),
+            None,
+            move || !store::can_close_read_only_tabs(split),
+            move || {
+                focus();
+                store::close_read_only_tabs()
+            },
+        )
+        .into_element(),
         command_menu_action(
             Some(Lucide::RotateCcwClock),
             "editor.reopen_tab",

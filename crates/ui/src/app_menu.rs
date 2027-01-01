@@ -175,7 +175,8 @@ fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item
         command(tr_string(key)(), enabled, move || {
             run();
             crate::workspace::presentation_assistant::record_action(key);
-        }),
+        })
+        .keyed(key),
         key,
     )
 }
@@ -1779,6 +1780,11 @@ fn window_menu(
                 || store::close_group_all_tabs(store::focused_group()),
             ),
             active_tab_pin_item(document),
+            action_if(
+                store::can_close_read_only_tabs(store::focused_group()),
+                "tab_menu.close_read_only",
+                store::close_read_only_tabs,
+            ),
             registered_action("editor.reopen_tab"),
             registered_action("editor.previous_splitter"),
             registered_action("editor.next_splitter"),

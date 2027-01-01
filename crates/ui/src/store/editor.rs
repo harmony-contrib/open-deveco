@@ -696,6 +696,17 @@ pub fn can_close_unmodified_tabs(split: impl Into<GroupId>) -> bool {
     })
 }
 
+pub fn can_close_read_only_tabs(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
+    state().with(|s| {
+        s.group_tabs(group).iter().any(|&idx| {
+            s.files
+                .get(idx)
+                .is_some_and(|f| !f.dirty && !f.pinned && super::format::read_only(s, f))
+        })
+    })
+}
+
 pub(crate) fn pane_document(split: impl Into<GroupId>) -> Vec<(SharedString, u64)> {
     let group = split.into();
     state().with(|s| {
@@ -1715,6 +1726,7 @@ enum Closing {
     Right,
     All,
     Unmodified,
+    ReadOnly,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1743,7 +1755,7 @@ fn batch_selection(
         Closing::Left => pos < at,
         Closing::Right => pos > at,
         Closing::All => true,
-        Closing::Unmodified => false,
+        Closing::Unmodified | Closing::ReadOnly => false,
     };
     let close_git = crate::plugins::vcs::diff_tabs::GroupTabs {
         preview: git.preview && closes_pos(preview_pos),
@@ -1752,7 +1764,7 @@ fn batch_selection(
     Some(BatchSelection { at, git: close_git })
 }
 
-fn should_close_file(file: &FileEntry, mode: Closing, pos: usize, at: usize) -> bool {
+fn should_close_file(s: &IdeState, file: &FileEntry, mode: Closing, pos: usize, at: usize) -> bool {
     if mode != Closing::One && file.pinned {
         return false;
     }
@@ -1763,6 +1775,7 @@ fn should_close_file(file: &FileEntry, mode: Closing, pos: usize, at: usize) -> 
         Closing::Right => pos > at,
         Closing::All => true,
         Closing::Unmodified => !file.dirty,
+        Closing::ReadOnly => !file.dirty && super::format::read_only(s, file),
     }
 }
 
@@ -1783,7 +1796,7 @@ fn can_close_batch(
     file_tabs.iter().enumerate().any(|(pos, &i)| {
         s.files
             .get(i)
-            .is_some_and(|file| should_close_file(file, mode, pos, sel.at))
+            .is_some_and(|file| should_close_file(s, file, mode, pos, sel.at))
     })
 }
 
@@ -1822,7 +1835,7 @@ impl ClosePlan {
             .enumerate()
             .filter_map(|(pos, &i)| {
                 let file = s.files.get(i)?;
-                should_close_file(file, mode, pos, sel.at).then(|| ClosingTab {
+                should_close_file(s, file, mode, pos, sel.at).then(|| ClosingTab {
                     path: file.full_path.clone(),
                     dirty: file
                         .content
@@ -1955,6 +1968,12 @@ impl ClosePlan {
                                     nsh_core::t!("status.closed_unmodified_tabs")
                                 )
                                 .into(),
+                            )
+                        }
+                        Closing::ReadOnly => {
+                            s.status_message = StatusText::Custom(
+                                format!("{}{closed}", nsh_core::t!("status.closed_read_only_tabs"))
+                                    .into(),
                             )
                         }
                         _ => {}
@@ -2203,6 +2222,10 @@ pub(crate) fn close_all_tabs() {
 
 pub fn close_unmodified_tabs() {
     close(Closing::Unmodified, None)
+}
+
+pub fn close_read_only_tabs() {
+    close(Closing::ReadOnly, None)
 }
 
 pub fn toggle_pin_tab(index: usize) {
@@ -4171,6 +4194,103 @@ mod tab_tests {
         assert!(s.outline.is_empty());
         assert_eq!(s.workspace_symbol_results.len(), 2);
         assert_eq!(s.workspace_symbol_results[1].name, "dirty.demo");
+    }
+
+    #[test]
+    fn closing_read_only_tabs_uses_file_state_and_protects_pinned_and_dirty_tabs() {
+        let make_file = |name: &'static str, dirty: bool, pinned: bool| FileEntry {
+            full_path: PathBuf::from(name),
+            path: name.into(),
+            display_name: name.into(),
+            language: LanguageId::ArkTs,
+            content: Some("body".into()),
+            dirty,
+            pinned,
+        };
+        let mut s = IdeState::default();
+        s.files = vec![
+            make_file("editable.ets", false, false),
+            make_file("locked.ets", false, false),
+            make_file("/sdk/api/readonly.ets", false, false),
+            make_file("oh_modules/dep/index.ets", false, false),
+            make_file("pinned-readonly.ets", false, true),
+            make_file("dirty-readonly.ets", true, false),
+        ];
+        s.open_tabs = (0..s.files.len()).collect();
+        s.active_file_index = Some(0);
+        s.toolchain.sdk_path = Some("/sdk".into());
+        for index in [1, 4, 5] {
+            let path = s.files[index].full_path.clone();
+            super::super::format::set_locked(&mut s, &path, true);
+        }
+        let git = crate::plugins::vcs::diff_tabs::GroupTabs {
+            preview: false,
+            review: false,
+        };
+        assert!(can_close_batch(
+            &s,
+            GroupId::PRIMARY,
+            git,
+            Closing::ReadOnly,
+            None
+        ));
+        let plan = ClosePlan::capture(&s, GroupId::PRIMARY, git, Closing::ReadOnly, None).unwrap();
+        assert_eq!(
+            plan.tabs
+                .iter()
+                .map(|tab| tab.path.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                PathBuf::from("locked.ets"),
+                PathBuf::from("/sdk/api/readonly.ets"),
+                PathBuf::from("oh_modules/dep/index.ets"),
+            ]
+        );
+        assert!(plan.tabs.iter().all(|tab| tab.dirty.is_none()));
+        assert!(!plan.git.any());
+
+        let editable_only = IdeState {
+            files: vec![
+                make_file("editable.ets", false, false),
+                make_file("unmodified.ets", false, false),
+            ],
+            open_tabs: vec![0, 1],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
+        assert!(!can_close_batch(
+            &editable_only,
+            GroupId::PRIMARY,
+            git,
+            Closing::ReadOnly,
+            None
+        ));
+
+        let mut pinned_only = IdeState {
+            files: vec![
+                make_file("pinned-editable.ets", false, true),
+                make_file("pinned-readonly.ets", false, true),
+            ],
+            open_tabs: vec![0, 1],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
+        let pinned_path = pinned_only.files[1].full_path.clone();
+        super::super::format::set_locked(&mut pinned_only, &pinned_path, true);
+        assert!(!can_close_batch(
+            &pinned_only,
+            GroupId::PRIMARY,
+            git,
+            Closing::ReadOnly,
+            None
+        ));
+        assert!(!can_close_batch(
+            &pinned_only,
+            GroupId::PRIMARY,
+            git,
+            Closing::All,
+            None
+        ));
     }
 
     #[test]
