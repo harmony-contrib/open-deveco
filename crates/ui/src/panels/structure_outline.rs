@@ -502,6 +502,31 @@ mod tests {
     }
 
     #[test]
+    fn filtering_expands_ancestors_and_clearing_restores_collapse() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(320.), px(400.));
+        let mut app = Headless::start(config).expect("start structure");
+        app.wait_for("id:structure.node:1")?;
+        app.wait_for("id:structure.node:2")?;
+        app.press("id:structure.toggle:0")?;
+        app.wait_for_gone("id:structure.node:1", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:structure.node:2", std::time::Duration::from_secs(1))?;
+
+        app.type_text("id:structure.filter", "mes")?;
+        app.wait_for("id:structure.node:1")?;
+        app.wait_for_gone("id:structure.node:2", std::time::Duration::from_secs(1))?;
+        app.clear("id:structure.filter")?;
+        app.wait_for_gone("id:structure.node:1", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:structure.node:2", std::time::Duration::from_secs(1))?;
+
+        app.press("id:structure.toggle:0")?;
+        app.wait_for("id:structure.node:1")?;
+        app.wait_for("id:structure.node:2")?;
+        Ok(())
+    }
+
+    #[test]
     fn structure_menu_hides_fields_and_enter_navigates_without_auto_scroll() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeHarness>());
         config.environment.os = Os::MacOs;

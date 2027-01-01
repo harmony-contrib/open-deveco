@@ -150,7 +150,13 @@ pub(crate) fn file_structure_modal() -> impl IntoElement {
             return;
         }
         let selected = store::structure::popup_selected();
-        let item = rows.with_untracked(|rows| rows.get(selected).map(|row| row.item.clone()));
+        let item = rows.with_untracked(|rows| {
+            rows.get(selected)
+                .filter(|row| row.matches)
+                .or_else(|| rows.iter().skip(selected).find(|row| row.matches))
+                .or_else(|| rows.iter().find(|row| row.matches))
+                .map(|row| row.item.clone())
+        });
         if let Some(item) = item {
             jump_to(&item);
         }
@@ -358,9 +364,10 @@ mod tests {
         app.wait_for("id:file-structure-row-2")?;
         assert!(app.screen().shows("Inherited members"));
         app.type_text("id:file-structure-filter", "bUilD")?;
+        app.wait_for("id:file-structure-row-0")?;
         app.wait_for("id:file-structure-row-2")?;
-        app.wait_for_gone("id:file-structure-row-0", TIMEOUT)?;
         app.wait_for_gone("id:file-structure-row-1", TIMEOUT)?;
+        app.wait_for("Selected 1")?;
         app.press_key("enter")?;
         app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
         app.wait_for("Cursor 6:3")?;
@@ -498,5 +505,186 @@ mod tests {
         app.press_key("enter")?;
         app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
         app.wait_for("Cursor 2:7")
+    }
+
+    #[component]
+    fn IndexMessageHarness() -> impl IntoElement {
+        init();
+        store::seed_project_root(std::path::PathBuf::from(
+            "/samples/file-structure-index-message-1113",
+        ));
+        store::seed_plugin_editor_arkts(
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {}\n}",
+        );
+        store::seed_outline_symbols(vec![
+            outline_symbol("Index", "@Entry @Component struct", 3, 0),
+            outline_symbol("message", "@State field", 4, 1),
+            outline_symbol("build", "method", 6, 1),
+        ]);
+        store::set_editor_cursor_pos(1, 1);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(text(|| {
+                format!("Selected {}", store::structure::popup_selected())
+            }))
+            .child(when(store::structure::popup_open, file_structure_modal))
+    }
+
+    #[test]
+    fn popup_filter_shows_index_and_state_ancestor_chain() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<IndexMessageHarness>());
+        config.viewport = Size::new(px(900.), px(620.));
+        config.environment.os = Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for("id:file-structure-row-2")?;
+
+        app.type_text("id:file-structure-filter", "mes")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for_gone("id:file-structure-row-2", TIMEOUT)?;
+        assert!(app.screen().shows("Index"));
+        assert!(app.screen().shows("@State"));
+        app.wait_for("Selected 1")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 4:10")?;
+
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.type_text("id:file-structure-filter", "mes")?;
+        app.wait_for("Selected 1")?;
+        app.clear("id:file-structure-filter")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for("Selected 0")
+    }
+
+    #[component]
+    fn EntryAbilityHarness() -> impl IntoElement {
+        init();
+        store::seed_project_root(std::path::PathBuf::from(
+            "/samples/file-structure-entry-ability-1113",
+        ));
+        store::seed_plugin_editor_arkts(
+            "export default class EntryAbility extends UIAbility {\n  onCreate() {}\n\n  onWindowStageCreate() {}\n\n  onWindowStageDestroy() {}\n}",
+        );
+        store::seed_outline_symbols(vec![
+            outline_symbol("EntryAbility", "class", 1, 0),
+            outline_symbol("onCreate", "method", 2, 1),
+            outline_symbol("onWindowStageCreate", "method", 4, 1),
+            outline_symbol("onWindowStageDestroy", "method", 6, 1),
+        ]);
+        store::set_editor_cursor_pos(1, 1);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(text(|| {
+                format!("Selected {}", store::structure::popup_selected())
+            }))
+            .child(when(store::structure::popup_open, file_structure_modal))
+    }
+
+    #[test]
+    fn popup_filter_keeps_entry_ability_owner_for_matching_methods() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EntryAbilityHarness>());
+        config.viewport = Size::new(px(900.), px(620.));
+        config.environment.os = Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+
+        app.type_text("id:file-structure-filter", "onw")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.wait_for_gone("id:file-structure-row-1", TIMEOUT)?;
+        assert!(app.screen().shows("EntryAbility"));
+        app.wait_for("Selected 1")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 4:3")
+    }
+
+    #[component]
+    fn DuplicateMethodHarness() -> impl IntoElement {
+        init();
+        store::seed_project_root(std::path::PathBuf::from(
+            "/samples/file-structure-duplicate-method-1113",
+        ));
+        store::seed_plugin_editor_arkts(
+            "class Alpha {\n  shared() {}\n}\n\nclass Beta {\n  shared() {}\n}",
+        );
+        store::seed_outline_symbols(vec![
+            outline_symbol("Alpha", "class", 1, 0),
+            outline_symbol("shared", "method", 2, 1),
+            outline_symbol("Beta", "class", 5, 0),
+            outline_symbol("shared", "method", 6, 1),
+        ]);
+        store::set_editor_cursor_pos(1, 1);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(text(|| {
+                format!("Selected {}", store::structure::popup_selected())
+            }))
+            .child(when(store::structure::popup_open, file_structure_modal))
+    }
+
+    #[test]
+    fn popup_enter_disambiguates_duplicate_method_owners_by_position() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DuplicateMethodHarness>());
+        config.viewport = Size::new(px(900.), px(620.));
+        config.environment.os = Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+
+        app.type_text("id:file-structure-filter", "shared")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.wait_for("Selected 1")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 2:3")?;
+
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.type_text("id:file-structure-filter", "shared")?;
+        app.wait_for("Selected 1")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 2")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 3")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 6:3")
     }
 }

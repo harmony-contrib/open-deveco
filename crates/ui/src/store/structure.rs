@@ -221,21 +221,74 @@ fn matches_query(item: &StructureSymbol, query: &str) -> bool {
     .any(|s| !s.is_empty() && s.to_lowercase().contains(query))
 }
 
-// Flat, source-ordered rows for the transient File Structure popup. Unlike
-// the permanent tree, the popup ignores collapse and sort preferences.
+// Build sibling lists from depth order. The last slot holds top-level entries.
+fn hierarchy(items: &[StructureSymbol]) -> Vec<Vec<usize>> {
+    let root = items.len();
+    let mut children = vec![Vec::new(); root + 1];
+    let mut path: Vec<usize> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        while path
+            .last()
+            .is_some_and(|&p| items[p].symbol.depth >= item.symbol.depth)
+        {
+            path.pop();
+        }
+        children[path.last().copied().unwrap_or(root)].push(i);
+        path.push(i);
+    }
+    children
+}
+
+fn first_popup_match(items: &[StructureSymbol], query: &str) -> usize {
+    popup_visible(items, query)
+        .iter()
+        .position(|row| row.matches)
+        .unwrap_or(0)
+}
+
+// Source-ordered rows for the transient File Structure popup. Unlike the
+// permanent tree, the popup ignores collapse and sort preferences, but keeps
+// the ancestor chain of matching symbols and expands those paths while a
+// filter is active.
 pub(crate) fn popup_visible(items: &[StructureSymbol], query: &str) -> Vec<Row> {
     let query = query.trim().to_lowercase();
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| matches_query(item, &query))
-        .map(|(index, item)| Row {
+    if query.is_empty() {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| Row {
+                index,
+                matches: true,
+                item: item.clone(),
+                expanded: None,
+            })
+            .collect();
+    }
+    let root = items.len();
+    let mut children = hierarchy(items);
+    let mut matches = vec![false; root];
+    let mut keep = vec![false; root];
+    for i in (0..root).rev() {
+        children[i].retain(|&child| keep[child]);
+        let item = &items[i];
+        matches[i] = matches_query(item, &query);
+        keep[i] = matches[i] || !children[i].is_empty();
+    }
+    children[root].retain(|&child| keep[child]);
+    let mut pending = std::mem::take(&mut children[root]);
+    pending.reverse();
+    let mut rows = Vec::new();
+    while let Some(index) = pending.pop() {
+        let expanded = (!children[index].is_empty()).then_some(true);
+        pending.extend(children[index].iter().rev().copied());
+        rows.push(Row {
             index,
-            matches: true,
-            item: item.clone(),
-            expanded: None,
-        })
-        .collect()
+            matches: matches[index],
+            item: items[index].clone(),
+            expanded,
+        });
+    }
+    rows
 }
 
 // Languages that model type inheritance expose the option. The popup still
@@ -297,9 +350,10 @@ pub(crate) fn popup_query() -> String {
 }
 
 pub(crate) fn set_popup_query(query: String) {
+    let selected = symbols().with_untracked(|items| first_popup_match(items, &query));
     popup_form().update(|form| {
         form.query = query;
-        form.selected = 0;
+        form.selected = selected;
     });
 }
 
@@ -336,19 +390,8 @@ pub(crate) fn toggle_popup_inherited() {
 // keeps its path visible without overwriting the user's disclosure choices.
 pub(crate) fn visible(items: &[StructureSymbol], options: &Options, query: &str) -> Vec<Row> {
     let root = items.len();
-    let mut children = vec![Vec::new(); root + 1];
-    let mut path: Vec<usize> = Vec::new();
+    let mut children = hierarchy(items);
     let query = query.trim().to_lowercase();
-    for (i, item) in items.iter().enumerate() {
-        while path
-            .last()
-            .is_some_and(|&p| items[p].symbol.depth >= item.symbol.depth)
-        {
-            path.pop();
-        }
-        children[path.last().copied().unwrap_or(root)].push(i);
-        path.push(i);
-    }
     let mut keep = vec![true; root];
     let mut matches = vec![true; root];
     for i in (0..root).rev().chain(std::iter::once(root)) {
@@ -521,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_rows_are_flat_filtered_and_preserve_source_order() {
+    fn popup_rows_keep_ancestor_paths_and_preserve_source_order() {
         let items = fixture();
         let all = popup_visible(&items, "");
         assert_eq!(
@@ -532,12 +575,24 @@ mod tests {
         let filtered = popup_visible(&items, " INNER ");
         assert_eq!(
             filtered.iter().map(|row| row.index).collect::<Vec<_>>(),
-            [3]
+            [0, 2, 3]
         );
-        assert!(
-            popup_visible(&items, "@state")
-                .iter()
-                .any(|row| row.item.symbol.name == "title")
+        assert_eq!(
+            filtered.iter().map(|row| row.matches).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        assert_eq!(
+            filtered.iter().map(|row| row.expanded).collect::<Vec<_>>(),
+            [Some(true), Some(true), None]
+        );
+        let state = popup_visible(&items, "@state");
+        assert_eq!(
+            state.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(
+            state.iter().map(|row| row.matches).collect::<Vec<_>>(),
+            [false, true]
         );
         assert!(popup_visible(&items, "missing").is_empty());
     }
