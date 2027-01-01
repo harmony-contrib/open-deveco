@@ -3053,7 +3053,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
         {
             return None;
         }
-        let encoded = super::format::encode(&s.formats, file, next);
+        let encoded = super::format::encode(s, file, next);
         (file.content.as_ref() != Some(&encoded)).then_some(encoded)
     });
     let Some(next) = encoded else {
@@ -3222,7 +3222,7 @@ fn write_file_inner(
             .get(idx)
             .and_then(|file| history_owner(s, &file.full_path));
         let encoding = super::format::encoding_for(s, &s.files[idx].full_path);
-        let (full_path, rel_path, snapshot, write_res) = {
+        let (full_path, rel_path, saved_snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
@@ -3240,56 +3240,73 @@ fn write_file_inner(
             let full_path = file.full_path.clone();
             let rel_path = file.path.to_string();
             let snapshot = requested.unwrap_or_else(|| content.clone());
-            let encoded = if matches!(
+            let bytes = match super::format::encode_bytes(snapshot.as_str(), encoding) {
+                Ok(bytes) => bytes,
+                Err(problem) => {
+                    let message = nsh_core::t!(
+                        "status.save_encoding_conflict",
+                        encoding = encoding.label(),
+                        file = rel_path
+                    );
+                    s.status_message = StatusText::Custom(message.clone().into());
+                    push_log(s, format!("[fs] {message}"));
+                    log::warn!(
+                        "Save blocked for {rel_path}: {encoding:?} cannot represent all characters"
+                    );
+                    encoding_failure = Some(EncodingConflict {
+                        path: full_path,
+                        label: rel_path,
+                        encoding,
+                        snapshot,
+                        problem,
+                    });
+                    return;
+                }
+            };
+            let (saved_text, res) = if matches!(
                 encoding,
                 open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
             ) {
-                None
-            } else {
-                match super::format::encode_bytes(snapshot.as_str(), encoding) {
-                    Ok(bytes) => Some(bytes),
-                    Err(problem) => {
-                        let message = nsh_core::t!(
-                            "status.save_encoding_conflict",
-                            encoding = encoding.label(),
-                            file = rel_path
-                        );
-                        s.status_message = StatusText::Custom(message.clone().into());
-                        push_log(s, format!("[fs] {message}"));
-                        log::warn!("Save blocked for {rel_path}: {encoding:?} cannot represent all characters");
-                        encoding_failure = Some(EncodingConflict {
-                            path: full_path,
-                            label: rel_path,
-                            encoding,
-                            snapshot,
-                            problem,
-                        });
-                        return;
+                match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        let res = if let Some((owner, path)) = &tracked {
+                            services
+                                .project
+                                .write_history_document(owner, Path::new(path), &text)
+                        } else {
+                            services
+                                .project
+                                .write_project_file_bytes(&full_path, text.as_bytes())
+                        };
+                        (Some(text), res)
                     }
+                    Err(error) => (
+                        None,
+                        Err(open_deveco_core::CoreError::Internal(error.to_string())),
+                    ),
                 }
-            };
-            let res = if let Some(bytes) = encoded {
-                std::fs::write(&full_path, bytes)
-                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
-            } else if let Some((owner, path)) = tracked {
-                services
-                    .project
-                    .write_history_document(&owner, Path::new(&path), snapshot.as_str())
             } else {
-                services
-                    .project
-                    .write_project_file(&full_path, snapshot.as_str())
+                let res = std::fs::write(&full_path, bytes)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()));
+                (None, res)
             };
             if res.is_ok() && *content == snapshot {
                 file.dirty = false;
+                if let Some(text) = &saved_text
+                    && file.content.as_deref() != Some(text.as_str())
+                {
+                    file.content = Some(text.clone().into());
+                }
             }
-            (full_path, file.path.clone(), snapshot, res)
+            let saved_snapshot: SharedString =
+                saved_text.map_or_else(|| snapshot.clone(), |text| text.into());
+            (full_path, file.path.clone(), saved_snapshot, res)
         };
         match write_res {
             Ok(()) => {
                 super::format::mark_saved(&mut s.formats, &full_path);
                 if let Some(history) = s.plugin_undo.as_mut() {
-                    history.saved(&full_path, &snapshot);
+                    history.saved(&full_path, &saved_snapshot);
                 }
                 profile = full_path == s.project.root.join("build-profile.json5");
                 super::banners::note_edit(s, &full_path);
@@ -3308,7 +3325,7 @@ fn write_file_inner(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
                 push_log(s, format!("[fs] {}", s.status_message.resolve()));
-                written = Some((full_path, snapshot, encoding));
+                written = Some((full_path, saved_snapshot, encoding));
             }
             Err(err) => {
                 log::error!("Failed to save active file {rel_path}: {err}");
@@ -5864,6 +5881,328 @@ mod tab_tests {
         app.press("id:bom-save")?;
         app.wait_for("id:bom-state >> BOM state enc=ISO-8859-1 dirty=false")?;
         assert_eq!(std::fs::read(&file).unwrap(), b"caf\xE9\n");
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_bom_rule_saves_canonical_bytes_through_project_service() -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{
+            AppServices, CoreResult, FileEncoding, LanguageId, ProjectService,
+            model::FileEncodingRule,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct BomProject {
+            history: Mutex<Vec<(String, String, String)>>,
+            bytes_writes: Mutex<Vec<(PathBuf, Vec<u8>)>>,
+        }
+        impl BomProject {
+            fn fail(error: impl ToString) -> open_deveco_core::CoreError {
+                open_deveco_core::CoreError::Internal(error.to_string())
+            }
+        }
+        impl ProjectService for BomProject {
+            fn name(&self) -> &'static str {
+                "bom-rule-test-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<open_deveco_core::ProjectInfo> {
+                Ok(open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "bom-rule".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(
+                &self,
+            ) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &open_deveco_core::ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+                std::fs::read_to_string(path).map_err(Self::fail)
+            }
+            fn read_project_file_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+                std::fs::read(path)
+            }
+            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+                std::fs::write(path, content).map_err(Self::fail)
+            }
+            fn write_project_file_bytes(&self, path: &Path, content: &[u8]) -> CoreResult<()> {
+                self.bytes_writes
+                    .lock()
+                    .unwrap()
+                    .push((path.to_path_buf(), content.to_vec()));
+                std::fs::write(path, content).map_err(Self::fail)
+            }
+            fn write_history_document(
+                &self,
+                root: &Path,
+                path: &Path,
+                content: &str,
+            ) -> CoreResult<()> {
+                let full = root.join(path);
+                let original = std::fs::read_to_string(&full).ok();
+                if original.as_deref() == Some(content) {
+                    return Ok(());
+                }
+                self.history.lock().unwrap().push((
+                    path.to_string_lossy().into_owned(),
+                    original.unwrap_or_default(),
+                    content.to_owned(),
+                ));
+                std::fs::write(&full, content).map_err(Self::fail)
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(
+                &self,
+                _: &Path,
+            ) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(
+                &self,
+                _: &Path,
+                _: &str,
+            ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn save_toolchain_settings(
+                &self,
+                _: &open_deveco_core::ToolchainSettings,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+                self.bytes_writes.lock().unwrap().last().map(|_| Vec::new())
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        #[derive(Clone)]
+        struct Ctx {
+            root: PathBuf,
+            tracked: PathBuf,
+            untracked: PathBuf,
+            project: Arc<BomProject>,
+        }
+        static CTX: Mutex<Option<Ctx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let project_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(project_dir.path());
+        let tracked = root.join("active.ets");
+        let untracked = open_deveco_core::path::normalize_workspace_path(outside_dir.path())
+            .join("outside.ets");
+        std::fs::write(&tracked, b"alpha\n").unwrap();
+        std::fs::write(&untracked, b"alpha\n").unwrap();
+        let original_services = app_services();
+        let _restore = Restore(original_services.clone());
+        let project = Arc::new(BomProject::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original_services
+        });
+        *CTX.lock().unwrap() = Some(Ctx {
+            root: root.clone(),
+            tracked: tracked.clone(),
+            untracked: untracked.clone(),
+            project,
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    crate::controls::secondary_button("Run BOM Save Check", move || {
+                        let ctx = ctx.clone();
+                        let mut alpha_bom = b"\xEF\xBB\xBF".to_vec();
+                        alpha_bom.extend_from_slice(b"alpha\n");
+                        let mut beta_bom = b"\xEF\xBB\xBF".to_vec();
+                        beta_bom.extend_from_slice(b"beta\n");
+                        state().update(|s| {
+                            s.screen = AppScreen::Workspace;
+                            s.project.root = ctx.root.clone();
+                            s.project.name = "bom-rule-test".into();
+                            s.preferences.editor_options.file_encodings = vec![FileEncodingRule {
+                                pattern: "*.ets".into(),
+                                encoding: FileEncoding::Utf8Bom,
+                            }];
+                            s.files = vec![
+                                FileEntry {
+                                    full_path: ctx.tracked.clone(),
+                                    path: "active.ets".into(),
+                                    display_name: "active.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("alpha\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                                FileEntry {
+                                    full_path: ctx.untracked.clone(),
+                                    path: "outside.ets".into(),
+                                    display_name: "outside.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("alpha\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                            ];
+                            s.open_tabs = vec![0, 1];
+                            s.active_file_index = Some(0);
+                            s.formats.clear();
+                            s.groups = Default::default();
+                        });
+                        focus_group(GroupId::PRIMARY);
+                        clear_disk_sync();
+                        select_file(0);
+                        assert_eq!(super::format::encoding(), FileEncoding::Utf8Bom);
+
+                        // First save adds BOM through the history/document service.
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), alpha_bom);
+                        assert_eq!(active_content().as_str(), "\u{feff}alpha\n");
+                        {
+                            let history = ctx.project.history.lock().unwrap();
+                            assert_eq!(history.len(), 1);
+                            assert_eq!(history[0].0, "active.ets");
+                            assert_eq!(history[0].1, "alpha\n");
+                            assert_eq!(history[0].2, "\u{feff}alpha\n");
+                        }
+
+                        // A second save neither duplicates BOM bytes nor history.
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), alpha_bom);
+                        assert_eq!(ctx.project.history.lock().unwrap().len(), 1);
+
+                        update_active_content("beta\n".into());
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), beta_bom);
+                        {
+                            let history = ctx.project.history.lock().unwrap();
+                            let last = history.last().unwrap();
+                            assert_eq!(last.1, "\u{feff}alpha\n");
+                            assert_eq!(last.2, "\u{feff}beta\n");
+                        }
+
+                        // Clearing to UTF-8 stays pending until save, then
+                        // writes no BOM and keeps the manual override.
+                        super::format::convert_to_encoding(FileEncoding::Utf8);
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), beta_bom);
+                        save_active_file();
+                        assert!(!is_tab_dirty(0));
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), b"beta\n");
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), b"beta\n");
+                        {
+                            let history = ctx.project.history.lock().unwrap();
+                            let last = history.last().unwrap();
+                            assert_eq!(last.1, "\u{feff}beta\n");
+                            assert_eq!(last.2, "beta\n");
+                        }
+
+                        // An explicit manual override back to UTF-8 BOM wins
+                        // over the file rule and writes BOM bytes again.
+                        super::format::convert_to_encoding(FileEncoding::Utf8Bom);
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.tracked).unwrap(), beta_bom);
+
+                        // A file outside the workspace uses the raw byte writer.
+                        select_file(1);
+                        assert_eq!(super::format::encoding(), FileEncoding::Utf8Bom);
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.untracked).unwrap(), alpha_bom);
+                        {
+                            let writes = ctx.project.bytes_writes.lock().unwrap();
+                            let last = writes.last().unwrap();
+                            assert_eq!(last.0, ctx.untracked);
+                            assert_eq!(last.1, alpha_bom);
+                        }
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.untracked).unwrap(), alpha_bom);
+                        super::format::convert_to_encoding(FileEncoding::Utf8);
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.untracked).unwrap(), b"alpha\n");
+                        done.set(true);
+                    })
+                    .test_id("bom-rule-run"),
+                )
+                .child(when(move || done.get(), || text("bom-rule-save-ok")))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:bom-rule-run")?;
+        app.press("id:bom-rule-run")?;
+        app.wait_for("bom-rule-save-ok")?;
         Ok(())
     }
 }

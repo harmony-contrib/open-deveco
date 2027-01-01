@@ -48,8 +48,9 @@ pub fn read_file_bytes(file_path: &Path) -> std::io::Result<Vec<u8>> {
     fs::read(file_path)
 }
 
-/// 将编辑器修改写回本地磁盘文件。
-pub fn write_project_file(file_path: &Path, content: &str) -> CoreResult<()> {
+/// Write raw bytes (including UTF-8 BOM or legacy encoded payloads) through
+/// the same error mapping as text saves.
+pub fn write_project_file_bytes(file_path: &Path, content: &[u8]) -> CoreResult<()> {
     fs::write(file_path, content).map_err(|err| {
         CoreError::ProcessFailed(format!("failed to write {}: {err}", file_path.display()))
     })
