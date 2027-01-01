@@ -1,13 +1,19 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use open_deveco_core::{CoreError, CoreResult, ToolInstallPlan, ToolchainSettings};
 
 use crate::runner::resolve_executable;
 
+/// Maximum time a tool installation may run. The wait loop polls the child,
+/// timeout and cancellation regardless of whether the installer writes output.
+const DEFAULT_INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// 构建与签名流水线运行器。
-#[derive(Default)]
 pub struct BuildRunner {
     pub(super) adapters: crate::adapter::Adapters,
     #[cfg(test)]
@@ -15,6 +21,307 @@ pub struct BuildRunner {
     pub(super) stream_output: Arc<Mutex<Vec<String>>>,
     pub(super) cancel_flag: Arc<AtomicBool>,
     pub(super) plugins: Option<Arc<dyn open_deveco_core::plugin::PluginService>>,
+    pub(super) install_control: Arc<InstallControl>,
+    pub(super) install_timeout: Duration,
+}
+
+impl Default for BuildRunner {
+    fn default() -> Self {
+        Self {
+            adapters: Default::default(),
+            #[cfg(test)]
+            signing_dir: None,
+            stream_output: Default::default(),
+            cancel_flag: Default::default(),
+            plugins: None,
+            install_control: Arc::new(InstallControl::default()),
+            install_timeout: DEFAULT_INSTALL_TIMEOUT,
+        }
+    }
+}
+
+/// Shared state for in-flight tool installations. Child processes live in
+/// their own process group, so cancellation can kill the whole tree without
+/// leaving descendants behind.
+#[derive(Default)]
+pub(super) struct InstallControl {
+    state: Mutex<InstallControlState>,
+    reaped: Condvar,
+}
+
+#[derive(Default)]
+struct InstallControlState {
+    next_session: u64,
+    sessions: HashMap<u64, InstallSessionEntry>,
+    shutdown: bool,
+}
+
+struct InstallSessionEntry {
+    cancel: Arc<AtomicBool>,
+    pids: HashSet<u32>,
+}
+
+impl InstallControl {
+    fn lock(&self) -> MutexGuard<'_, InstallControlState> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn begin(self: &Arc<Self>, label: &str, timeout: Duration) -> CoreResult<InstallSession> {
+        let mut state = self.lock();
+        if state.shutdown {
+            return Err(installation_cancelled(label));
+        }
+        let id = state.next_session;
+        state.next_session = state.next_session.wrapping_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.sessions.insert(
+            id,
+            InstallSessionEntry {
+                cancel: Arc::clone(&cancel),
+                pids: HashSet::new(),
+            },
+        );
+        drop(state);
+        Ok(InstallSession {
+            control: Arc::clone(self),
+            id,
+            cancel,
+            deadline: Instant::now() + timeout,
+        })
+    }
+
+    /// Signal every active session and kill its registered process trees.
+    /// When `shutdown` is set, future installations are rejected as the host
+    /// is exiting. When `wait` is set, block until sessions have reaped their
+    /// direct children (bounded so a wedged thread cannot hold the host).
+    pub(super) fn cancel(&self, shutdown: bool, wait: bool) {
+        {
+            let mut state = self.lock();
+            if shutdown {
+                state.shutdown = true;
+            }
+            let mut pids = Vec::new();
+            for entry in state.sessions.values_mut() {
+                entry.cancel.store(true, Ordering::SeqCst);
+                pids.extend(entry.pids.iter().copied());
+            }
+            // Kill while holding the lock: sessions only reap and unregister
+            // under this lock, so a PID cannot be recycled before we signal it.
+            for pid in pids {
+                crate::runner::kill_process_tree(pid);
+            }
+        }
+        if !wait {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut state = self.lock();
+        while !state.sessions.is_empty() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                log::warn!(
+                    "Timed out waiting for {} installer process(es) to exit",
+                    state.sessions.len()
+                );
+                break;
+            };
+            let (next, timeout) = self
+                .reaped
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|err| err.into_inner());
+            state = next;
+            if timeout.timed_out() {
+                log::warn!(
+                    "Timed out waiting for {} installer process(es) to exit",
+                    state.sessions.len()
+                );
+                break;
+            }
+        }
+    }
+}
+
+pub(super) struct InstallSession {
+    control: Arc<InstallControl>,
+    id: u64,
+    cancel: Arc<AtomicBool>,
+    deadline: Instant,
+}
+
+impl InstallSession {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn timed_out(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    fn check(&self, label: &str) -> CoreResult<()> {
+        if self.cancelled() {
+            return Err(installation_cancelled(label));
+        }
+        if self.timed_out() {
+            return Err(installation_timed_out(label));
+        }
+        Ok(())
+    }
+
+    /// Register the live child so cancellation can signal its process group.
+    /// Returns `true` when the session was already cancelled or the host is
+    /// shutting down, in which case the caller must terminate the child.
+    fn register_pid(&self, pid: u32) -> bool {
+        let mut state = self.control.lock();
+        if let Some(entry) = state.sessions.get_mut(&self.id) {
+            entry.pids.insert(pid);
+        }
+        let cancelled = self.cancelled() || state.shutdown;
+        drop(state);
+        cancelled
+    }
+
+    /// Reap a child on the normal exit path while holding the control lock,
+    /// so a concurrent cancellation cannot signal a recycled PID.
+    fn try_wait(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let mut state = self.control.lock();
+        let result = child.try_wait();
+        if matches!(result, Ok(Some(_)))
+            && let Some(entry) = state.sessions.get_mut(&self.id)
+        {
+            entry.pids.remove(&child.id());
+        }
+        result
+    }
+
+    /// Kill the child's whole process group, wait for the direct child, and
+    /// unregister it atomically against cancellation.
+    fn terminate(&self, child: &mut std::process::Child) {
+        let mut state = self.control.lock();
+        let pid = child.id();
+        crate::runner::kill_process_tree(pid);
+        let _ = child.kill();
+        if let Err(err) = child.wait() {
+            log::warn!("Failed to reap installer process {pid}: {err}");
+        }
+        if let Some(entry) = state.sessions.get_mut(&self.id) {
+            entry.pids.remove(&pid);
+        }
+    }
+}
+
+impl Drop for InstallSession {
+    fn drop(&mut self) {
+        let mut state = self.control.lock();
+        // A session that unwinds before its command helper reaped the child
+        // must not leave the installer tree running either.
+        let pids = state
+            .sessions
+            .remove(&self.id)
+            .map(|entry| entry.pids)
+            .unwrap_or_default();
+        for pid in pids {
+            crate::runner::kill_process_tree(pid);
+        }
+        drop(state);
+        self.control.reaped.notify_all();
+    }
+}
+
+fn installation_cancelled(label: &str) -> CoreError {
+    CoreError::ProcessFailed(format!("{label} installation cancelled"))
+}
+
+fn installation_timed_out(label: &str) -> CoreError {
+    CoreError::ProcessFailed(format!("{label} installation timed out"))
+}
+
+/// Serialize installations targeting the same prefix across processes using
+/// an advisory lock on a persistent file in that prefix.
+struct InstallLock {
+    file: File,
+}
+
+impl InstallLock {
+    fn acquire(path: &Path, session: &InstallSession, label: &str) -> CoreResult<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                CoreError::ProcessFailed(format!(
+                    "failed to create installation lock directory {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|err| {
+                CoreError::ProcessFailed(format!(
+                    "failed to open installation lock {}: {err}",
+                    path.display()
+                ))
+            })?;
+        let mut waiting = false;
+        loop {
+            session.check(label)?;
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) => {
+                    if !waiting {
+                        waiting = true;
+                        log::info!(
+                            "Waiting for another Open-DevEco installation to finish ({})",
+                            path.display()
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(TryLockError::Error(err)) => {
+                    return Err(CoreError::ProcessFailed(format!(
+                        "failed to lock installation target {}: {err}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn configure_child_process(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: the closure runs in the child between fork and exec and
+            // only calls async-signal-safe prctl/getppid/_exit. The parent
+            // death signal guarantees an abrupt host exit also kills npm.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() == 1 {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for BuildRunner {
@@ -33,6 +340,14 @@ impl BuildRunner {
         plugins: Arc<dyn open_deveco_core::plugin::PluginService>,
     ) -> Self {
         self.plugins = Some(plugins);
+        self
+    }
+
+    /// Override the tool-install timeout. Kept crate-visible for tests and
+    /// embedders that need a deterministic deadline.
+    #[cfg(test)]
+    pub(super) fn with_install_timeout(mut self, timeout: Duration) -> Self {
+        self.install_timeout = timeout;
         self
     }
 
@@ -81,6 +396,7 @@ impl BuildRunner {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        configure_child_process(&mut cmd);
         for (k, v) in env_pairs {
             cmd.env(k, v);
         }
@@ -118,12 +434,12 @@ impl BuildRunner {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    crate::runner::terminate(&mut child);
                     log::warn!("Timed out probing arkdown version at {}", arkdown.display());
                     return None;
                 }
                 Err(err) => {
+                    crate::runner::terminate(&mut child);
                     log::warn!("Failed waiting for arkdown --version: {err}");
                     return None;
                 }
@@ -166,6 +482,8 @@ impl BuildRunner {
         toolchain: &ToolchainSettings,
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
+        let label = "arkdown";
+        let session = self.install_control.begin(label, self.install_timeout)?;
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
         append_user_node_dirs(toolchain, &mut path_dirs);
         let npm = Self::resolve_npm(&path_dirs).ok_or_else(|| {
@@ -190,6 +508,8 @@ impl BuildRunner {
                 prefix.display()
             ))
         })?;
+        let _lock =
+            InstallLock::acquire(&prefix.join(".open-deveco-install.lock"), &session, label)?;
         let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
         let mut install_dirs = Vec::with_capacity(path_dirs.len() + 2);
         for dir in [prefix.join("bin"), prefix.clone()] {
@@ -202,7 +522,16 @@ impl BuildRunner {
                 install_dirs.push(dir);
             }
         }
-        self.run_install_command(&npm, &args, &env_pairs, &install_dirs, "arkdown", on_log)?;
+        self.run_install_command(
+            &session,
+            &npm,
+            &args,
+            &env_pairs,
+            &install_dirs,
+            label,
+            on_log,
+        )?;
+        session.check(label)?;
         let resolved = resolve_installed_arkdown(&prefix).ok_or_else(|| {
             CoreError::ProcessFailed(format!(
                 "arkdown installation could not be verified: no executable found under {}",
@@ -225,6 +554,8 @@ impl BuildRunner {
         toolchain: &ToolchainSettings,
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
+        let label = "ohpm-rs";
+        let session = self.install_control.begin(label, self.install_timeout)?;
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
         if let Some(cargo_home) = toolchain
             .cargo_home
@@ -256,7 +587,11 @@ impl BuildRunner {
             "ohpm-cli-v0.7.0",
             "ohpm-cli",
         ];
-        self.run_install_command(&cargo, &args, &env_pairs, &path_dirs, "ohpm-rs", on_log)?;
+        let lock_path = arkdown_tool_prefix().join(".open-deveco-ohpm-rs-install.lock");
+        let _lock = InstallLock::acquire(&lock_path, &session, label)?;
+        self.run_install_command(
+            &session, &cargo, &args, &env_pairs, &path_dirs, label, on_log,
+        )?;
         let names: &[&str] = if cfg!(windows) {
             &["ohpm-rs.exe", "ohpmrs.exe"]
         } else {
@@ -271,8 +606,10 @@ impl BuildRunner {
         Ok(resolved)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_install_command(
         &self,
+        session: &InstallSession,
         program: &std::path::Path,
         args: &[&str],
         env_pairs: &[(String, String)],
@@ -282,8 +619,9 @@ impl BuildRunner {
     ) -> CoreResult<()> {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
-        use std::sync::atomic::Ordering;
+        use std::sync::mpsc::TryRecvError;
 
+        session.check(label)?;
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::null())
@@ -295,6 +633,7 @@ impl BuildRunner {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        configure_child_process(&mut cmd);
         for (k, v) in env_pairs {
             cmd.env(k, v);
         }
@@ -309,54 +648,104 @@ impl BuildRunner {
         }
 
         on_log(format!("$ {} {}", program.display(), args.join(" ")));
-        self.cancel_flag.store(false, Ordering::SeqCst);
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::ProcessFailed(format!("failed to start {}: {e}", program.display()))
         })?;
+        let pid = child.id();
+        if session.register_pid(pid) {
+            session.terminate(&mut child);
+            return Err(installation_cancelled(label));
+        }
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let handles: Vec<_> = [
+        let mut handles = Vec::new();
+        for reader in [
             stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
             stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
         ]
         .into_iter()
         .flatten()
-        .map(|reader| {
+        {
             let tx = tx.clone();
-            std::thread::spawn(move || {
+            handles.push(std::thread::spawn(move || {
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                    let _ = tx.send(line);
+                    if tx.send(line).is_err() {
+                        break;
+                    }
                 }
-            })
-        })
-        .collect();
+            }));
+        }
         drop(tx);
 
-        for line in rx {
-            on_log(line);
-            if self.cancel_flag.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CoreError::ProcessFailed(format!(
-                    "{label} installation cancelled"
-                )));
+        let outcome = loop {
+            while let Ok(line) = rx.try_recv() {
+                on_log(line);
+            }
+            if session.cancelled() {
+                session.terminate(&mut child);
+                break Err(installation_cancelled(label));
+            }
+            if session.timed_out() {
+                session.terminate(&mut child);
+                log::warn!(
+                    "{label} installation timed out after {}s",
+                    self.install_timeout.as_secs()
+                );
+                on_log(format!(
+                    "[{label}] installation timed out after {}s",
+                    self.install_timeout.as_secs()
+                ));
+                break Err(installation_timed_out(label));
+            }
+            match session.try_wait(&mut child) {
+                Ok(Some(status)) => {
+                    break if status.success() {
+                        Ok(())
+                    } else {
+                        Err(CoreError::ProcessFailed(format!(
+                            "{} {} exited with status {status}",
+                            program.display(),
+                            args.join(" ")
+                        )))
+                    };
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(err) => {
+                    session.terminate(&mut child);
+                    break Err(CoreError::ProcessFailed(format!(
+                        "failed to wait for {}: {err}",
+                        program.display()
+                    )));
+                }
+            }
+        };
+
+        // Drain and join output readers without ever waiting for a new line
+        // from a process tree that has already been terminated.
+        let mut readers_done = false;
+        let grace = Instant::now() + Duration::from_millis(200);
+        loop {
+            match rx.try_recv() {
+                Ok(line) => on_log(line),
+                Err(TryRecvError::Disconnected) => {
+                    readers_done = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => {
+                    if Instant::now() >= grace {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
         }
-        for handle in handles {
-            let _ = handle.join();
+        if readers_done {
+            for handle in handles {
+                let _ = handle.join();
+            }
         }
-        let status = child.wait().map_err(|e| {
-            CoreError::ProcessFailed(format!("failed to wait for {}: {e}", program.display()))
-        })?;
-        if !status.success() {
-            return Err(CoreError::ProcessFailed(format!(
-                "{} {} exited with status {status}",
-                program.display(),
-                args.join(" ")
-            )));
-        }
-        Ok(())
+        outcome
     }
 }
 
@@ -559,9 +948,11 @@ mod portable_tests {
 #[cfg(all(test, unix))]
 mod install_tests {
     use super::*;
+    use open_deveco_core::BuildService;
     use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Arc, Barrier, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -820,6 +1211,241 @@ echo "added 1 package"
                 .iter()
                 .any(|arg| arg == "--prefix")
         );
+    }
+
+    fn toolchain_for_npm(npm: &Path) -> ToolchainSettings {
+        ToolchainSettings {
+            node_path: Some(npm.display().to_string()),
+            arkdown_path: Some(npm.with_file_name("missing-arkdown").display().to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn process_exists(pid: u32) -> bool {
+        // SAFETY: signal 0 performs only an existence/permission check.
+        if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    fn wait_for_pids(path: &Path, min: usize) -> Vec<u32> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let pids: Vec<u32> = std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect();
+            if pids.len() >= min {
+                return pids;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected at least {min} installer PIDs in {}, saw {pids:?}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_processes_gone(pids: &[u32]) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let alive: Vec<u32> = pids
+                .iter()
+                .copied()
+                .filter(|pid| process_exists(*pid))
+                .collect();
+            if alive.is_empty() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!("installer process tree still alive: {alive:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Fake npm that writes shell + child PIDs, sleeps silently, and only
+    /// installs a stub arkdown after an optional gate file appears.
+    fn slow_install_script(pid_file: &Path, release: Option<&Path>) -> String {
+        let gate = match release {
+            Some(release) => format!(
+                "if [ ! -f \"{}\" ]; then\nsleep 60 &\necho $! >> \"{}\"\nwait\nfi\n",
+                release.display(),
+                pid_file.display()
+            ),
+            None => format!("sleep 60 &\necho $! >> \"{}\"\nwait\n", pid_file.display()),
+        };
+        format!(
+            "#!/bin/sh\necho $$ >> \"{pid}\"\n{gate}prefix=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--prefix\" ]; then prefix=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nmkdir -p \"$prefix/bin\"\ncat > \"$prefix/bin/arkdown\" <<'ARKDOWN_EOF'\n#!/bin/sh\necho 'arkdown 0.1.11'\nARKDOWN_EOF\nchmod +x \"$prefix/bin/arkdown\"\necho \"added 1 package\"\n",
+            pid = pid_file.display(),
+            gate = gate,
+        )
+    }
+
+    #[test]
+    fn silent_install_cancellation_reaps_process_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let npm = bin.join("npm");
+        let pid_file = tmp.path().join("pids");
+        write_executable(&npm, &slow_install_script(&pid_file, None), 0o755);
+
+        let runner = Arc::new(BuildRunner::new());
+        let toolchain = toolchain_for_npm(&npm);
+        let worker = {
+            let runner = Arc::clone(&runner);
+            std::thread::spawn(move || {
+                let mut logs = Vec::new();
+                let result = runner.install_arkdown_cli(&toolchain, &mut |line| logs.push(line));
+                (result, logs)
+            })
+        };
+        let pids = wait_for_pids(&pid_file, 2);
+        runner.cancel_active().unwrap();
+        let (result, _logs) = worker.join().unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("arkdown installation cancelled"),
+            "unexpected error: {error}"
+        );
+        wait_processes_gone(&pids);
+    }
+
+    #[test]
+    fn silent_install_times_out_and_reaps_process_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let npm = bin.join("npm");
+        let pid_file = tmp.path().join("pids");
+        write_executable(&npm, &slow_install_script(&pid_file, None), 0o755);
+
+        let runner = Arc::new(BuildRunner::new().with_install_timeout(Duration::from_millis(750)));
+        let toolchain = toolchain_for_npm(&npm);
+        let worker = {
+            let runner = Arc::clone(&runner);
+            std::thread::spawn(move || {
+                let mut logs = Vec::new();
+                let result = runner.install_arkdown_cli(&toolchain, &mut |line| logs.push(line));
+                (result, logs)
+            })
+        };
+        let pids = wait_for_pids(&pid_file, 2);
+        let (result, logs) = worker.join().unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("arkdown installation timed out"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            logs.iter().any(|line| line.contains("timed out")),
+            "missing timeout log: {logs:?}"
+        );
+        wait_processes_gone(&pids);
+    }
+
+    #[test]
+    fn exit_hook_cancels_active_install_and_releases_prefix_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let npm = bin.join("npm");
+        let pid_file = tmp.path().join("pids");
+        let release = tmp.path().join("release");
+        write_executable(&npm, &slow_install_script(&pid_file, Some(&release)), 0o755);
+
+        let runner = Arc::new(BuildRunner::new());
+        let toolchain = toolchain_for_npm(&npm);
+        let worker = {
+            let runner = Arc::clone(&runner);
+            let toolchain = toolchain.clone();
+            std::thread::spawn(move || {
+                let mut logs = Vec::new();
+                let result = runner.install_arkdown_cli(&toolchain, &mut |line| logs.push(line));
+                (result, logs)
+            })
+        };
+        let pids = wait_for_pids(&pid_file, 2);
+        runner.cancel_tool_installs().unwrap();
+        let (result, _logs) = worker.join().unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("arkdown installation cancelled"),
+            "unexpected error: {error}"
+        );
+        wait_processes_gone(&pids);
+
+        std::fs::write(&release, "go").unwrap();
+        let resolved = BuildRunner::new()
+            .install_arkdown_cli(&toolchain, &mut |_| {})
+            .unwrap()
+            .expect("released prefix lock allows a fresh install");
+        assert!(resolved.starts_with(profile.join("data/tools")));
+    }
+
+    #[test]
+    fn concurrent_installs_to_same_prefix_are_serialized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let mut env = TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let npm = bin.join("npm");
+        let record = tmp.path().join("record.log");
+        let script = format!(
+            "#!/bin/sh\necho \"enter $$\" >> \"{record}\"\nsleep 0.3\necho \"leave $$\" >> \"{record}\"\nprefix=\"\"\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"--prefix\" ]; then prefix=\"$arg\"; fi\n  prev=\"$arg\"\ndone\nmkdir -p \"$prefix/bin\"\ncat > \"$prefix/bin/arkdown\" <<'ARKDOWN_EOF'\n#!/bin/sh\necho 'arkdown 0.1.11'\nARKDOWN_EOF\nchmod +x \"$prefix/bin/arkdown\"\necho \"added 1 package\"\n",
+            record = record.display()
+        );
+        write_executable(&npm, &script, 0o755);
+
+        let toolchain = toolchain_for_npm(&npm);
+        let barrier = Arc::new(Barrier::new(3));
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let barrier = Arc::clone(&barrier);
+            let toolchain = toolchain.clone();
+            workers.push(std::thread::spawn(move || {
+                let runner = BuildRunner::new();
+                barrier.wait();
+                runner.install_arkdown_cli(&toolchain, &mut |_| {})
+            }));
+        }
+        barrier.wait();
+        for worker in workers {
+            worker
+                .join()
+                .unwrap()
+                .expect("serialized install should succeed");
+        }
+
+        let lines: Vec<String> = std::fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 4, "record: {lines:?}");
+        assert!(lines[0].starts_with("enter "), "record: {lines:?}");
+        assert!(lines[1].starts_with("leave "), "record: {lines:?}");
+        assert!(lines[2].starts_with("enter "), "record: {lines:?}");
+        assert!(lines[3].starts_with("leave "), "record: {lines:?}");
+        let pid = |line: &str| line.split_whitespace().nth(1).unwrap().to_owned();
+        assert_eq!(pid(&lines[0]), pid(&lines[1]));
+        assert_eq!(pid(&lines[2]), pid(&lines[3]));
+        assert_ne!(pid(&lines[0]), pid(&lines[2]));
     }
 }
 

@@ -21,6 +21,7 @@ struct FakeNpm {
     release: PathBuf,
     arkdown: PathBuf,
     installs: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
 }
 
 impl FakeNpm {
@@ -61,6 +62,7 @@ impl FakeNpm {
             release,
             arkdown,
             installs: Arc::new(AtomicUsize::new(0)),
+            cancels: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -89,6 +91,7 @@ impl FakeNpm {
             npm: self.npm.clone(),
             arkdown: self.arkdown.clone(),
             installs: self.installs.clone(),
+            cancels: self.cancels.clone(),
         })
     }
 
@@ -103,6 +106,7 @@ struct RecordingBuild {
     npm: PathBuf,
     arkdown: PathBuf,
     installs: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
 }
 
 impl BuildService for RecordingBuild {
@@ -141,6 +145,12 @@ impl BuildService for RecordingBuild {
             on_log(line.to_owned());
         }
         Ok(Some(self.arkdown.clone()))
+    }
+    fn cancel_tool_installs(&self) -> CoreResult<()> {
+        if self.installs.load(Ordering::SeqCst) > 0 {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -316,6 +326,33 @@ fn explicit_update_spawns_fake_npm_and_keeps_versioned_status_logs() -> Result<(
         rendered_text(app).contains("probe-installing=false")
     })?;
     assert_eq!(fixture.installs.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn exit_hook_only_cancels_active_install_and_never_starts_npm() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let fixture = FakeNpm::new(true);
+    let _restore = install_build(fixture.build(Some("0.1.9")));
+    let mut app = start_harness()?;
+    app.wait_for("id:arkdown-update-prompt")?;
+    crate::store::shutdown_tool_installs();
+    assert_eq!(fixture.cancels.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.installs.load(Ordering::SeqCst), 0);
+    assert!(
+        !fixture.recorder.exists(),
+        "exit hook must not start npm while only the consent prompt is open"
+    );
+
+    app.press("id:arkdown-update-confirm")?;
+    wait_until(&mut app, |_| fixture.recorder.exists())?;
+    app.wait_for("probe-installing=true")?;
+    crate::store::shutdown_tool_installs();
+    assert_eq!(fixture.cancels.load(Ordering::SeqCst), 1);
+    std::fs::write(&fixture.release, "release").map_err(|error| error.to_string())?;
+    wait_until(&mut app, |app| {
+        rendered_text(app).contains("probe-installing=false")
+    })?;
     Ok(())
 }
 

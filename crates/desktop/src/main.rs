@@ -340,6 +340,7 @@ fn main() -> ExitCode {
 
     let log_dir = services.log.log_dir();
     maintenance::install(log_dir.clone());
+    let build = services.build.clone();
     let device = services.device.clone();
     let dap = services.dap.clone();
     let profiler = services.profiler.clone();
@@ -380,6 +381,9 @@ fn main() -> ExitCode {
             ..Default::default()
         }),
     );
+    if let Err(error) = build.cancel_tool_installs() {
+        log::warn!("Failed to cancel active tool installation on exit: {error}");
+    }
     #[cfg(feature = "perf-trace")]
     perf_trace::finish();
     profiler.cancel_capture();

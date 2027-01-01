@@ -67,7 +67,10 @@ pub fn App() -> impl IntoElement {
     if projects::confirm_exit_enabled() {
         nsh_core::element::desktop::on_quit_request(projects::request_exit_confirm);
     }
-    nsh_core::element::desktop::on_app_quit(|| async { projects::save_all() });
+    nsh_core::element::desktop::on_app_quit(|| async {
+        store::shutdown_tool_installs();
+        projects::save_all();
+    });
     projects::desktop()
 }
 
@@ -132,7 +135,10 @@ pub fn embedded_app(
             // A host-owned surface outlives its last tool window. NSH must
             // not terminate the Ability when the project wizard is dismissed.
             set_quit_mode(QuitMode::Explicit);
-            nsh_core::element::desktop::on_app_quit(|| async { store::session::save() });
+            nsh_core::element::desktop::on_app_quit(|| async {
+                store::shutdown_tool_installs();
+                store::session::save();
+            });
             shell().into_element()
         }
         Err(error) => {
