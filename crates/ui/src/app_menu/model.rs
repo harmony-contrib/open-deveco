@@ -6300,6 +6300,120 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn PinTabMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_test_files(&[]);
+
+        let pin_item = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("settings.editor_tabs"))
+                .expect("Editor Tabs menu")
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("tab_menu.pin_tab"))
+                .expect("Pin Tab item")
+        };
+
+        let idle = pin_item();
+        assert_eq!(idle.label, "Pin Tab");
+        assert!(idle.disabled && idle.run.is_none());
+        assert_eq!(idle.checked, None);
+
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+        ]);
+        store::select_file(0);
+
+        let pin = pin_item();
+        assert_eq!(pin.label, "Pin Tab");
+        assert!(!pin.disabled && pin.run.is_some());
+        (pin.run.as_ref().expect("pin active tab"))();
+        assert!(store::is_tab_pinned(0));
+        assert_eq!(store::open_tabs(), vec![0, 1]);
+        let unpin = pin_item();
+        assert_eq!(unpin.label, "Unpin Tab");
+        assert!(!unpin.disabled && unpin.run.is_some());
+        (unpin.run.as_ref().expect("unpin active tab"))();
+        assert!(!store::is_tab_pinned(0));
+        assert_eq!(pin_item().label, "Pin Tab");
+
+        store::split_and_move_tab(1, store::GroupId::PRIMARY, store::SplitDirection::Right);
+        assert_eq!(store::focused_group(), store::GroupId::SPLIT);
+        assert_eq!(store::active_file_index(), Some(1));
+        assert_eq!(store::group_tabs(store::GroupId::PRIMARY), vec![0]);
+        assert_eq!(store::group_tabs(store::GroupId::SPLIT), vec![1]);
+
+        let split_pin = pin_item();
+        assert_eq!(split_pin.label, "Pin Tab");
+        assert!(!split_pin.disabled && split_pin.run.is_some());
+        (split_pin.run.as_ref().expect("pin split tab"))();
+        assert!(store::is_tab_pinned(1));
+        assert_eq!(pin_item().label, "Unpin Tab");
+
+        store::focus_group(store::GroupId::PRIMARY);
+        assert_eq!(store::active_file_index(), Some(0));
+        let primary_pin = pin_item();
+        assert_eq!(primary_pin.label, "Pin Tab");
+        assert!(!primary_pin.disabled && primary_pin.run.is_some());
+        (primary_pin.run.as_ref().expect("pin primary tab"))();
+        assert!(store::is_tab_pinned(0));
+        assert_eq!(pin_item().label, "Unpin Tab");
+
+        store::focus_group(store::GroupId::SPLIT);
+        assert_eq!(store::active_file_index(), Some(1));
+        let split_unpin = pin_item();
+        assert_eq!(split_unpin.label, "Unpin Tab");
+        assert!(!split_unpin.disabled && split_unpin.run.is_some());
+        (split_unpin.run.as_ref().expect("unpin split tab"))();
+        assert!(!store::is_tab_pinned(1));
+        assert_eq!(pin_item().label, "Pin Tab");
+
+        store::focus_group(store::GroupId::PRIMARY);
+        assert_eq!(store::active_file_index(), Some(0));
+        assert!(store::is_tab_pinned(0));
+        assert_eq!(pin_item().label, "Unpin Tab");
+        assert!(!pin_item().disabled);
+
+        let active_editor_pin = menus(false)()
+            .into_iter()
+            .find(|item| item.key == Some("menu.view"))
+            .and_then(|view| {
+                view.children
+                    .into_iter()
+                    .find(|item| item.key == Some("menu.active_editor"))
+            })
+            .and_then(|menu| {
+                menu.children
+                    .into_iter()
+                    .find(|item| item.key == Some("tab_menu.pin_tab"))
+            });
+        if let Some(item) = active_editor_pin {
+            assert_eq!(item.label, "Unpin Tab");
+            assert!(!item.disabled && item.run.is_some());
+        }
+
+        text("Pin tab menu")
+    }
+
+    #[test]
+    fn pin_tab_menu_toggles_active_group_tab_state_and_labels() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<PinTabMenuHarness>());
+        Headless::start(config)
+            .expect("pin tab menu")
+            .wait_for("Pin tab menu")
+    }
+
     #[test]
     fn file_menu_power_save_toggle_is_checkable_searchable_and_persisted() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<PowerSaveMenuHarness>());
