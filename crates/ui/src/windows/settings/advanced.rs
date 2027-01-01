@@ -81,6 +81,14 @@ pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
     if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
+    if let Some(conflict) =
+        store::format::encoding_rule_conflicts(&prefs.editor_options.file_encodings)
+            .into_iter()
+            .flatten()
+            .next()
+    {
+        return Err(encoding_conflict_text(&conflict));
+    }
     Ok(())
 }
 
@@ -291,6 +299,14 @@ fn encoding_name(encoding: FileEncoding) -> SharedString {
     encoding.label().into()
 }
 
+fn encoding_conflict_text(conflict: &store::format::EncodingRuleConflict) -> String {
+    nsh_core::t!(
+        "file_encodings.conflict",
+        pattern = conflict.pattern.as_str(),
+        encoding = conflict.earlier_encoding.label()
+    )
+}
+
 fn file_encodings_page() -> View {
     let initial: Vec<EncodingRow> = store::draft_pref(|p| p.editor_options.file_encodings.clone())
         .into_iter()
@@ -357,42 +373,63 @@ fn file_encodings_page() -> View {
             |row| row.id,
             move |row, _| {
                 let id = row.get_untracked().id;
+                let conflict = move || -> Option<store::format::EncodingRuleConflict> {
+                    let list = rows.get();
+                    let index = list.iter().position(|item| item.id == id)?;
+                    let rules = list
+                        .iter()
+                        .map(|item| item.rule.clone())
+                        .collect::<Vec<_>>();
+                    store::format::encoding_rule_conflicts(&rules)
+                        .into_iter()
+                        .nth(index)
+                        .flatten()
+                };
                 view()
                     .w_full()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .test_id(&format!("file_encodings.row-{id}"))
                     .child(
-                        text_field()
-                            .test_id(&format!("file_encodings.pattern-{id}"))
-                            .flex_1()
-                            .placeholder(tr_string("file_encodings.pattern_placeholder"))
-                            .value(move || row.get().rule.pattern)
-                            .on_change(move |value: &str| {
-                                let value = value.trim().replace('\\', "/");
-                                rows.update(|list| {
-                                    if let Some(item) = list.iter_mut().find(|item| item.id == id) {
-                                        item.rule.pattern = value;
-                                    }
-                                });
-                                let snapshot = rows
-                                    .get_untracked()
-                                    .into_iter()
-                                    .map(|row| row.rule)
-                                    .collect::<Vec<_>>();
-                                store::edit_pref(move |p| {
-                                    p.editor_options.file_encodings = snapshot
-                                });
-                            }),
-                    )
-                    .child(
                         view()
-                            .test_id(&format!("file_encodings.encoding-{id}"))
-                            .child(config_menu(
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text_field()
+                                    .test_id(&format!("file_encodings.pattern-{id}"))
+                                    .flex_1()
+                                    .placeholder(tr_string("file_encodings.pattern_placeholder"))
+                                    .value(move || row.get().rule.pattern)
+                                    .style_when(
+                                        move || conflict().is_some(),
+                                        |s| s.border_color(|| theme().destructive),
+                                    )
+                                    .on_change(move |value: &str| {
+                                        let value = value.trim().replace('\\', "/");
+                                        rows.update(|list| {
+                                            if let Some(item) =
+                                                list.iter_mut().find(|item| item.id == id)
+                                            {
+                                                item.rule.pattern = value;
+                                            }
+                                        });
+                                        let snapshot = rows
+                                            .get_untracked()
+                                            .into_iter()
+                                            .map(|row| row.rule)
+                                            .collect::<Vec<_>>();
+                                        store::edit_pref(move |p| {
+                                            p.editor_options.file_encodings = snapshot
+                                        });
+                                    }),
+                            )
+                            .child(crate::controls::config_menu_with_id(
                                 Lucide::ChevronDown,
                                 move || encoding_name(row.get().rule.encoding),
                                 || px(160.),
+                                format!("file_encodings.encoding-{id}").into(),
                                 FileEncoding::ALL
                                     .into_iter()
                                     .map(|encoding| {
@@ -416,29 +453,47 @@ fn file_encodings_page() -> View {
                                         .into_element()
                                     })
                                     .collect(),
-                            )),
+                            ))
+                            .child(
+                                icon_button(
+                                    Lucide::Trash,
+                                    tr("modals.delete"),
+                                    || false,
+                                    move || {
+                                        rows.update(|list| {
+                                            list.retain(|item| item.id != id);
+                                        });
+                                        let snapshot = rows
+                                            .get_untracked()
+                                            .into_iter()
+                                            .map(|row| row.rule)
+                                            .collect::<Vec<_>>();
+                                        store::edit_pref(move |p| {
+                                            p.editor_options.file_encodings = snapshot
+                                        });
+                                    },
+                                )
+                                .test_id(&format!("file_encodings.remove-{id}")),
+                            ),
                     )
-                    .child(
-                        icon_button(
-                            Lucide::Trash,
-                            tr("modals.delete"),
-                            || false,
-                            move || {
-                                rows.update(|list| {
-                                    list.retain(|item| item.id != id);
-                                });
-                                let snapshot = rows
-                                    .get_untracked()
-                                    .into_iter()
-                                    .map(|row| row.rule)
-                                    .collect::<Vec<_>>();
-                                store::edit_pref(move |p| {
-                                    p.editor_options.file_encodings = snapshot
-                                });
-                            },
-                        )
-                        .test_id(&format!("file_encodings.remove-{id}")),
-                    )
+                    .child(when(
+                        move || conflict().is_some(),
+                        move || {
+                            view()
+                                .test_id(&format!("file_encodings.error-{id}"))
+                                .w_full()
+                                .child(
+                                    text(move || {
+                                        conflict()
+                                            .map(|conflict| encoding_conflict_text(&conflict))
+                                            .unwrap_or_default()
+                                    })
+                                    .text_size(px(12.))
+                                    .whitespace_normal()
+                                    .text_color(|| theme().destructive),
+                                )
+                        },
+                    ))
             },
         ))
         .child(note("file_encodings.hint"))
@@ -878,6 +933,231 @@ mod tests {
             Some("*.D.TS")
         );
         Ok(())
+    }
+
+    fn encoding_rule(pattern: &str, encoding: FileEncoding) -> FileEncodingRule {
+        FileEncodingRule {
+            pattern: pattern.into(),
+            encoding,
+        }
+    }
+
+    #[component]
+    fn FileEncodingsConflictFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::edit_pref(|p| {
+            p.editor_options.file_encodings = vec![
+                encoding_rule("  *.ets  ", FileEncoding::Gbk),
+                encoding_rule("*.ets", FileEncoding::Utf16Le),
+                encoding_rule("*.d.ets", FileEncoding::Utf8),
+                encoding_rule("./entry//src/", FileEncoding::Utf8),
+                encoding_rule("entry\\src", FileEncoding::Gbk),
+            ];
+        });
+        view().size_full().flex_col().child(file_encodings_page())
+    }
+
+    #[test]
+    fn file_encoding_settings_flag_normalized_conflicts_and_clear_on_edit() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(900.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                FileEncodingsConflictFixture,
+            >())
+        })
+        .expect("file encodings conflict settings");
+        app.wait_for("id:file_encodings.pattern-4")?;
+        app.wait_for("id:file_encodings.error-1")?;
+        app.wait_for("id:file_encodings.error-4")?;
+        app.wait_for("id:file_encodings.error-1 >> text:/already mapped to GBK/")?;
+        app.wait_for("id:file_encodings.error-4 >> text:/already mapped to UTF-8/")?;
+        for row in [0, 2, 3] {
+            assert!(
+                app.screen()
+                    .layout(&format!("id:file_encodings.error-{row}"))?
+                    .is_none(),
+                "row {row} should not conflict"
+            );
+        }
+
+        // Editing the normalized duplicate pattern resolves only that row.
+        app.clear("id:file_encodings.pattern-1")?;
+        app.type_text("id:file_encodings.pattern-1", "*.ts")?;
+        app.wait_for_gone("id:file_encodings.error-1", timeout)?;
+        app.wait_for("id:file_encodings.error-4")?;
+
+        // Matching the earlier target encoding also resolves a duplicate.
+        app.press("id:file_encodings.encoding-4")?;
+        app.wait_for("role:menuitem[UTF-8]")?;
+        app.press("role:menuitem[UTF-8]")?;
+        app.wait_for_gone("id:file_encodings.error-4", timeout)?;
+        Ok(())
+    }
+
+    fn seed_encoding_preferences(rules: Vec<FileEncodingRule>) {
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        prefs.editor_options.file_encodings = rules;
+        store::seed_preferences_for_test(prefs);
+    }
+
+    #[component]
+    fn FileEncodingsWindowFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        seed_encoding_preferences(vec![encoding_rule("*.ets", FileEncoding::Gbk)]);
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::FileEncodings);
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(super::super::settings_window_content())
+            }))
+            .child(when(
+                move || !store::show_settings_modal(),
+                move || {
+                    primary_button(tr("settings.file_encodings"), || {
+                        store::select_settings_page(SettingsPage::FileEncodings)
+                    })
+                    .test_id("file-encodings-reopen")
+                },
+            ))
+    }
+
+    #[test]
+    fn file_encoding_conflict_blocks_ok_until_resolved() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<FileEncodingsWindowFixture>(),
+            )
+        })
+        .expect("file encodings settings window");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("id:settings-footer")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-0")?,
+            Some("*.ets")
+        );
+
+        // A duplicate with the same target is harmless.
+        app.press("id:file_encodings.add")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        app.press("id:file_encodings.encoding-1")?;
+        app.wait_for("role:menuitem[GBK]")?;
+        app.press("role:menuitem[GBK]")?;
+        app.wait_for_gone("role:menuitem[GBK]", timeout)?;
+        app.type_text("id:file_encodings.pattern-1", "*.ets")?;
+        assert!(app.screen().layout("id:file_encodings.error-1")?.is_none());
+
+        // Changing the target on the duplicate creates an unreachable rule.
+        app.press("id:file_encodings.encoding-1")?;
+        app.wait_for("role:menuitem[UTF-16 LE]")?;
+        app.press("role:menuitem[UTF-16 LE]")?;
+        app.wait_for_gone("role:menuitem[UTF-16 LE]", timeout)?;
+        app.wait_for("id:file_encodings.error-1")?;
+        app.wait_for("id:file_encodings.error-1 >> text:/already mapped to GBK/")?;
+
+        // OK is blocked while the conflict remains and nothing is persisted.
+        app.press("id:settings-ok")?;
+        app.wait_for("text:/invalid input: .*already mapped to GBK/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert!(app.screen().layout("id:file_encodings.row-1")?.is_some());
+        // Editing to a genuinely different pattern clears the conflict and saves.
+        app.clear("id:file_encodings.pattern-1")?;
+        app.type_text("id:file_encodings.pattern-1", "*.d.ets")?;
+        app.wait_for_gone("id:file_encodings.error-1", timeout)?;
+        app.wait_for_gone("text:/invalid input: .*already mapped to GBK/", timeout)?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-1")?,
+            Some("*.d.ets")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_encoding_conflict_cancel_discards_draft() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<FileEncodingsWindowFixture>(),
+            )
+        })
+        .expect("file encodings settings window");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("id:settings-footer")?;
+
+        app.press("id:file_encodings.add")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        app.type_text("id:file_encodings.pattern-1", "*.ets")?;
+        app.press("id:file_encodings.encoding-1")?;
+        app.wait_for("role:menuitem[UTF-16 LE]")?;
+        app.press("role:menuitem[UTF-16 LE]")?;
+        app.wait_for_gone("role:menuitem[UTF-16 LE]", timeout)?;
+        app.wait_for("id:file_encodings.error-1")?;
+
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("id:file-encodings-reopen")?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:file_encodings.pattern-0")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-0")?,
+            Some("*.ets")
+        );
+        assert!(
+            app.screen()
+                .layout("id:file_encodings.pattern-1")?
+                .is_none()
+        );
+        assert!(app.screen().layout("id:file_encodings.error-0")?.is_none());
+        Ok(())
+    }
+
+    #[component]
+    fn EncodingsValidationHarness() -> impl IntoElement {
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        // Same normalized pattern and target, and distinct patterns, stay valid.
+        prefs.editor_options.file_encodings = vec![
+            encoding_rule("*.ets", FileEncoding::Gbk),
+            encoding_rule("  *.ets  ", FileEncoding::Gbk),
+            encoding_rule("*.d.ets", FileEncoding::Utf16Le),
+        ];
+        assert!(super::super::validate(&prefs).is_ok());
+        prefs
+            .editor_options
+            .file_encodings
+            .push(encoding_rule("*.ets", FileEncoding::Utf16Le));
+        assert!(super::super::validate(&prefs).is_err());
+        prefs.editor_options.file_encodings.pop();
+        prefs.editor_options.file_encodings[1].encoding = FileEncoding::Utf8;
+        assert!(super::super::validate(&prefs).is_err());
+        text("encoding-validation-ok")
+    }
+
+    #[test]
+    fn encoding_validation_checks_normalized_duplicate_targets() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            EncodingsValidationHarness,
+        >()))
+        .unwrap();
+        app.wait_for("encoding-validation-ok")
     }
 
     #[component]

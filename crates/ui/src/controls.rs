@@ -1313,7 +1313,34 @@ pub(crate) fn config_menu_with_test_id(
     test_id: Option<&'static str>,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
-    config_menu_with_state(icon, label, max_width, test_id, || false, items)
+    config_menu_impl(
+        icon,
+        label,
+        label,
+        max_width,
+        test_id.map(SharedString::from),
+        || false,
+        items,
+    )
+}
+
+/// A [`config_menu`] whose trigger carries a dynamically constructed test id.
+pub(crate) fn config_menu_with_id(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    test_id: SharedString,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
+    config_menu_impl(
+        icon,
+        label,
+        label,
+        max_width,
+        Some(test_id),
+        || false,
+        items,
+    )
 }
 
 /// A [`config_menu`] whose visible label differs from its accessible name.
@@ -1344,7 +1371,15 @@ pub(crate) fn config_menu_with_state(
     disabled: impl Fn() -> bool + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
-    config_menu_impl(icon, label, label, max_width, test_id, disabled, items)
+    config_menu_impl(
+        icon,
+        label,
+        label,
+        max_width,
+        test_id.map(SharedString::from),
+        disabled,
+        items,
+    )
 }
 
 fn config_menu_impl(
@@ -1352,7 +1387,7 @@ fn config_menu_impl(
     label: impl Fn() -> SharedString + Copy + 'static,
     accessible_label: impl Fn() -> SharedString + Copy + 'static,
     max_width: impl Fn() -> Points + Copy + 'static,
-    test_id: Option<&'static str>,
+    test_id: Option<SharedString>,
     disabled: impl Fn() -> bool + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
@@ -1394,7 +1429,7 @@ fn config_menu_impl(
             color(theme().muted_foreground)
         }));
     if let Some(id) = test_id {
-        trigger = trigger.test_id(id);
+        trigger = trigger.test_id(&id);
     }
     let mut m = track_menu(menu())
         .offset(px(4.0))

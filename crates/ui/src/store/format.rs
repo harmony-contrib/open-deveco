@@ -193,6 +193,74 @@ fn matches_path_or_dir(candidate: &str, pattern: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Normalize an encoding rule pattern into the key used to decide whether two
+/// rules match the same paths. It mirrors [`encoding_rule_for`]: surrounding
+/// whitespace, slash direction and drive-letter case are normalized, and
+/// relative rules drop `./`, duplicate slashes and trailing slashes. Empty
+/// patterns and relative rules that escape the project root never match and
+/// have no key.
+pub(crate) fn normalized_encoding_pattern(pattern: &str) -> Option<String> {
+    let normalized = normalize_slashes(pattern.trim());
+    if normalized.is_empty() {
+        return None;
+    }
+    if !is_absolute_pattern(&normalized) {
+        return clean_relative(&normalized);
+    }
+    if has_wildcard(&normalized) {
+        return Some(normalized);
+    }
+    let base = normalized.trim_end_matches('/');
+    Some(if base.is_empty() {
+        "/".to_owned()
+    } else {
+        base.to_owned()
+    })
+}
+
+/// A later encoding rule that can never take effect because an earlier rule
+/// maps the same normalized pattern to a different encoding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncodingRuleConflict {
+    /// Index of the earlier rule that wins for the shared pattern.
+    pub(crate) earlier: usize,
+    /// Normalized pattern shared by both rules.
+    pub(crate) pattern: String,
+    /// Target encoding of the winning earlier rule.
+    pub(crate) earlier_encoding: FileEncoding,
+}
+
+/// Find later rules whose normalized pattern is already mapped to a different
+/// encoding by an earlier rule. Rules with identical patterns and targets are
+/// redundant but harmless, and distinct patterns keep their ordering.
+pub(crate) fn encoding_rule_conflicts(
+    rules: &[open_deveco_core::model::FileEncodingRule],
+) -> Vec<Option<EncodingRuleConflict>> {
+    let mut first: HashMap<String, (usize, FileEncoding)> = HashMap::new();
+    let mut conflicts = Vec::with_capacity(rules.len());
+    for (index, rule) in rules.iter().enumerate() {
+        let Some(pattern) = normalized_encoding_pattern(&rule.pattern) else {
+            conflicts.push(None);
+            continue;
+        };
+        match first.get(&pattern) {
+            Some(&(earlier, earlier_encoding)) if earlier_encoding != rule.encoding => {
+                conflicts.push(Some(EncodingRuleConflict {
+                    earlier,
+                    pattern,
+                    earlier_encoding,
+                }));
+            }
+            Some(_) => conflicts.push(None),
+            None => {
+                first.insert(pattern, (index, rule.encoding));
+                conflicts.push(None);
+            }
+        }
+    }
+    conflicts
+}
+
 /// Apply the first matching encoding rule. Relative rules only match paths
 /// under the project root, as exact paths or directory prefixes; leading `./`,
 /// trailing slashes and slash direction are normalized. Absolute rules match
@@ -2863,6 +2931,95 @@ mod encoding_rule_tests {
             encoding: FileEncoding::Utf8,
         }];
         assert_eq!(encoding_for(&state, &path), FileEncoding::Utf8);
+    }
+
+    #[test]
+    fn normalized_encoding_patterns_follow_matching_normalization() {
+        assert_eq!(
+            normalized_encoding_pattern("  *.ets \t"),
+            Some("*.ets".into())
+        );
+        assert_eq!(
+            normalized_encoding_pattern("./entry//src/"),
+            Some("entry/src".into())
+        );
+        assert_eq!(
+            normalized_encoding_pattern("entry\\src\\"),
+            Some("entry/src".into())
+        );
+        assert_eq!(normalized_encoding_pattern("  "), None);
+        assert_eq!(normalized_encoding_pattern("../outside"), None);
+        assert_eq!(
+            normalized_encoding_pattern("C:\\Project\\"),
+            Some("C:/Project".into())
+        );
+        assert_eq!(normalized_encoding_pattern("/abs/"), Some("/abs".into()));
+    }
+
+    #[test]
+    fn encoding_rule_conflicts_flag_unreachable_targets_only() {
+        let rules = vec![
+            rule("*.ets", FileEncoding::Gbk),
+            rule("  *.ets  ", FileEncoding::Gbk),
+            rule("*.ets", FileEncoding::Utf16Le),
+            rule("./entry//src/", FileEncoding::Utf8),
+            rule("entry\\src", FileEncoding::Gbk),
+            rule("*.d.ets", FileEncoding::Utf16Le),
+            rule("*.ets", FileEncoding::Utf16Le),
+        ];
+        let conflicts = encoding_rule_conflicts(&rules);
+        assert_eq!(conflicts.len(), rules.len());
+        assert!(conflicts[0].is_none());
+        assert!(conflicts[1].is_none());
+        assert_eq!(
+            conflicts[2],
+            Some(EncodingRuleConflict {
+                earlier: 0,
+                pattern: "*.ets".into(),
+                earlier_encoding: FileEncoding::Gbk,
+            })
+        );
+        assert!(conflicts[3].is_none());
+        assert_eq!(
+            conflicts[4],
+            Some(EncodingRuleConflict {
+                earlier: 3,
+                pattern: "entry/src".into(),
+                earlier_encoding: FileEncoding::Utf8,
+            })
+        );
+        assert!(conflicts[5].is_none());
+        assert_eq!(conflicts[6].as_ref().unwrap().earlier, 0);
+
+        let ordered = vec![
+            rule("*.d.ts", FileEncoding::Gbk),
+            rule("*.ts", FileEncoding::Utf8Bom),
+            rule("*.d.ts", FileEncoding::Gbk),
+            rule("C:\\Project\\*.ets", FileEncoding::Utf8),
+            rule("c:/Project/*.ets", FileEncoding::Gbk),
+        ];
+        let conflicts = encoding_rule_conflicts(&ordered);
+        assert!(conflicts[..4].iter().all(Option::is_none));
+        assert_eq!(
+            conflicts[4],
+            Some(EncodingRuleConflict {
+                earlier: 3,
+                pattern: "C:/Project/*.ets".into(),
+                earlier_encoding: FileEncoding::Utf8,
+            })
+        );
+
+        let invalid = vec![
+            rule("  ", FileEncoding::Gbk),
+            rule("", FileEncoding::Utf16Le),
+            rule("../escape", FileEncoding::Gbk),
+            rule("../escape", FileEncoding::Utf16Le),
+        ];
+        assert!(
+            encoding_rule_conflicts(&invalid)
+                .iter()
+                .all(Option::is_none)
+        );
     }
 }
 
