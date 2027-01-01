@@ -817,6 +817,61 @@ mod tests {
     use nsh_testing::Headless;
 
     #[component]
+    fn FileEncodingsFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::edit_pref(|p| {
+            p.editor_options.file_encodings = vec![
+                FileEncodingRule {
+                    pattern: "*.d.ts".into(),
+                    encoding: FileEncoding::Gbk,
+                },
+                FileEncodingRule {
+                    pattern: "*.d.ets".into(),
+                    encoding: FileEncoding::Utf16Le,
+                },
+                FileEncodingRule {
+                    pattern: "*.ts".into(),
+                    encoding: FileEncoding::Utf8Bom,
+                },
+            ];
+        });
+        view().size_full().flex_col().child(file_encodings_page())
+    }
+
+    #[test]
+    fn file_encoding_settings_display_and_accept_multi_segment_suffixes() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(900.), px(900.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileEncodingsFixture>())
+        })
+        .expect("file encodings settings");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        app.wait_for("id:file_encodings.pattern-2")?;
+        for (id, pattern) in [
+            ("file_encodings.pattern-0", "*.d.ts"),
+            ("file_encodings.pattern-1", "*.d.ets"),
+            ("file_encodings.pattern-2", "*.ts"),
+        ] {
+            assert_eq!(app.screen().input_text(&format!("id:{id}"))?, Some(pattern));
+        }
+        app.wait_for("GBK")?;
+        app.wait_for("UTF-16 LE")?;
+        app.wait_for("UTF-8 BOM")?;
+
+        app.press("id:file_encodings.add")?;
+        app.wait_for("id:file_encodings.pattern-3")?;
+        app.type_text("id:file_encodings.pattern-3", "*.D.TS")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-3")?,
+            Some("*.D.TS")
+        );
+        Ok(())
+    }
+
+    #[component]
     fn MemorySettingsFixture() -> impl IntoElement {
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();

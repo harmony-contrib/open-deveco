@@ -6930,7 +6930,7 @@ file_encodings:
   pattern: "文件或目录"
   encoding: "编码"
   add: "添加规则"
-  hint: "规则按顺序从工程根目录匹配精确路径、目录前缀、绝对路径或 *.ext 通配符；相对规则不再按后缀命中嵌套模块。"
+  hint: "规则按顺序从工程根目录匹配精确路径、目录前缀、绝对路径或 *.ext 通配符，包括 *.d.ts 等多段后缀。相对规则不再按后缀命中嵌套模块。"
   pattern_placeholder: "例如 legacy/*、entry/src/Main.ets 或 *.log"
 
 inlay_hints:

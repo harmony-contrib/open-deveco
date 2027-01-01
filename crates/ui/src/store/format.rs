@@ -159,6 +159,24 @@ fn glob_matches(pattern: &str, candidate: &str) -> bool {
         .is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
 }
 
+/// Match a `*.suffix` pattern against the complete file name suffix. Multi-segment
+/// suffixes such as `*.d.ts` therefore only match files ending in `.d.ts`.
+fn matches_wildcard_suffix(suffix: &str, path: &std::path::Path) -> bool {
+    if suffix.is_empty() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.as_bytes();
+    let suffix = suffix.as_bytes();
+    let Some(dot) = name.len().checked_sub(suffix.len() + 1) else {
+        return false;
+    };
+    // Require a non-empty file stem before the dot-prefixed suffix.
+    dot > 0 && name[dot] == b'.' && name[dot + 1..].eq_ignore_ascii_case(suffix)
+}
+
 /// Match a file path or a directory prefix from the project root (or from the
 /// filesystem root for absolute rules). A trailing slash is accepted.
 fn matches_path_or_dir(candidate: &str, pattern: &str) -> bool {
@@ -175,8 +193,8 @@ fn matches_path_or_dir(candidate: &str, pattern: &str) -> bool {
 /// Apply the first matching encoding rule. Relative rules only match paths
 /// under the project root, as exact paths or directory prefixes; leading `./`,
 /// trailing slashes and slash direction are normalized. Absolute rules match
-/// the full path. Explicit wildcards (`*.ext`, `*`, `?`) keep matching across
-/// nested directories.
+/// the full path. Explicit wildcards (`*.ext`, `*.d.ts`, `*`, `?`) keep
+/// matching across nested directories, including multi-segment suffixes.
 pub(crate) fn encoding_rule_for(
     rules: &[open_deveco_core::model::FileEncodingRule],
     root: &std::path::Path,
@@ -212,11 +230,9 @@ pub(crate) fn encoding_rule_for(
         let matched = if !absolute
             && let Some(suffix) = pattern.strip_prefix("*.")
             && !suffix.is_empty()
-            && !suffix.contains(['.', '/', '*', '?', '[', '{'])
+            && !suffix.contains(['/', '*', '?', '[', '{'])
         {
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(suffix))
+            matches_wildcard_suffix(suffix, path)
         } else if has_wildcard(&pattern) {
             glob_matches(&pattern, candidate)
         } else {
@@ -2310,6 +2326,167 @@ mod encoding_rule_tests {
             pattern: pattern.into(),
             encoding,
         }
+    }
+
+    #[test]
+    fn wildcard_rules_match_multi_segment_suffixes_without_broadening() {
+        let root = std::path::Path::new("/workspace");
+        let declarations = [rule("*.d.ts", FileEncoding::Gbk)];
+        for path in [
+            "/workspace/entry/src/Main.d.ts",
+            "/workspace/types/Index.D.TS",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&declarations, root, std::path::Path::new(path)),
+                Some(FileEncoding::Gbk),
+                "{path}"
+            );
+        }
+        for path in [
+            "/workspace/entry/src/Main.ts",
+            "/workspace/entry/src/Main.d.ets",
+            "/workspace/entry/src/Main.d.ts.bak",
+            "/workspace/entry/src/d.ts",
+            "/workspace/entry/src/Main.tsx",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&declarations, root, std::path::Path::new(path)),
+                None,
+                "{path}"
+            );
+        }
+
+        let arkts_declarations = [rule("*.d.ets", FileEncoding::Utf16Le)];
+        for path in [
+            "/workspace/entry/src/Main.d.ets",
+            "/workspace/types/INDEX.D.ETS",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&arkts_declarations, root, std::path::Path::new(path)),
+                Some(FileEncoding::Utf16Le),
+                "{path}"
+            );
+        }
+        for path in [
+            "/workspace/entry/src/Main.ets",
+            "/workspace/entry/src/Main.d.ts",
+            "/workspace/entry/src/Main.d.ets.bak",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&arkts_declarations, root, std::path::Path::new(path)),
+                None,
+                "{path}"
+            );
+        }
+
+        // A single-segment rule still matches declaration files as before,
+        // while remaining bounded to files ending in `.ts`.
+        let typescript = [rule("*.ts", FileEncoding::Gb18030)];
+        for path in [
+            "/workspace/entry/src/Main.ts",
+            "/workspace/entry/src/Main.d.ts",
+            "/workspace/types/INDEX.TS",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&typescript, root, std::path::Path::new(path)),
+                Some(FileEncoding::Gb18030),
+                "{path}"
+            );
+        }
+        for path in [
+            "/workspace/entry/src/Main.ets",
+            "/workspace/entry/src/Main.tsx",
+            "/workspace/entry/src/Main.ts.bak",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&typescript, root, std::path::Path::new(path)),
+                None,
+                "{path}"
+            );
+        }
+
+        // Rules stay ordered: a specific declaration rule must precede `*.ts`
+        // to win for declaration files.
+        let specific_first = [
+            rule("*.d.ts", FileEncoding::Gbk),
+            rule("*.ts", FileEncoding::Utf8Bom),
+        ];
+        assert_eq!(
+            encoding_rule_for(
+                &specific_first,
+                root,
+                std::path::Path::new("/workspace/Main.d.ts")
+            ),
+            Some(FileEncoding::Gbk)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &specific_first,
+                root,
+                std::path::Path::new("/workspace/Main.ts")
+            ),
+            Some(FileEncoding::Utf8Bom)
+        );
+        let general_first = [
+            rule("*.ts", FileEncoding::Utf8Bom),
+            rule("*.d.ts", FileEncoding::Gbk),
+        ];
+        assert_eq!(
+            encoding_rule_for(
+                &general_first,
+                root,
+                std::path::Path::new("/workspace/Main.d.ts")
+            ),
+            Some(FileEncoding::Utf8Bom)
+        );
+    }
+
+    #[test]
+    fn encoding_for_resolves_multi_segment_suffix_rules() {
+        let root = std::path::Path::new("/workspace");
+        let mut state = IdeState::default();
+        state.project.root = root.to_path_buf();
+        state.preferences.editor_options.file_encodings = vec![
+            rule("*.d.ts", FileEncoding::Gbk),
+            rule("*.d.ets", FileEncoding::Utf16Le),
+            rule("*.ts", FileEncoding::Utf8Bom),
+        ];
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.d.ts")),
+            FileEncoding::Gbk
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.d.ets")),
+            FileEncoding::Utf16Le
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.ts")),
+            FileEncoding::Utf8Bom
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.ets")),
+            FileEncoding::Utf8
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/MAIN.D.TS")),
+            FileEncoding::Gbk
+        );
+
+        // Without a declaration-specific rule, `*.ts` still applies to both
+        // ordinary TypeScript files and declaration files.
+        state.preferences.editor_options.file_encodings = vec![rule("*.ts", FileEncoding::Gb18030)];
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.d.ts")),
+            FileEncoding::Gb18030
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.ts")),
+            FileEncoding::Gb18030
+        );
+        assert_eq!(
+            encoding_for(&state, &root.join("entry/src/Main.ets")),
+            FileEncoding::Utf8
+        );
     }
 
     #[test]
