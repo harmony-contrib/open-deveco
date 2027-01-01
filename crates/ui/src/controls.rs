@@ -1318,7 +1318,10 @@ pub(crate) fn config_menu_with_test_id(
         label,
         label,
         max_width,
-        test_id.map(SharedString::from),
+        ConfigMenuAccess {
+            test_id: test_id.map(SharedString::from),
+            field: None,
+        },
         || false,
         items,
     )
@@ -1337,7 +1340,33 @@ pub(crate) fn config_menu_with_id(
         label,
         label,
         max_width,
-        Some(test_id),
+        ConfigMenuAccess {
+            test_id: Some(test_id),
+            field: None,
+        },
+        || false,
+        items,
+    )
+}
+
+/// A [`config_menu`] whose trigger carries a dynamic test id and element ref.
+pub(crate) fn config_menu_with_id_and_ref(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    test_id: SharedString,
+    field: ElementRef,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
+    config_menu_impl(
+        icon,
+        label,
+        label,
+        max_width,
+        ConfigMenuAccess {
+            test_id: Some(test_id),
+            field: Some(field),
+        },
         || false,
         items,
     )
@@ -1356,7 +1385,7 @@ pub(crate) fn config_menu_labelled(
         label,
         accessible_label,
         max_width,
-        None,
+        ConfigMenuAccess::default(),
         || false,
         items,
     )
@@ -1376,10 +1405,19 @@ pub(crate) fn config_menu_with_state(
         label,
         label,
         max_width,
-        test_id.map(SharedString::from),
+        ConfigMenuAccess {
+            test_id: test_id.map(SharedString::from),
+            field: None,
+        },
         disabled,
         items,
     )
+}
+
+#[derive(Default)]
+struct ConfigMenuAccess {
+    test_id: Option<SharedString>,
+    field: Option<ElementRef>,
 }
 
 fn config_menu_impl(
@@ -1387,7 +1425,7 @@ fn config_menu_impl(
     label: impl Fn() -> SharedString + Copy + 'static,
     accessible_label: impl Fn() -> SharedString + Copy + 'static,
     max_width: impl Fn() -> Points + Copy + 'static,
-    test_id: Option<SharedString>,
+    access: ConfigMenuAccess,
     disabled: impl Fn() -> bool + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
@@ -1428,8 +1466,11 @@ fn config_menu_impl(
         .child(lucide_icon(Lucide::ChevronDown, 12.0, move || {
             color(theme().muted_foreground)
         }));
-    if let Some(id) = test_id {
+    if let Some(id) = access.test_id {
         trigger = trigger.test_id(&id);
+    }
+    if let Some(field) = access.field {
+        trigger = trigger.element_ref(&field);
     }
     let mut m = track_menu(menu())
         .offset(px(4.0))
