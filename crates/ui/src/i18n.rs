@@ -78,9 +78,7 @@ pub(crate) fn localize_build_error(raw: &str) -> String {
     if let Some(rest) = body.strip_prefix("Arkdown did not report a .")
         && let Some((ext, dir)) = rest.split_once(" artifact in ")
     {
-        return tr_string("build_sync.err_arkdown_no_artifact")()
-            .replace("{ext}", ext)
-            .replace("{dir}", dir);
+        return nsh_core::t!("build_sync.err_arkdown_no_artifact", ext = ext, dir = dir);
     }
     let lower = body.to_ascii_lowercase();
     if lower.starts_with("npm not found") {

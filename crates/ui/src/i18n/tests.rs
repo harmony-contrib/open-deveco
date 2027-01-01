@@ -2,7 +2,7 @@
 //! file patterns, code samples and format names have to stay verbatim.
 use super::*;
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 fn verbatim(value: &str) -> bool {
@@ -125,6 +125,52 @@ fn all_four_locale_yaml_files_parse_with_matching_keys() {
                 lang.file_name()
             );
         }
+    }
+}
+
+#[test]
+fn arkdown_messages_render_interpolated_values_in_all_locales() {
+    let current = "0.1.9";
+    let min = "0.1.10";
+    let ext = "hap";
+    let dir = "/tmp/arkdown-out";
+    for lang in LanguageOption::ALL {
+        let entries = parse_yaml_translations(lang.embedded_yaml())
+            .unwrap_or_else(|e| panic!("{} failed to parse: {e}", lang.file_name()));
+        let translations = nsh_core::i18n::Translations::from_map(HashMap::from([(
+            lang.tag().to_owned(),
+            entries,
+        )]));
+
+        let upgrade = translations.translate(
+            lang.tag(),
+            "build_sync.upgrading_arkdown",
+            &[("current", current.to_owned()), ("min", min.to_owned())],
+        );
+        assert!(upgrade.contains(current), "{}: {upgrade}", lang.tag());
+        assert!(upgrade.contains(min), "{}: {upgrade}", lang.tag());
+        assert!(
+            !upgrade.contains('{') && !upgrade.contains('}'),
+            "{}: unresolved placeholder in {upgrade}",
+            lang.tag()
+        );
+
+        let no_artifact = translations.translate(
+            lang.tag(),
+            "build_sync.err_arkdown_no_artifact",
+            &[("ext", ext.to_owned()), ("dir", dir.to_owned())],
+        );
+        assert!(
+            no_artifact.contains(&format!(".{ext}")),
+            "{}: {no_artifact}",
+            lang.tag()
+        );
+        assert!(no_artifact.contains(dir), "{}: {no_artifact}", lang.tag());
+        assert!(
+            !no_artifact.contains('{') && !no_artifact.contains('}'),
+            "{}: unresolved placeholder in {no_artifact}",
+            lang.tag()
+        );
     }
 }
 
