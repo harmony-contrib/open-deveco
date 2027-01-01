@@ -6897,4 +6897,187 @@ mod tests {
         app.wait_for("ReadOnlyCloseMenu")?;
         Ok(())
     }
+
+    #[component]
+    fn SplitScopeMenuHarness() -> impl IntoElement {
+        use store::SplitDirection;
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, true),
+            ("C.ets", "gamma", true, false),
+        ]);
+        store::select_file(0);
+        store::set_editor_cursor_pos(4, 5);
+        let probe = signal(0u32);
+        let summary = move || {
+            let _ = probe.get();
+            let items = menus(false)();
+            let window = items
+                .iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let main_unsplit = window
+                .children
+                .iter()
+                .find(|item| item.label == "Unsplit")
+                .expect("Window Unsplit item");
+            let main_all = window
+                .children
+                .iter()
+                .find(|item| item.label == "Unsplit All")
+                .expect("Window Unsplit All item");
+            let tabs = window
+                .children
+                .iter()
+                .find(|item| item.key == Some("settings.editor_tabs"))
+                .expect("Editor Tabs menu");
+            let tab_unsplit = tabs
+                .children
+                .iter()
+                .find(|item| item.label == "Unsplit")
+                .expect("Editor Tabs Unsplit item");
+            let tab_all = tabs
+                .children
+                .iter()
+                .find(|item| item.label == "Unsplit All")
+                .expect("Editor Tabs Unsplit All item");
+            assert_eq!(main_unsplit.label, "Unsplit");
+            assert_eq!(tab_unsplit.label, "Unsplit");
+            assert_eq!(main_all.label, "Unsplit All");
+            assert_eq!(tab_all.label, "Unsplit All");
+            assert_eq!(main_unsplit.disabled, tab_unsplit.disabled);
+            assert_eq!(main_all.disabled, tab_all.disabled);
+            assert_eq!(
+                main_unsplit.disabled,
+                !(crate::workbench::action("editor.close_split").enabled)()
+            );
+            assert_eq!(
+                main_all.disabled,
+                !(crate::workbench::action("editor.close_split_all").enabled)()
+            );
+            assert_eq!(main_unsplit.disabled, main_unsplit.run.is_none());
+            assert_eq!(main_all.disabled, main_all.run.is_none());
+            format!(
+                "SplitScope groups={} focus={} active={:?} cursor={:?} tabs={} dirty={} pinned={} unsplit={}:{} all={}:{}",
+                store::editor_group_count(),
+                store::focused_group().index(),
+                store::active_file_index(),
+                store::editor_cursor_pos(),
+                store::group_tabs(store::GroupId::PRIMARY).len(),
+                store::is_tab_dirty(1),
+                store::is_tab_pinned(2),
+                main_unsplit.disabled,
+                tab_unsplit.disabled,
+                main_all.disabled,
+                tab_all.disabled,
+            )
+        };
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Make Three Columns",
+                move || {
+                    store::split_and_move_tab(1, store::GroupId::PRIMARY, SplitDirection::Right);
+                    store::split_and_move_tab(2, store::GroupId::PRIMARY, SplitDirection::Right);
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Focus Primary",
+                move || {
+                    store::focus_group(store::GroupId::PRIMARY);
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button("Focus Last", move || {
+                if let Some(&group) = store::group_ids().last() {
+                    store::focus_group(group);
+                }
+                probe.update(|value| *value += 1);
+            }))
+            .child(crate::controls::secondary_button(
+                "Second Cursor",
+                move || {
+                    store::set_editor_cursor_pos(6, 7);
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Run Unsplit",
+                move || {
+                    (crate::workbench::action("editor.close_split").run)();
+                    probe.update(|value| *value += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Run Unsplit All",
+                move || {
+                    (crate::workbench::action("editor.close_split_all").run)();
+                    probe.update(|value| *value += 1);
+                },
+            ))
+    }
+
+    #[test]
+    fn editor_unsplit_and_unsplit_all_scopes_are_independent_of_focus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SplitScopeMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("split scope menu");
+
+        app.wait_for(
+            "SplitScope groups=1 focus=0 active=Some(0) cursor=(4, 5) tabs=3 dirty=true pinned=true unsplit=true:true all=true:true",
+        )?;
+
+        app.press("Make Three Columns")?;
+        app.wait_for(
+            "SplitScope groups=3 focus=2 active=Some(2) cursor=(4, 5) tabs=1 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+
+        // Focusing the primary group and invoking Unsplit leaves one adjacent
+        // split instead of removing both secondary groups.
+        app.press("Focus Primary")?;
+        app.wait_for(
+            "SplitScope groups=3 focus=0 active=Some(0) cursor=(4, 5) tabs=1 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+        app.press("Run Unsplit")?;
+        app.wait_for(
+            "SplitScope groups=2 focus=0 active=Some(0) cursor=(4, 5) tabs=2 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+        app.press("Run Unsplit All")?;
+        app.wait_for(
+            "SplitScope groups=1 focus=0 active=Some(0) cursor=(4, 5) tabs=3 dirty=true pinned=true unsplit=true:true all=true:true",
+        )?;
+
+        // A focused secondary group also closes only one adjacent split, and
+        // Unsplit All merges everything back into the primary group.
+        app.press("Make Three Columns")?;
+        app.press("Focus Last")?;
+        app.wait_for(
+            "SplitScope groups=3 focus=1 active=Some(1) cursor=(4, 5) tabs=1 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+        app.press("Second Cursor")?;
+        app.wait_for(
+            "SplitScope groups=3 focus=1 active=Some(1) cursor=(6, 7) tabs=1 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+        app.press("Run Unsplit")?;
+        app.wait_for(
+            "SplitScope groups=2 focus=2 active=Some(2) cursor=(4, 5) tabs=1 dirty=true pinned=true unsplit=false:false all=false:false",
+        )?;
+        app.press("Run Unsplit All")?;
+        app.wait_for(
+            "SplitScope groups=1 focus=0 active=Some(2) cursor=(4, 5) tabs=3 dirty=true pinned=true unsplit=true:true all=true:true",
+        )?;
+        Ok(())
+    }
 }

@@ -880,7 +880,7 @@ mod tests {
             app.wait_for(r#"Panes "alpha" "alpha" split true"#)?;
             app.press_key("right")?;
             app.wait_for("Caret (1, 3)")?;
-            app.press("Close Split")?;
+            app.press("Unsplit")?;
             app.wait_for(r#"Panes "alpha" "" split false"#)?;
             app.wait_for("Caret (1, 2)")?;
         }
@@ -3830,6 +3830,38 @@ mod tests {
         app.press_key("ctrl+alt+\\")?;
         app.wait_for("Shape H(0,V(1,2))")?;
         app.wait_for("Group Count 3")?;
+        Ok(())
+    }
+
+    #[test]
+    fn tab_menu_unsplit_closes_one_group_and_unsplit_all_restores_single() -> Result<(), String> {
+        let mut app = orientation_app()?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Unsplit")?;
+        assert!(!app.screen().enabled("Unsplit")?);
+        assert!(!app.screen().enabled("Unsplit All")?);
+        app.press_key("escape")?;
+
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.press("id:split-editor.split_right.action")?;
+        app.wait_for("id:pane2-editor")?;
+        app.wait_for("Group Count 3")?;
+        app.press("Focus Primary")?;
+        app.wait_for("Focus Group 0")?;
+
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Unsplit")?;
+        assert!(app.screen().enabled("Unsplit")?);
+        assert!(app.screen().enabled("Unsplit All")?);
+        app.press("Unsplit")?;
+        app.wait_for("Group Count 2")?;
+        app.wait_for("Focus Group 0")?;
+
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Unsplit All")?;
+        app.press("Unsplit All")?;
+        app.wait_for("Group Count 1")?;
         Ok(())
     }
 

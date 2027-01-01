@@ -1260,6 +1260,28 @@ impl IdeState {
         self.split_ratio = None;
         self.split_file_index = None;
     }
+    /// Close one split adjacent to the focused group, merging its tabs into a
+    /// surviving neighbor. A focused secondary group closes itself; a focused
+    /// primary group closes only its nearest visual neighbor so the scope never
+    /// expands to every split group.
+    pub(super) fn close_adjacent_split(&mut self) -> bool {
+        let focused = self.groups.focused;
+        let target = if focused.is_primary() {
+            self.groups.adjacent_group(focused, true)
+        } else {
+            Some(focused)
+        };
+        target.is_some_and(|id| self.close_group_transfer(id))
+    }
+    /// Restore a single editor group by merging every split back into the
+    /// primary group while keeping the focused document and cursor active.
+    pub(super) fn unsplit_all(&mut self) -> bool {
+        if self.groups.leaf_count() <= 1 {
+            return false;
+        }
+        self.unsplit();
+        true
+    }
     /// Close one group and merge its tabs into a surviving neighbor.
     pub(super) fn close_group_transfer(&mut self, id: GroupId) -> bool {
         if self.groups.leaf_count() <= 1 || !self.groups.has_group(id) {
@@ -2373,6 +2395,107 @@ mod tests {
         assert_eq!(s.groups.leaf_count(), 1);
         assert!(!s.groups.can_toggle_maximized());
         assert!(!s.groups.toggle_maximized());
+    }
+
+    fn three_columns() -> (IdeState, GroupId, GroupId) {
+        let mut s = seeded();
+        s.files[1].dirty = true;
+        s.files[2].pinned = true;
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let third = s.groups.split_group(right, SplitDirection::Right).unwrap();
+        s.join_group(1, right);
+        s.join_group(2, third);
+        s.groups.primary_excluded.insert(1);
+        s.groups.primary_excluded.insert(2);
+        s.set_group_active(GroupId::PRIMARY, Some(0));
+        s.set_group_active(right, Some(1));
+        s.set_group_active(third, Some(2));
+        s.groups.group_mut(GroupId::PRIMARY).unwrap().cursor = (1, 1);
+        s.groups.group_mut(right).unwrap().cursor = (2, 2);
+        s.groups.group_mut(third).unwrap().cursor = (3, 3);
+        (s, right, third)
+    }
+
+    #[test]
+    fn unsplit_merges_one_adjacent_group_and_unsplit_all_restores_single() {
+        // Focusing the primary group only drops its nearest neighbor and keeps
+        // the primary document, cursor, dirty tab and pinned tab.
+        let (mut s, _right, third) = three_columns();
+        s.groups.focused = GroupId::PRIMARY;
+        s.active_file_index = Some(0);
+        s.cursor_line = 4;
+        s.cursor_column = 5;
+        assert!(s.close_adjacent_split());
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, third]);
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+        assert_eq!(s.active_file_index, Some(0));
+        assert_eq!((s.cursor_line, s.cursor_column), (4, 5));
+        assert!(s.files[1].dirty);
+        assert!(s.files[2].pinned);
+        assert!(s.open_tabs.contains(&1) && s.open_tabs.contains(&2));
+        assert!(s.groups.contains(GroupId::PRIMARY, 1));
+        assert!(s.groups.contains(third, 2));
+
+        // Focusing a secondary group merges only that group into its adjacent
+        // neighbor; the scope never expands to every split group.
+        let (mut s, right, _third) = three_columns();
+        s.groups.focused = right;
+        s.active_file_index = Some(1);
+        s.cursor_line = 6;
+        s.cursor_column = 7;
+        assert!(s.close_adjacent_split());
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+        assert_eq!(s.active_file_index, Some(0));
+        assert_eq!((s.cursor_line, s.cursor_column), (1, 1));
+        assert!(s.files[1].dirty);
+        assert!(s.files[2].pinned);
+        assert!(s.groups.contains(GroupId::PRIMARY, 1));
+
+        let (mut s, right, third) = three_columns();
+        s.groups.focused = third;
+        s.active_file_index = Some(2);
+        s.cursor_line = 8;
+        s.cursor_column = 9;
+        assert!(s.close_adjacent_split());
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert_eq!(s.groups.focused, right);
+        assert_eq!(s.active_file_index, Some(1));
+        assert_eq!((s.cursor_line, s.cursor_column), (2, 2));
+        assert!(s.groups.contains(right, 2));
+        assert!(s.files[1].dirty);
+        assert!(s.files[2].pinned);
+
+        // Unsplit All merges every remaining group and preserves the focused
+        // document, cursor, open tabs, dirty state and pinned state.
+        let (mut s, right, _third) = three_columns();
+        s.groups.focused = right;
+        s.active_file_index = Some(1);
+        s.cursor_line = 10;
+        s.cursor_column = 11;
+        s.editor_cursor_line = 11;
+        s.editor_cursor_col = 12;
+        assert!(s.unsplit_all());
+        assert_eq!(s.groups.leaf_count(), 1);
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+        assert_eq!(s.active_file_index, Some(1));
+        assert_eq!((s.cursor_line, s.cursor_column), (10, 11));
+        assert_eq!((s.editor_cursor_line, s.editor_cursor_col), (11, 12));
+        assert_eq!(s.open_tabs, vec![0, 1, 2, 3]);
+        for index in 0..4 {
+            assert!(s.groups.contains(GroupId::PRIMARY, index));
+        }
+        assert!(s.files[1].dirty);
+        assert!(s.files[2].pinned);
+
+        let mut single = seeded();
+        assert!(!single.close_adjacent_split());
+        assert!(!single.unsplit_all());
+        assert_eq!(single.groups.leaf_count(), 1);
     }
 
     #[test]

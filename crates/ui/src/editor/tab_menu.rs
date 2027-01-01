@@ -222,6 +222,18 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
         )
         .disabled(move || !store::can_change_splitter_orientation())
         .into_element(),
+        command_menu_action(None, "editor.close_split", move || {
+            focus();
+            store::close_split();
+        })
+        .disabled(move || store::editor_group_count() <= 1)
+        .into_element(),
+        command_menu_action(None, "editor.close_split_all", move || {
+            focus();
+            store::close_split_all();
+        })
+        .disabled(move || store::editor_group_count() <= 1)
+        .into_element(),
         context_menu_action(
             None,
             tr("tab_menu.move_opposite_group"),

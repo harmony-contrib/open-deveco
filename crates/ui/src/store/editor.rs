@@ -2528,26 +2528,36 @@ pub fn close_editor_group(group: impl Into<GroupId>) {
     }
 }
 
+/// Close one split adjacent to the focused group, merging its tabs into a
+/// surviving neighbor. The scope is always one group regardless of whether
+/// the focused group is primary or secondary.
 pub fn close_split() {
     let mut closed = false;
     let mut deferred = DeferredTabOps::default();
     state().update(|s| {
-        let focused = s.groups.focused;
-        if !focused.is_primary() {
-            closed |= s.close_group_transfer(focused);
-        } else {
-            let others: Vec<GroupId> = s
-                .groups
-                .group_ids()
-                .into_iter()
-                .filter(|id| !id.is_primary())
-                .collect();
-            for id in others {
-                closed |= s.close_group_transfer(id);
-            }
+        closed = s.close_adjacent_split();
+        if closed {
+            enforce_tab_limit(s, GroupId::PRIMARY, &mut deferred);
+            s.status_message = StatusText::Key("status.split_closed");
         }
-        enforce_tab_limit(s, GroupId::PRIMARY, &mut deferred);
-        s.status_message = StatusText::Key("status.split_closed");
+    });
+    deferred.flush();
+    if closed {
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+    }
+}
+
+/// Remove every split and restore a single editor, keeping the focused
+/// document, cursor and all open tabs in the primary group.
+pub fn close_split_all() {
+    let mut closed = false;
+    let mut deferred = DeferredTabOps::default();
+    state().update(|s| {
+        closed = s.unsplit_all();
+        if closed {
+            enforce_tab_limit(s, GroupId::PRIMARY, &mut deferred);
+            s.status_message = StatusText::Key("status.split_closed");
+        }
     });
     deferred.flush();
     if closed {
