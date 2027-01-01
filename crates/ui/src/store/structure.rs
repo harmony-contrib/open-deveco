@@ -445,15 +445,14 @@ pub(crate) fn move_popup_horizontally(rows: &[Row], forward: bool) {
     if forward {
         match row.expanded {
             Some(false) => set_popup_expanded(row.index, true),
-            Some(true) => {
+            Some(true)
                 if rows
                     .get(selected + 1)
-                    .is_some_and(|child| child.item.symbol.depth > row.item.symbol.depth)
-                {
-                    set_popup_selected(selected + 1);
-                }
+                    .is_some_and(|child| child.item.symbol.depth > row.item.symbol.depth) =>
+            {
+                set_popup_selected(selected + 1);
             }
-            None => {}
+            _ => {}
         }
     } else if row.expanded == Some(true) {
         set_popup_expanded(row.index, false);
