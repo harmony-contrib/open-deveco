@@ -14,7 +14,7 @@
 
 [AppPaths](../crates/core/src/path/app.rs) 为桌面宿主解析目录。默认使用系统的用户配置、本地数据和缓存目录，各自追加 `open-deveco`。日志位于本地数据目录下的 `logs`。新项目默认放在用户文档目录的 `DevEcoProjects`，无法获取文档目录时使用用户主目录。鸿蒙宿主用 `AppPaths::harmonyos` 保持 Ability 沙箱内原有目录。
 
-桌面启动前设置 `OPEN_DEVECO_HOME` 可切换独立配置。推荐使用绝对路径。该目录下的 `data` 保存 SQLite、插件、签名材料与默认模拟器目录，`config` 存放工具和插件来源配置，`logs`、`cache`、`DevEcoProjects` 分别用于日志、缓存与新项目。切换目录不会自动复制原配置。项目内文件与外部 SDK 的目录仍由项目和工具自身决定。
+桌面启动前设置 `OPEN_DEVECO_HOME` 可切换独立配置。推荐使用绝对路径。该目录下的 `data` 保存 SQLite、插件、签名材料、默认模拟器目录与安装的 CLI 工具（`data/tools`），`config` 存放工具和插件来源配置，`logs`、`cache`、`DevEcoProjects` 分别用于日志、缓存与新项目。切换目录不会自动复制原配置。项目内文件与外部 SDK 的目录仍由项目和工具自身决定。
 
 `OPEN_DEVECO_RESOURCES` 指向包含 `locales` 的资源根目录。macOS 应用包从 `Contents/Resources` 加载。其他桌面布局查找可执行文件所在目录、旁边的 `resources` 和安装前缀下的 `share/open-deveco`。调试构建还支持源码树中的资源。外部语言文件缺失时保留内置文案。
 

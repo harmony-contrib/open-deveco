@@ -3918,6 +3918,7 @@ build_sync:
   err_npm_not_found: "找不到 npm，請先安裝 Node.js 或在工具鏈設定中設定路徑"
   err_cargo_not_found: "找不到 cargo，請先安裝 Rust/Cargo 或在工具鏈設定中設定 CARGO_HOME"
   err_arkdown_install_cancelled: "已取消安裝 Arkdown"
+  err_arkdown_install_unverified: "Arkdown 已安裝，但無法驗證其命令列工具，請查看安裝記錄"
   err_ohpm_rs_install_cancelled: "已取消安裝 ohpm-rs"
   err_installer_disconnected: "安裝程序通訊通道異常中斷"
   repair_configure_signing: "設定簽章"

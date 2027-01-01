@@ -3918,6 +3918,7 @@ build_sync:
   err_npm_not_found: "npm не найден. Установите Node.js или укажите путь в настройках инструментов"
   err_cargo_not_found: "cargo не найден. Установите Rust/Cargo или укажите CARGO_HOME в настройках инструментов"
   err_arkdown_install_cancelled: "Установка Arkdown отменена"
+  err_arkdown_install_unverified: "Arkdown установлен, но CLI не удалось проверить. Проверьте журнал установки"
   err_ohpm_rs_install_cancelled: "Установка ohpm-rs отменена"
   err_installer_disconnected: "Канал связи установщика неожиданно прерван"
   repair_configure_signing: "Настроить подпись"
