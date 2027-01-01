@@ -97,11 +97,17 @@ pub(crate) fn localize_build_error(raw: &str) -> String {
     if lower == "arkdown installation cancelled" {
         return tr_string("build_sync.err_arkdown_install_cancelled")();
     }
+    if lower == "arkdown installation timed out" {
+        return tr_string("build_sync.err_arkdown_install_timed_out")();
+    }
     if lower.starts_with("arkdown installation could not be verified") {
         return tr_string("build_sync.err_arkdown_install_unverified")();
     }
     if lower == "ohpm-rs installation cancelled" {
         return tr_string("build_sync.err_ohpm_rs_install_cancelled")();
+    }
+    if lower == "ohpm-rs installation timed out" {
+        return tr_string("build_sync.err_ohpm_rs_install_timed_out")();
     }
     if lower == "installer channel disconnected" {
         return tr_string("build_sync.err_installer_disconnected")();

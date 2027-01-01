@@ -2640,6 +2640,12 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<Option<PathBuf>> {
         Err(crate::CoreError::NotImplemented("install_ohpm_rs"))
     }
+    /// Terminate any active tool installation process tree and wait briefly
+    /// for it to be reaped. Host exit hooks call this so no installer process
+    /// outlives the IDE. It never starts an installation or affects builds.
+    fn cancel_tool_installs(&self) -> CoreResult<()> {
+        Ok(())
+    }
     /// Present on hosts that can pair the current project with a build node.
     fn companion(&self) -> Option<&dyn CompanionService> {
         None

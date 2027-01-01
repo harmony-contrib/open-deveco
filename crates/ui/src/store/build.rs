@@ -543,6 +543,15 @@ pub fn install_arkdown() {
     spawn_tool_install(ToolInstallKind::Arkdown);
 }
 
+/// Cancel any active tool installation process trees on host exit. The build
+/// service ignores the request when no installer is running, so this never
+/// starts an install or touches the pending consent prompt.
+pub(crate) fn shutdown_tool_installs() {
+    if let Err(err) = app_services().build.cancel_tool_installs() {
+        log::warn!("Failed to cancel active tool installation: {err}");
+    }
+}
+
 static ARKDOWN_STARTUP_CHECKED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

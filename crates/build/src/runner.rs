@@ -339,27 +339,34 @@ pub(crate) fn run_streaming_command(
     })
 }
 
-// Arkdown starts SDK helpers which inherit the pipes. Killing only Node can
-// leave both reader threads blocked long after a timeout or cancellation.
-fn terminate(child: &mut std::process::Child) {
+/// Terminate a child process tree started with `process_group(0)` (Unix) or
+/// `/T` (Windows). The caller must still wait for its direct child so the
+/// process group leader's PID cannot be recycled while it is signalled.
+pub(super) fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
-        // SAFETY: process_group(0) gave this live child its own process group.
-        // Its PID cannot be recycled until the parent waits for the child.
+        // SAFETY: the caller owns the live process group leader and has not
+        // reaped it yet, so its PID still identifies this process group.
         unsafe {
-            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
     }
     #[cfg(windows)]
     if let Err(e) = Command::new("taskkill.exe")
-        .args(["/F", "/T", "/PID", &child.id().to_string()])
+        .args(["/F", "/T", "/PID", &pid.to_string()])
         .output()
     {
-        log::warn!("Failed to stop build process tree: {e}");
+        log::warn!("Failed to stop process tree {pid}: {e}");
     }
+}
+
+// Arkdown starts SDK helpers which inherit the pipes. Killing only Node can
+// leave both reader threads blocked long after a timeout or cancellation.
+pub(super) fn terminate(child: &mut std::process::Child) {
+    kill_process_tree(child.id());
     let _ = child.kill();
     if let Err(err) = child.wait() {
-        log::warn!("Failed to reap build process: {err}");
+        log::warn!("Failed to reap process {}: {err}", child.id());
     }
 }
 

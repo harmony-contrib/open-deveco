@@ -197,6 +197,10 @@ impl BuildService for BuildRunner {
     ) -> CoreResult<Option<PathBuf>> {
         self.install_ohpm_rs_cli(toolchain, on_log)
     }
+    fn cancel_tool_installs(&self) -> CoreResult<()> {
+        self.install_control.cancel(true, true);
+        Ok(())
+    }
     fn hvigor_tasks(
         &self,
         req: &BuildRequest,
@@ -751,6 +755,7 @@ impl BuildService for BuildRunner {
 
     fn cancel_active(&self) -> CoreResult<()> {
         self.cancel_flag.store(true, Ordering::SeqCst);
+        self.install_control.cancel(false, false);
         Ok(())
     }
 
