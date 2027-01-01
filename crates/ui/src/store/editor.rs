@@ -48,6 +48,11 @@ pub fn is_tab_pinned(idx: usize) -> bool {
     state().with(|s| s.files.get(idx).is_some_and(|f| f.pinned))
 }
 
+/// Whether the focused group's active tab is pinned.
+pub(crate) fn is_active_tab_pinned() -> bool {
+    active_file_index().is_some_and(is_tab_pinned)
+}
+
 /// Version-control state shown by editor tabs (blue modified, green added...).
 pub fn tab_git_status(idx: usize) -> Option<open_deveco_core::plugin::ChangeKind> {
     super::git::status(idx)

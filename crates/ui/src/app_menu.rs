@@ -208,6 +208,22 @@ fn editor_maximize_item() -> Item {
     )
 }
 
+fn active_tab_pin_item(enabled: bool) -> Item {
+    let active = store::active_file_index();
+    let label = if store::is_active_tab_pinned() {
+        "tab_menu.unpin_tab"
+    } else {
+        "tab_menu.pin_tab"
+    };
+    command(tr_string(label)(), enabled && active.is_some(), move || {
+        if let Some(index) = active {
+            store::keep_tab(store::focused_group(), index);
+            store::toggle_pin_tab(index);
+        }
+    })
+    .keyed("tab_menu.pin_tab")
+}
+
 fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
     action_if(true, key, run)
 }
@@ -518,7 +534,7 @@ fn zoom_menu() -> Item {
     menu("customize.zoom", items)
 }
 
-fn view_menu() -> Item {
+fn view_menu(document: bool) -> Item {
     let mut items = vec![action("tabs.project", || {
         store::select_left_stripe_tab(LeftToolTab::Project)
     })];
@@ -691,6 +707,7 @@ fn view_menu() -> Item {
                 registered_action("editor.reset_font_size"),
                 Item::separator(),
                 editor_maximize_item(),
+                active_tab_pin_item(document),
             ],
         ));
     }
@@ -949,7 +966,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
         )
     });
     [
-        view_menu(),
+        view_menu(document),
         menu(
             "menu.navigate",
             [
@@ -1761,6 +1778,7 @@ fn window_menu(
                 "tab_menu.close_all",
                 || store::close_group_all_tabs(store::focused_group()),
             ),
+            active_tab_pin_item(document),
             registered_action("editor.reopen_tab"),
             registered_action("editor.previous_splitter"),
             registered_action("editor.next_splitter"),
@@ -1858,6 +1876,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 workspace && crate::editor::navigation::can_open(),
                 workspace.then(store::tree_ops::new_selection),
                 store::active_file_index(),
+                store::is_active_tab_pinned(),
             ),
             (
                 store::activity(),
