@@ -2,7 +2,8 @@
 //! inlay hint categories, dedicated Hot Reload / Clangd pages and memory limits.
 use super::*;
 use crate::controls::{
-    button, config_menu, icon_button, lucide_icon, menu_action, option_checkbox,
+    button, config_menu, config_menu_with_id_and_ref, icon_button, lucide_icon, menu_action,
+    option_checkbox, text_field_with_ref,
 };
 use crate::i18n::{tr, tr_string};
 use crate::modals::dialogs::form_row;
@@ -73,13 +74,16 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 }
 
 pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
-    if prefs
-        .editor_options
-        .file_types
-        .iter()
-        .any(|rule| rule.language.trim().is_empty())
-    {
-        return Err(nsh_core::t!("file_types.invalid_language"));
+    for rule in &prefs.editor_options.file_types {
+        match file_type_rule_issue(rule) {
+            Some(FileTypeIssue::Extension) => {
+                return Err(nsh_core::t!("file_types.invalid_extension"));
+            }
+            Some(FileTypeIssue::Language) => {
+                return Err(nsh_core::t!("file_types.invalid_language"));
+            }
+            None => {}
+        }
     }
     if prefs
         .editor_options
@@ -99,6 +103,11 @@ pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
     if store::memory_draft_invalid() || !prefs.developer_tools.memory.valid_applied() {
         return Err(nsh_core::t!("developer.invalid_memory"));
     }
+    for rule in &prefs.editor_options.file_encodings {
+        if encoding_rule_missing_pattern(rule) {
+            return Err(nsh_core::t!("file_encodings.invalid_pattern"));
+        }
+    }
     if let Some(conflict) =
         store::format::encoding_rule_conflicts(&prefs.editor_options.file_encodings)
             .into_iter()
@@ -108,6 +117,19 @@ pub(super) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
         return Err(encoding_conflict_text(&conflict));
     }
     Ok(())
+}
+
+/// Drop untouched empty associations and encoding rules before validating or
+/// persisting preferences. Blank rows left by older builds are removed too.
+pub(super) fn sanitize(prefs: &mut open_deveco_core::IdePreferences) {
+    prefs
+        .editor_options
+        .file_types
+        .retain(|rule| !file_type_rule_blank(rule));
+    prefs
+        .editor_options
+        .file_encodings
+        .retain(|rule| !encoding_rule_blank(rule));
 }
 
 fn heading(key: &'static str) -> impl IntoElement {
@@ -157,6 +179,8 @@ const LANGUAGES: [&str; 9] = [
 struct TypeRow {
     id: u64,
     rule: FileTypeRule,
+    extension_ref: ElementRef,
+    language_ref: ElementRef,
 }
 
 fn file_type_conflict_text(conflict: &FileTypeConflict) -> String {
@@ -211,22 +235,65 @@ fn replace_file_type_mapping(rows: Signal<Vec<TypeRow>>, id: u64) {
 struct EncodingRow {
     id: u64,
     rule: FileEncodingRule,
+    pattern_ref: ElementRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTypeIssue {
+    Extension,
+    Language,
+}
+
+fn is_plaintext_language(language: &str) -> bool {
+    matches!(
+        language.trim().to_ascii_lowercase().as_str(),
+        "" | "plaintext" | "plain" | "text"
+    )
+}
+
+fn file_type_rule_blank(rule: &FileTypeRule) -> bool {
+    rule.extension.trim().is_empty() && is_plaintext_language(&rule.language)
+}
+
+fn file_type_rule_issue(rule: &FileTypeRule) -> Option<FileTypeIssue> {
+    if rule.extension.trim().is_empty() {
+        (!is_plaintext_language(&rule.language)).then_some(FileTypeIssue::Extension)
+    } else if !rule.has_valid_extension() {
+        Some(FileTypeIssue::Extension)
+    } else if rule.language.trim().is_empty() {
+        Some(FileTypeIssue::Language)
+    } else {
+        None
+    }
+}
+
+fn encoding_rule_blank(rule: &FileEncodingRule) -> bool {
+    rule.pattern.trim().is_empty() && rule.encoding == FileEncoding::default()
+}
+
+fn encoding_rule_missing_pattern(rule: &FileEncodingRule) -> bool {
+    rule.pattern.trim().is_empty() && !encoding_rule_blank(rule)
 }
 
 fn file_types_page() -> View {
-    let initial: Vec<TypeRow> = store::draft_pref(|p| p.editor_options.file_types.clone())
+    let draft = store::draft_pref(|p| p.editor_options.file_types.clone());
+    let next_id_value = draft.len() as u64;
+    let initial: Vec<TypeRow> = draft
         .into_iter()
+        .filter(|rule| !file_type_rule_blank(rule))
         .enumerate()
         .map(|(index, mut rule)| {
             rule.normalize_extension();
             TypeRow {
                 id: index as u64,
                 rule,
+                extension_ref: element_ref(),
+                language_ref: element_ref(),
             }
         })
         .collect();
     let rows = signal(initial);
-    let next_id = signal(store::draft_pref(|p| p.editor_options.file_types.len()) as u64);
+    let next_id = signal(next_id_value);
     let push = move || {
         let id = next_id.get_untracked();
         next_id.set(id + 1);
@@ -234,10 +301,38 @@ fn file_types_page() -> View {
             list.push(TypeRow {
                 id,
                 rule: FileTypeRule::default(),
+                extension_ref: element_ref(),
+                language_ref: element_ref(),
             });
         });
         persist_type_rules(rows);
     };
+    effect(move || {
+        if store::settings_changed() {
+            return;
+        }
+        let has_empty =
+            rows.with_untracked(|list| list.iter().any(|row| file_type_rule_blank(&row.rule)));
+        if has_empty {
+            rows.update(|list| list.retain(|row| !file_type_rule_blank(&row.rule)));
+        }
+    });
+    effect(move || {
+        if store::preference_error().is_none() {
+            return;
+        }
+        let target = rows.with_untracked(|list| {
+            list.iter()
+                .find_map(|row| match file_type_rule_issue(&row.rule) {
+                    Some(FileTypeIssue::Extension) => Some(row.extension_ref),
+                    Some(FileTypeIssue::Language) => Some(row.language_ref),
+                    None => None,
+                })
+        });
+        if let Some(target) = target {
+            crate::projects::after_render(move || target.focus());
+        }
+    });
     view()
         .w_full()
         .flex_col()
@@ -275,6 +370,9 @@ fn file_types_page() -> View {
             |row| row.id,
             move |row, _| {
                 let id = row.get_untracked().id;
+                let extension_ref = row.get_untracked().extension_ref;
+                let language_ref = row.get_untracked().language_ref;
+                let issue = move || file_type_rule_issue(&row.get().rule);
                 let conflict = move || -> Option<FileTypeConflict> {
                     let list = rows.get();
                     let index = list.iter().position(|item| item.id == id)?;
@@ -284,7 +382,6 @@ fn file_types_page() -> View {
                         .collect::<Vec<_>>();
                     file_type_conflicts(&rules).into_iter().nth(index).flatten()
                 };
-                let invalid = move || !row.get().rule.has_valid_extension();
                 view()
                     .w_full()
                     .flex_col()
@@ -297,14 +394,16 @@ fn file_types_page() -> View {
                             .items_center()
                             .gap_2()
                             .child(
-                                text_field()
+                                text_field_with_ref(extension_ref)
                                     .test_id(&format!("file_types.extension-{id}"))
                                     .w(px(160.))
                                     .placeholder(tr_string("file_types.extension_placeholder"))
                                     .value(move || row.get().rule.extension)
-                                    .style_when(invalid, |s| s.border_color(|| theme().destructive))
                                     .style_when(
-                                        move || conflict().is_some(),
+                                        move || {
+                                            matches!(issue(), Some(FileTypeIssue::Extension))
+                                                || conflict().is_some()
+                                        },
                                         |s| s.border_color(|| theme().destructive),
                                     )
                                     .on_change(move |value: &str| {
@@ -320,31 +419,29 @@ fn file_types_page() -> View {
                                     }),
                             )
                             .child(
-                                view()
-                                    .flex_1()
-                                    .child(config_menu(
-                                        Lucide::ChevronDown,
-                                        move || language_name(&row.get().rule.language),
-                                        || px(220.),
-                                        LANGUAGES
-                                            .into_iter()
-                                            .map(|language| {
-                                                menu_action(language_name(language), move || {
-                                                    rows.update(|list| {
-                                                        if let Some(item) = list
-                                                            .iter_mut()
-                                                            .find(|item| item.id == id)
-                                                        {
-                                                            item.rule.language = language.into();
-                                                        }
-                                                    });
-                                                    persist_type_rules(rows);
-                                                })
-                                                .into_element()
+                                view().flex_1().child(config_menu_with_id_and_ref(
+                                    Lucide::ChevronDown,
+                                    move || language_name(&row.get().rule.language),
+                                    || px(220.),
+                                    format!("file_types.language-{id}").into(),
+                                    language_ref,
+                                    LANGUAGES
+                                        .into_iter()
+                                        .map(|language| {
+                                            menu_action(language_name(language), move || {
+                                                rows.update(|list| {
+                                                    if let Some(item) =
+                                                        list.iter_mut().find(|item| item.id == id)
+                                                    {
+                                                        item.rule.language = language.into();
+                                                    }
+                                                });
+                                                persist_type_rules(rows);
                                             })
-                                            .collect(),
-                                    ))
-                                    .test_id(&format!("file_types.language-{id}")),
+                                            .into_element()
+                                        })
+                                        .collect(),
+                                )),
                             )
                             .child(
                                 icon_button(
@@ -362,7 +459,7 @@ fn file_types_page() -> View {
                             ),
                     )
                     .child(when(
-                        move || invalid() || conflict().is_some(),
+                        move || issue().is_some() || conflict().is_some(),
                         move || {
                             view()
                                 .test_id(&format!("file_types.error-{id}"))
@@ -373,7 +470,15 @@ fn file_types_page() -> View {
                                 .child(
                                     text(move || match conflict() {
                                         Some(conflict) => file_type_conflict_text(&conflict).into(),
-                                        None => tr("file_types.invalid_extension")(),
+                                        None => match issue() {
+                                            Some(FileTypeIssue::Extension) => {
+                                                tr("file_types.invalid_extension")()
+                                            }
+                                            Some(FileTypeIssue::Language) => {
+                                                tr("file_types.invalid_language")()
+                                            }
+                                            None => SharedString::default(),
+                                        },
                                     })
                                     .flex_1()
                                     .text_size(px(12.))
@@ -454,16 +559,20 @@ fn move_encoding_rule(
 }
 
 fn file_encodings_page() -> View {
-    let initial: Vec<EncodingRow> = store::draft_pref(|p| p.editor_options.file_encodings.clone())
+    let draft = store::draft_pref(|p| p.editor_options.file_encodings.clone());
+    let next_id_value = draft.len() as u64;
+    let initial: Vec<EncodingRow> = draft
         .into_iter()
         .enumerate()
+        .filter(|(_, rule)| !encoding_rule_blank(rule))
         .map(|(index, rule)| EncodingRow {
             id: index as u64,
             rule,
+            pattern_ref: element_ref(),
         })
         .collect();
     let rows = signal(initial);
-    let next_id = signal(store::draft_pref(|p| p.editor_options.file_encodings.len()) as u64);
+    let next_id = signal(next_id_value);
     let push = move || {
         let id = next_id.get_untracked();
         next_id.set(id + 1);
@@ -471,10 +580,34 @@ fn file_encodings_page() -> View {
             list.push(EncodingRow {
                 id,
                 rule: FileEncodingRule::default(),
+                pattern_ref: element_ref(),
             });
         });
         persist_encoding_rules(rows);
     };
+    effect(move || {
+        if store::settings_changed() {
+            return;
+        }
+        let has_empty =
+            rows.with_untracked(|list| list.iter().any(|row| encoding_rule_blank(&row.rule)));
+        if has_empty {
+            rows.update(|list| list.retain(|row| !encoding_rule_blank(&row.rule)));
+        }
+    });
+    effect(move || {
+        if store::preference_error().is_none() {
+            return;
+        }
+        let target = rows.with_untracked(|list| {
+            list.iter()
+                .find(|row| encoding_rule_missing_pattern(&row.rule))
+                .map(|row| row.pattern_ref)
+        });
+        if let Some(target) = target {
+            crate::projects::after_render(move || target.focus());
+        }
+    });
     view()
         .w_full()
         .flex_col()
@@ -514,8 +647,10 @@ fn file_encodings_page() -> View {
             |row| row.id,
             move |row, index| {
                 let id = row.get_untracked().id;
+                let pattern_ref = row.get_untracked().pattern_ref;
                 let up_ref = element_ref();
                 let down_ref = element_ref();
+                let missing_pattern = move || encoding_rule_missing_pattern(&row.get().rule);
                 let conflict = move || -> Option<store::format::EncodingRuleConflict> {
                     let list = rows.get();
                     let index = list.iter().position(|item| item.id == id)?;
@@ -528,6 +663,7 @@ fn file_encodings_page() -> View {
                         .nth(index)
                         .flatten()
                 };
+                let invalid = move || missing_pattern() || conflict().is_some();
                 view()
                     .w_full()
                     .flex_col()
@@ -540,15 +676,12 @@ fn file_encodings_page() -> View {
                             .items_center()
                             .gap_2()
                             .child(
-                                text_field()
+                                text_field_with_ref(pattern_ref)
                                     .test_id(&format!("file_encodings.pattern-{id}"))
                                     .flex_1()
                                     .placeholder(tr_string("file_encodings.pattern_placeholder"))
                                     .value(move || row.get().rule.pattern)
-                                    .style_when(
-                                        move || conflict().is_some(),
-                                        |s| s.border_color(|| theme().destructive),
-                                    )
+                                    .style_when(invalid, |s| s.border_color(|| theme().destructive))
                                     .on_change(move |value: &str| {
                                         let value = value.trim().replace('\\', "/");
                                         rows.update(|list| {
@@ -623,24 +756,27 @@ fn file_encodings_page() -> View {
                                 .test_id(&format!("file_encodings.remove-{id}")),
                             ),
                     )
-                    .child(when(
-                        move || conflict().is_some(),
-                        move || {
-                            view()
-                                .test_id(&format!("file_encodings.error-{id}"))
-                                .w_full()
-                                .child(
-                                    text(move || {
-                                        conflict()
-                                            .map(|conflict| encoding_conflict_text(&conflict))
-                                            .unwrap_or_default()
-                                    })
+                    .child(when(invalid, move || {
+                        let message = move || {
+                            if missing_pattern() {
+                                tr("file_encodings.invalid_pattern")()
+                            } else {
+                                conflict()
+                                    .map(|conflict| encoding_conflict_text(&conflict))
+                                    .unwrap_or_default()
+                                    .into()
+                            }
+                        };
+                        view()
+                            .test_id(&format!("file_encodings.error-{id}"))
+                            .w_full()
+                            .child(
+                                text(message)
                                     .text_size(px(12.))
                                     .whitespace_normal()
                                     .text_color(|| theme().destructive),
-                                )
-                        },
-                    ))
+                            )
+                    }))
             },
         ))
         .child(note("file_encodings.hint"))
@@ -1150,6 +1286,14 @@ mod tests {
         store::seed_preferences_for_test(prefs);
     }
 
+    fn encoding_rules_text(rules: &[FileEncodingRule]) -> String {
+        rules
+            .iter()
+            .map(|rule| format!("{}={}", rule.pattern, rule.encoding.label()))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     #[component]
     fn FileEncodingsWindowFixture() -> impl IntoElement {
         crate::projects::test_scope();
@@ -1162,6 +1306,20 @@ mod tests {
         view()
             .size_full()
             .flex_col()
+            .child(
+                text(|| {
+                    let rules = store::editor_pref(|p| p.editor_options.file_encodings.clone());
+                    format!("applied-encodings [{}]", encoding_rules_text(&rules))
+                })
+                .test_id("file_encodings.applied"),
+            )
+            .child(
+                text(|| {
+                    let rules = store::draft_pref(|p| p.editor_options.file_encodings.clone());
+                    format!("draft-encodings [{}]", encoding_rules_text(&rules))
+                })
+                .test_id("file_encodings.draft"),
+            )
             .child(when(store::show_settings_modal, || {
                 view()
                     .flex_1()
@@ -1274,6 +1432,151 @@ mod tests {
                 .is_none()
         );
         assert!(app.screen().layout("id:file_encodings.error-0")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn file_encoding_empty_rule_discarded_on_apply_and_reopen() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<FileEncodingsWindowFixture>(),
+            )
+        })
+        .expect("file encodings settings window");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+        app.wait_for("draft-encodings [*.ets=GBK]")?;
+
+        app.press("id:file_encodings.add")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        app.wait_for("draft-encodings [*.ets=GBK,=UTF-8]")?;
+        assert!(app.screen().layout("id:file_encodings.error-1")?.is_none());
+
+        app.press("id:settings-apply")?;
+        app.wait_for_gone("id:file_encodings.pattern-1", timeout)?;
+        app.wait_for("draft-encodings [*.ets=GBK]")?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:file_encodings.pattern-0")?;
+        assert!(
+            app.screen()
+                .layout("id:file_encodings.pattern-1")?
+                .is_none()
+        );
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+        app.wait_for("draft-encodings [*.ets=GBK]")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-0")?,
+            Some("*.ets")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_encoding_partial_rule_blocks_and_focuses_pattern() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<FileEncodingsWindowFixture>(),
+            )
+        })
+        .expect("file encodings settings window");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+
+        app.press("id:file_encodings.add")?;
+        app.wait_for("id:file_encodings.pattern-1")?;
+        app.press("id:file_encodings.encoding-1")?;
+        app.wait_for("role:menuitem[GBK]")?;
+        app.press("role:menuitem[GBK]")?;
+        app.wait_for_gone("role:menuitem[GBK]", timeout)?;
+        app.wait_for("draft-encodings [*.ets=GBK,=GBK]")?;
+        app.wait_for("id:file_encodings.error-1")?;
+        app.wait_for(
+            "id:file_encodings.error-1 >> text:/Enter a file or directory pattern for each encoding rule./",
+        )?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for("invalid input: Enter a file or directory pattern for each encoding rule.")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+
+        // The blocked pattern field receives focus, so typing completes it.
+        app.press_key("a")?;
+        app.wait_for("draft-encodings [*.ets=GBK,a=GBK]")?;
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-1")?,
+            Some("a")
+        );
+        app.wait_for_gone("id:file_encodings.error-1", timeout)?;
+
+        // Clearing it makes the row partial again; deleting it unblocks saving.
+        app.clear("id:file_encodings.pattern-1")?;
+        app.wait_for("id:file_encodings.error-1")?;
+        app.press("id:file_encodings.remove-1")?;
+        app.wait_for_gone("id:file_encodings.error-1", timeout)?;
+        app.wait_for("draft-encodings [*.ets=GBK]")?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        assert!(
+            app.screen()
+                .layout("id:file_encodings.pattern-1")?
+                .is_none()
+        );
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_encoding_rule_delete_cancel_restores_and_ok_persists_removal() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(900.)),
+            ..nsh_engine::EngineConfig::new(
+                nsh_testing::windowed_root::<FileEncodingsWindowFixture>(),
+            )
+        })
+        .expect("file encodings settings window");
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+
+        app.press("id:file_encodings.remove-0")?;
+        app.wait_for_gone("id:file_encodings.pattern-0", timeout)?;
+        app.wait_for("draft-encodings []")?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+
+        // Cancel discards the deletion, so reopening restores the saved rule.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("applied-encodings [*.ets=GBK]")?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:file_encodings.pattern-0")?;
+        app.wait_for("draft-encodings [*.ets=GBK]")?;
+
+        // Deleting and confirming persists the removal.
+        app.press("id:file_encodings.remove-0")?;
+        app.wait_for_gone("id:file_encodings.pattern-0", timeout)?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for("applied-encodings []")?;
+        app.press("id:file-encodings-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        assert!(
+            app.screen()
+                .layout("id:file_encodings.pattern-0")?
+                .is_none()
+        );
+        app.wait_for("applied-encodings []")?;
+        app.wait_for("draft-encodings []")?;
         Ok(())
     }
 
@@ -1824,6 +2127,36 @@ mod tests {
     }
 
     #[test]
+    fn file_types_empty_association_discarded_on_apply_and_reopen() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.wait_for("draft-rules [=plaintext] error []")?;
+        assert!(app.screen().layout("id:file_types.error-0")?.is_none());
+
+        app.press("id:settings-apply")?;
+        app.wait_for_gone("id:file_types.extension-0", timeout)?;
+        app.wait_for("draft-rules [] error []")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+        assert!(app.screen().layout("id:file_types.extension-0")?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn file_types_invalid_composite_pattern_is_flagged_and_blocks_apply() -> Result<(), String> {
         let timeout = std::time::Duration::from_secs(2);
         let mut app = Headless::start(nsh_engine::EngineConfig {
@@ -1872,6 +2205,52 @@ mod tests {
         app.press("id:settings-apply")?;
         app.wait_for("saved-rules [ets=rust] resolved rust")?;
         app.wait_for_gone("Unsaved settings changes", timeout)?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_types_partial_association_blocks_and_focuses_extension() -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1120.), px(920.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesWindowFixture>())
+        })
+        .expect("file types settings window");
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        app.press("id:file_types.add")?;
+        app.wait_for("id:file_types.extension-0")?;
+        app.press("Plain Text")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("draft-rules [=rust] error []")?;
+        app.wait_for("id:file_types.error-0")?;
+        app.wait_for("id:file_types.error-0 >> text:/one extension/")?;
+
+        app.press("id:settings-ok")?;
+        app.wait_for("text:/invalid input: .*one extension/")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        app.wait_for("saved-rules [] resolved arkts")?;
+
+        // The blocked extension field receives focus, so typing fills it.
+        app.press_key("e")?;
+        app.wait_for("draft-rules [e=rust] error []")?;
+        assert_eq!(
+            app.screen().input_text("id:file_types.extension-0")?,
+            Some("e")
+        );
+        app.wait_for_gone("id:file_types.error-0", timeout)?;
+
+        // Removing the partial row unblocks saving without persisting a blank.
+        app.press("id:file_types.remove-0")?;
+        app.wait_for_gone("id:file_types.extension-0", timeout)?;
+        app.wait_for("draft-rules [] error []")?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file_types.reopen")?;
+        app.wait_for("id:settings-footer")?;
+        assert!(app.screen().layout("id:file_types.extension-0")?.is_none());
         Ok(())
     }
 

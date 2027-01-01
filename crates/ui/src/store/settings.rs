@@ -2596,9 +2596,7 @@ fn persist_toolchain(close: bool) {
         rule.normalize_extension();
     }
     preserve_unavailable_ide_heap_settings(&mut prefs, &latest_prefs);
-    for rule in &mut prefs.editor_options.file_types {
-        rule.normalize_extension();
-    }
+    crate::windows::settings::sanitize(&mut prefs);
     let save_prefs = prefs != latest_prefs;
     let file_types_changed = previous.editor_options.file_types != prefs.editor_options.file_types;
     let update_agc = agc_changed();
@@ -3279,6 +3277,7 @@ pub(crate) fn try_quick_preference(
     db.normalize_file_types();
     let latest = effective_latest_preferences(&db, &previous, &persisted);
     merge_preferences(&mut next, &previous, &latest);
+    crate::windows::settings::sanitize(&mut next);
     let notice_prefs = next.notifications.clone();
     app_services().project.save_preferences(&next)?;
     state().update(|s| {

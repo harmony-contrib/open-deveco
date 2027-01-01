@@ -13,6 +13,10 @@ pub(crate) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
     customization::validate(&prefs.customization)?;
     developer_tools::validate(&prefs.developer_tools)
 }
+
+pub(crate) fn sanitize(prefs: &mut open_deveco_core::IdePreferences) {
+    advanced::sanitize(prefs);
+}
 pub(crate) mod mcp;
 mod navigation;
 pub(crate) use navigation::{SettingsSearchEntry, SettingsSearchTarget, search_entries};

@@ -6938,6 +6938,7 @@ file_encodings:
   move_down: "Move Rule Down"
   hint: "Rules are checked in order from the project root as exact paths, directory prefixes, absolute paths or *.ext wildcards, including multi-segment suffixes such as *.d.ts. Relative rules no longer match nested modules by suffix."
   pattern_placeholder: "e.g. legacy/*, entry/src/Main.ets or *.log"
+  invalid_pattern: "Enter a file or directory pattern for each encoding rule."
   conflict: "Pattern %{pattern} is already mapped to %{encoding} by an earlier rule. The earlier rule wins, so this rule is never used. Change its pattern or encoding, or remove this rule."
 
 inlay_hints:
