@@ -66,8 +66,9 @@ pub struct FileTypeRule {
 #[serde(default)]
 pub struct FileEncodingRule {
     /// An exact project-root-relative path or directory prefix, an absolute
-    /// path, or an explicit wildcard such as `*.ets`. Relative rules match
-    /// from the project root only; they never match nested paths by suffix.
+    /// path, or an explicit wildcard such as `*.ets` or `*.d.ts`. Relative
+    /// rules match from the project root only; they never match nested paths
+    /// by suffix.
     pub pattern: String,
     pub encoding: crate::FileEncoding,
 }

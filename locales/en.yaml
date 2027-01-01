@@ -6930,7 +6930,7 @@ file_encodings:
   pattern: "File or directory"
   encoding: "Encoding"
   add: "Add Rule"
-  hint: "Rules are checked in order from the project root as exact paths, directory prefixes, absolute paths or *.ext wildcards. Relative rules no longer match nested modules by suffix."
+  hint: "Rules are checked in order from the project root as exact paths, directory prefixes, absolute paths or *.ext wildcards, including multi-segment suffixes such as *.d.ts. Relative rules no longer match nested modules by suffix."
   pattern_placeholder: "e.g. legacy/*, entry/src/Main.ets or *.log"
 
 inlay_hints:
