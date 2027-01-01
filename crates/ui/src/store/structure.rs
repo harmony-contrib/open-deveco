@@ -246,44 +246,64 @@ fn first_popup_match(items: &[StructureSymbol], query: &str) -> usize {
         .unwrap_or(0)
 }
 
-// Source-ordered rows for the transient File Structure popup. Unlike the
-// permanent tree, the popup ignores collapse and sort preferences, but keeps
-// the ancestor chain of matching symbols and expands those paths while a
-// filter is active.
+// Source-ordered rows for the transient File Structure popup. Top-level
+// declarations start expanded so members remain directly reachable, while
+// nested ArkUI containers stay collapsed until disclosed. While filtering, the
+// ancestor chain of matching symbols stays visible and expanded; disclosure
+// overrides are ignored during search.
 pub(crate) fn popup_visible(items: &[StructureSymbol], query: &str) -> Vec<Row> {
+    popup_visible_with(items, query, &HashMap::new())
+}
+
+pub(crate) fn popup_visible_with(
+    items: &[StructureSymbol],
+    query: &str,
+    disclosure: &HashMap<usize, bool>,
+) -> Vec<Row> {
     let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| Row {
-                index,
-                matches: true,
-                item: item.clone(),
-                expanded: None,
-            })
-            .collect();
-    }
     let root = items.len();
     let mut children = hierarchy(items);
-    let mut matches = vec![false; root];
-    let mut keep = vec![false; root];
-    for i in (0..root).rev() {
-        children[i].retain(|&child| keep[child]);
-        let item = &items[i];
-        matches[i] = matches_query(item, &query);
-        keep[i] = matches[i] || !children[i].is_empty();
-    }
-    children[root].retain(|&child| keep[child]);
-    let mut pending = std::mem::take(&mut children[root]);
-    pending.reverse();
     let mut rows = Vec::new();
+    if !query.is_empty() {
+        let mut matches = vec![false; root];
+        let mut keep = vec![false; root];
+        for i in (0..root).rev() {
+            children[i].retain(|&child| keep[child]);
+            let item = &items[i];
+            matches[i] = matches_query(item, &query);
+            keep[i] = matches[i] || !children[i].is_empty();
+        }
+        children[root].retain(|&child| keep[child]);
+        let mut pending = children[root].clone();
+        pending.reverse();
+        while let Some(index) = pending.pop() {
+            let has_children = !children[index].is_empty();
+            pending.extend(children[index].iter().rev().copied());
+            rows.push(Row {
+                index,
+                matches: matches[index],
+                item: items[index].clone(),
+                expanded: has_children.then_some(true),
+            });
+        }
+        return rows;
+    }
+    let mut pending = children[root].clone();
+    pending.reverse();
     while let Some(index) = pending.pop() {
-        let expanded = (!children[index].is_empty()).then_some(true);
-        pending.extend(children[index].iter().rev().copied());
+        let has_children = !children[index].is_empty();
+        let expanded = has_children.then(|| {
+            disclosure
+                .get(&index)
+                .copied()
+                .unwrap_or(items[index].symbol.depth == 0)
+        });
+        if expanded == Some(true) {
+            pending.extend(children[index].iter().rev().copied());
+        }
         rows.push(Row {
             index,
-            matches: matches[index],
+            matches: true,
             item: items[index].clone(),
             expanded,
         });
@@ -317,6 +337,7 @@ struct PopupForm {
     query: String,
     selected: usize,
     inherited: bool,
+    expanded: HashMap<usize, bool>,
 }
 
 fn popup_open_signal() -> Signal<PopupOpen> {
@@ -401,6 +422,49 @@ pub(crate) fn move_popup_selection(delta: isize, len: usize) {
         let current = form.selected.min(len - 1) as isize;
         form.selected = (current + delta).rem_euclid(len as isize) as usize;
     });
+}
+
+pub(crate) fn popup_expanded() -> HashMap<usize, bool> {
+    popup_form().with(|form| form.expanded.clone())
+}
+
+pub(crate) fn set_popup_expanded(index: usize, expanded: bool) {
+    popup_form().update(|form| {
+        form.expanded.insert(index, expanded);
+    });
+}
+
+// Left/right follow tree disclosure: right expands a collapsed container or
+// enters its first child, left collapses an expanded container or returns to
+// the parent row. Neither action previews or jumps, so the source caret stays.
+pub(crate) fn move_popup_horizontally(rows: &[Row], forward: bool) {
+    let selected = popup_selected();
+    let Some(row) = rows.get(selected) else {
+        return;
+    };
+    if forward {
+        match row.expanded {
+            Some(false) => set_popup_expanded(row.index, true),
+            Some(true) => {
+                if rows
+                    .get(selected + 1)
+                    .is_some_and(|child| child.item.symbol.depth > row.item.symbol.depth)
+                {
+                    set_popup_selected(selected + 1);
+                }
+            }
+            None => {}
+        }
+    } else if row.expanded == Some(true) {
+        set_popup_expanded(row.index, false);
+    } else {
+        let parent = rows[..selected]
+            .iter()
+            .rposition(|parent| parent.item.symbol.depth < row.item.symbol.depth);
+        if let Some(parent) = parent {
+            set_popup_selected(parent);
+        }
+    }
 }
 
 pub(crate) fn popup_inherited() -> bool {
@@ -592,14 +656,35 @@ mod tests {
     }
 
     #[test]
-    fn popup_rows_keep_ancestor_paths_and_preserve_source_order() {
+    fn popup_rows_expand_containers_filter_and_preserve_source_order() {
         let items = fixture();
         let all = popup_visible(&items, "");
         assert_eq!(
             all.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [0, 1, 2, 4, 5]
+        );
+        assert!(all.iter().all(|row| row.matches));
+        assert_eq!(all[0].expanded, Some(true));
+        assert_eq!(all[2].expanded, Some(false));
+        assert_eq!(all[1].expanded, None);
+
+        let mut disclosure = HashMap::new();
+        disclosure.insert(2, true);
+        let expanded = popup_visible_with(&items, "", &disclosure);
+        assert_eq!(
+            expanded.iter().map(|row| row.index).collect::<Vec<_>>(),
             [0, 1, 2, 3, 4, 5]
         );
-        assert!(all.iter().all(|row| row.matches && row.expanded.is_none()));
+        assert_eq!(expanded[2].expanded, Some(true));
+
+        disclosure.insert(0, false);
+        let collapsed = popup_visible_with(&items, "", &disclosure);
+        assert_eq!(
+            collapsed.iter().map(|row| row.index).collect::<Vec<_>>(),
+            [0, 5]
+        );
+        assert_eq!(collapsed[0].expanded, Some(false));
+
         let filtered = popup_visible(&items, " INNER ");
         assert_eq!(
             filtered.iter().map(|row| row.index).collect::<Vec<_>>(),

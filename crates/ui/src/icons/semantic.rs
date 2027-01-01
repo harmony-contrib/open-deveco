@@ -213,6 +213,7 @@ pub(crate) fn outline_icon(kind: &str) -> IconSpec {
         "variable" | "const" | "let" => Variable,
         "enum" => return icon(Lucide::ListOrdered, Tone::Warning),
         "module" | "namespace" => return icon(Lucide::Blocks, Tone::Accent),
+        "component" | "container" => return icon(Lucide::LayoutGrid, Tone::Accent),
         _ if last.starts_with('@') => Property,
         _ => Text,
     })
