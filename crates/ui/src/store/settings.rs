@@ -2596,6 +2596,9 @@ fn persist_toolchain(close: bool) {
         rule.normalize_extension();
     }
     preserve_unavailable_ide_heap_settings(&mut prefs, &latest_prefs);
+    for rule in &mut prefs.editor_options.file_types {
+        rule.normalize_extension();
+    }
     let save_prefs = prefs != latest_prefs;
     let file_types_changed = previous.editor_options.file_types != prefs.editor_options.file_types;
     let update_agc = agc_changed();
@@ -5091,6 +5094,117 @@ mod tests {
             crate::store::pane_language(GroupId::PRIMARY).as_str(),
             "rust"
         );
+
+        // A conflicting duplicate draft is rejected without touching open files.
+        fixture.lsp.opened.lock().unwrap().clear();
+        fixture.lsp.closed.lock().unwrap().clear();
+        open_preferences();
+        select_settings_page(SettingsPage::FileTypes);
+        edit_pref(|p| {
+            p.editor_options
+                .file_types
+                .push(open_deveco_core::model::FileTypeRule {
+                    extension: " .ETS ".into(),
+                    language: "css".into(),
+                });
+        });
+        save_toolchain_modal();
+        assert!(show_settings_modal());
+        assert!(preference_error().is_some());
+        assert_eq!(
+            fixture.pref_saves.lock().unwrap().editor_options.file_types,
+            vec![open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "rust".into(),
+            }]
+        );
+        assert!(fixture.lsp.opened.lock().unwrap().is_empty());
+        assert!(fixture.lsp.closed.lock().unwrap().is_empty());
+
+        // Replacing the earlier mapping and using Apply rebinds the open files.
+        edit_pref(|p| {
+            p.editor_options.file_types = vec![open_deveco_core::model::FileTypeRule {
+                extension: " ETS ".into(),
+                language: "css".into(),
+            }];
+        });
+        apply_toolchain_draft();
+        assert!(show_settings_modal());
+        assert!(preference_error().is_none());
+        assert_eq!(
+            fixture.pref_saves.lock().unwrap().editor_options.file_types,
+            vec![open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "css".into(),
+            }]
+        );
+        for index in [0usize, 1, 2, 3, 5] {
+            assert_eq!(
+                crate::store::tab_language(index),
+                Some(LanguageId::Css),
+                "rebound tab {index}"
+            );
+        }
+        assert_eq!(crate::store::tab_language(4), Some(LanguageId::TypeScript));
+        assert_eq!(crate::store::tab_language(6), Some(LanguageId::Rust));
+        assert_eq!(crate::store::active_language_label().as_str(), "CSS");
+        assert_eq!(
+            crate::store::pane_language(GroupId::PRIMARY).as_str(),
+            "css"
+        );
+        assert_eq!(crate::store::pane_language(GroupId::SPLIT).as_str(), "css");
+        state().with_untracked(|s| {
+            assert!(s.files[1].dirty);
+            assert_eq!(s.files[1].content.as_deref(), Some("dirty second"));
+            assert_eq!(s.formats.get(&paths[0]).and_then(|o| o.language), None);
+            assert_eq!(
+                s.formats.get(&paths[4]).and_then(|o| o.language),
+                Some(LanguageId::TypeScript)
+            );
+            assert_eq!(
+                s.tree_nodes
+                    .iter()
+                    .map(|node| node.language)
+                    .collect::<Vec<_>>(),
+                vec![
+                    Some(LanguageId::Css),
+                    Some(LanguageId::Css),
+                    Some(LanguageId::Css),
+                    Some(LanguageId::Css),
+                    Some(LanguageId::TypeScript),
+                    Some(LanguageId::Css),
+                    Some(LanguageId::Rust),
+                ]
+            );
+        });
+        {
+            let opened = fixture.lsp.opened.lock().unwrap();
+            assert!(
+                opened
+                    .iter()
+                    .all(|(_, language)| *language == LanguageId::Css)
+            );
+            for index in [0usize, 1, 2, 3] {
+                assert!(opened.iter().any(|(path, _)| path == &paths[index]));
+            }
+            assert!(
+                !opened
+                    .iter()
+                    .any(|(path, _)| path == &paths[4] || path == &paths[5] || path == &paths[6])
+            );
+            let closed = fixture.lsp.closed.lock().unwrap();
+            for index in [0usize, 1, 2, 3] {
+                assert_eq!(
+                    closed.iter().filter(|path| *path == &paths[index]).count(),
+                    1
+                );
+            }
+            assert!(
+                !closed
+                    .iter()
+                    .any(|path| path == &paths[4] || path == &paths[5] || path == &paths[6])
+            );
+        }
         text("file-types-rebind-ok")
     }
 

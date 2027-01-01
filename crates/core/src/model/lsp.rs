@@ -52,6 +52,44 @@ impl LanguageId {
             }
         })
     }
+
+    /// Parse a portable file-type association language name or legacy alias.
+    pub fn from_setting_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "arkts" => Some(Self::ArkTs),
+            "typescript" | "ts" | "javascript" | "js" => Some(Self::TypeScript),
+            "json5" | "json" => Some(Self::Json5),
+            "cpp" | "c++" | "c_cpp" => Some(Self::Cpp),
+            "rust" => Some(Self::Rust),
+            "cangjie" | "cj" => Some(Self::Cangjie),
+            "css" => Some(Self::Css),
+            "xml" | "hml" => Some(Self::Hml),
+            "cmake" => Some(Self::CMake),
+            "idl" => Some(Self::Idl),
+            "taihe" => Some(Self::Taihe),
+            "plaintext" | "plain" | "text" => Some(Self::PlainText),
+            _ => None,
+        }
+    }
+
+    /// Canonical portable name used to compare and persist association targets.
+    pub fn setting_name(self) -> &'static str {
+        match self {
+            Self::ArkTs => "arkts",
+            Self::TypeScript => "typescript",
+            Self::Hml => "hml",
+            Self::Css => "css",
+            Self::Json5 => "json5",
+            Self::Cpp => "cpp",
+            Self::Cangjie => "cangjie",
+            Self::Rust => "rust",
+            Self::Idl => "idl",
+            Self::Taihe => "taihe",
+            Self::CMake => "cmake",
+            Self::Plugin => "",
+            Self::PlainText => "plaintext",
+        }
+    }
 }
 
 /// UTF-8 byte span emitted by a host grammar or a guest parser.
