@@ -2,7 +2,7 @@
 //! a nested draft so cancelling a tool does not discard other page edits.
 use super::*;
 use crate::{
-    controls::{config_menu, menu_action, option_checkbox},
+    controls::{config_menu, config_menu_with_test_id, menu_action, option_checkbox},
     modals::dialogs::form_row,
 };
 use open_deveco_core::model::developer_tools::*;
@@ -207,13 +207,14 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
 ) -> View {
     form_row(
         key,
-        config_menu(
+        config_menu_with_test_id(
             Lucide::Settings,
             move || {
                 let selected = get();
                 tr(choices.iter().find(|(v, _)| *v == selected).unwrap().1)()
             },
             || px(285.),
+            Some(key),
             choices
                 .into_iter()
                 .map(|(value, label)| menu_action(tr(label), move || set(value)).into_element())

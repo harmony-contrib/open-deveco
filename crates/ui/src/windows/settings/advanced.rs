@@ -2,11 +2,11 @@
 //! inlay hint categories, dedicated Hot Reload / Clangd pages and memory limits.
 use super::*;
 use crate::controls::{
-    button, config_menu, config_menu_with_id_and_ref, icon_button, lucide_icon, menu_action,
-    option_checkbox, text_field_with_ref,
+    button, config_menu_with_id_and_ref, config_menu_with_test_id, icon_button, lucide_icon,
+    menu_action, option_checkbox, text_field_with_ref,
 };
 use crate::i18n::{tr, tr_string};
-use crate::modals::dialogs::form_row;
+use crate::modals::dialogs::{form_row, form_row_with_id};
 use open_deveco_core::FileEncoding;
 use open_deveco_core::model::developer_tools::HotSwap;
 use open_deveco_core::model::{
@@ -943,7 +943,7 @@ fn hot_reload_page() -> View {
         .child(
             view().test_id("hot_reload.swap").child(form_row(
                 "developer.swap",
-                config_menu(
+                config_menu_with_test_id(
                     Lucide::Settings,
                     move || {
                         let current = store::draft_pref(|p| p.developer_tools.debugger.hot_swap);
@@ -954,6 +954,7 @@ fn hot_reload_page() -> View {
                         })()
                     },
                     || px(260.),
+                    Some("hot_reload.swap.trigger"),
                     [
                         (HotSwap::Configuration, "developer.profile"),
                         (HotSwap::OnSave, "developer.on_save"),
@@ -996,7 +997,7 @@ fn clangd_page() -> View {
         .child(
             view().test_id("clangd.index_mode").child(form_row(
                 "clangd.index_mode",
-                config_menu(
+                config_menu_with_test_id(
                     Lucide::Settings,
                     move || {
                         let current = store::draft_pref(|p| p.developer_tools.clangd_index);
@@ -1007,6 +1008,7 @@ fn clangd_page() -> View {
                             .unwrap_or("clangd.project"))()
                     },
                     || px(260.),
+                    Some("clangd.index_mode.trigger"),
                     CLANGD_MODES
                         .into_iter()
                         .map(|(mode, key)| {
@@ -1030,8 +1032,9 @@ fn memory_field(
     let enabled = field.is_applied();
     let error = move || store::memory_field_error(field);
     let invalid = move || error().is_some();
-    form_row(
+    form_row_with_id(
         label,
+        id,
         view()
             .w_full()
             .min_w(px(0.))

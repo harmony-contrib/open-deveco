@@ -1,8 +1,8 @@
 //! Editor options share the settings draft. Mounted editors only read committed values.
 use super::*;
 use crate::controls::{
-    button, config_menu, config_menu_with_state, config_menu_with_test_id, lucide_icon,
-    menu_action, option_checkbox, option_checkbox_with_state,
+    button, config_menu_with_state, config_menu_with_test_id, lucide_icon, menu_action,
+    option_checkbox, option_checkbox_with_state,
 };
 use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
@@ -219,10 +219,11 @@ fn number(
 ) -> View {
     form_row(
         key,
-        config_menu(
+        config_menu_with_test_id(
             Lucide::Settings,
             move || get().to_string().into(),
             || px(160.),
+            Some(key),
             values
                 .iter()
                 .copied()
@@ -258,7 +259,7 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
     get: impl Fn() -> T + Copy + 'static,
     set: impl Fn(T) + Copy + 'static,
 ) -> View {
-    choice_with_id(key, None, values, get, set)
+    choice_with_id(key, Some(key), values, get, set)
 }
 
 fn choice_with_id<T: Copy + Eq + 'static, const N: usize>(
