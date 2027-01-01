@@ -1248,6 +1248,7 @@ mod tests {
     use nsh_core::file_dialog::{FileRequest, OpenDialogKind};
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use std::collections::{HashMap, HashSet};
 
     use super::*;
 
@@ -6719,6 +6720,874 @@ mod tests {
             app.wait_for_gone("id:keymap.find-shortcut-field", gone)?;
         }
         set_escape_locale(crate::i18n::LanguageOption::ZhCn);
+        Ok(())
+    }
+
+    const FORM_LOCALES: [(&str, crate::i18n::LanguageOption); 4] = [
+        ("zh-cn", crate::i18n::LanguageOption::ZhCn),
+        ("zh-tw", crate::i18n::LanguageOption::ZhTw),
+        ("en", crate::i18n::LanguageOption::En),
+        ("ru", crate::i18n::LanguageOption::Ru),
+    ];
+
+    const FORM_PAGES: [(&str, &str, SettingsPage); 9] = [
+        ("tabs", "editor_options.layout", SettingsPage::EditorTabs),
+        ("style", "code-style-preview", SettingsPage::CodeStyle),
+        ("debugger", "developer.port", SettingsPage::Debugger),
+        ("ohpm", "developer.ohpm_path", SettingsPage::Ohpm),
+        ("hvigor", "developer.log", SettingsPage::Hvigor),
+        (
+            "graphics",
+            "graphics_profiler.scope",
+            SettingsPage::GraphicsProfiler,
+        ),
+        (
+            "hot_reload",
+            "hot_reload.swap.trigger",
+            SettingsPage::HotReload,
+        ),
+        ("clangd", "clangd.index_mode.trigger", SettingsPage::Clangd),
+        ("memory", "memory.hvigor_xmx", SettingsPage::MemorySettings),
+    ];
+
+    const FORM_ZOOM_SCALES: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+    const TABS_LAYOUT_OPTIONS: [(&str, &str); 3] = [
+        ("Scroll tabs panel", "Scroll"),
+        ("Squeeze tabs", "Squeeze"),
+        ("Multiple rows", "MultipleRows"),
+    ];
+    const TAB_POSITION_OPTIONS: [(&str, &str); 5] = [
+        ("Top", "Top"),
+        ("Left", "Left"),
+        ("Right", "Right"),
+        ("Bottom", "Bottom"),
+        ("None", "None"),
+    ];
+    const TAB_SIZE_OPTIONS: [(&str, &str); 16] = [
+        ("1", "1"),
+        ("2", "2"),
+        ("3", "3"),
+        ("4", "4"),
+        ("5", "5"),
+        ("6", "6"),
+        ("7", "7"),
+        ("8", "8"),
+        ("9", "9"),
+        ("10", "10"),
+        ("11", "11"),
+        ("12", "12"),
+        ("13", "13"),
+        ("14", "14"),
+        ("15", "15"),
+        ("16", "16"),
+    ];
+    const COMMA_OPTIONS: [(&str, &str); 3] = [
+        ("Keep", "Keep"),
+        ("Remove", "Remove"),
+        ("Add when multiline", "Multiline"),
+    ];
+    const HVIGOR_LOG_OPTIONS: [(&str, &str); 5] = [
+        ("Tool default", "None"),
+        ("Debug", "Debug"),
+        ("Info", "Info"),
+        ("Warn", "Warn"),
+        ("Error", "Error"),
+    ];
+    const CLANGD_OPTIONS: [(&str, &str); 3] = [
+        ("Index whole project in background", "Project"),
+        ("Index open files only", "OpenFiles"),
+        ("Disable background index", "Disabled"),
+    ];
+    const HOT_RELOAD_OPTIONS: [(&str, &str); 3] = [
+        ("Use run configuration", "Configuration"),
+        ("On save", "OnSave"),
+        ("Manually", "Manual"),
+    ];
+    const CAPTURE_SCOPE_OPTIONS: [(&str, &str); 2] = [
+        ("Next present", "NextPresent"),
+        ("Related presents", "RelatedPresents"),
+    ];
+
+    fn form_state_summary() -> String {
+        let tabs = store::draft_pref(|p| p.editor_options.editor_tabs);
+        let style = store::draft_pref(|p| {
+            p.editor_options
+                .code_style
+                .get(open_deveco_core::LanguageId::ArkTs)
+                .unwrap_or(open_deveco_core::model::LanguageStyle {
+                    tab_width: p.tab_width,
+                    indent_width: p.tab_width,
+                    spaces: p.spaces,
+                    ..Default::default()
+                })
+        });
+        let dev = store::draft_pref(|p| p.developer_tools.clone());
+        let log = match dev.hvigor.log_level {
+            None => "None".to_owned(),
+            Some(level) => format!("{level:?}"),
+        };
+        format!(
+            "form-state layout={:?} pos={:?} preview={} icons={} alpha={} pinned={} tab={} spaces={} comma={:?} import_sort={} log={} daemon={} offline={} hot={:?} clangd={:?} clangd_path={} scope={:?} refall={} verify={} count={} ohpm_path={} registry={} proxy={} port={} packets={} smart={} skip={} m_hxms={} m_hxmx={} m_dxms={} m_dxmx={}",
+            tabs.layout,
+            tabs.position,
+            tabs.preview,
+            tabs.icons,
+            tabs.alphabetical,
+            tabs.pinned_separate_row,
+            style.tab_width,
+            style.spaces,
+            style.trailing_comma,
+            style.import_sort,
+            log,
+            store::hvigor_daemon_enabled(),
+            dev.hvigor.offline,
+            dev.debugger.hot_swap,
+            dev.clangd_index,
+            store::draft_clangd(),
+            dev.graphics_profiler.scope,
+            dev.graphics_profiler.ref_all_resources,
+            dev.graphics_profiler.verify_buffer_access,
+            dev.graphics_profiler.capture_count,
+            store::draft_ohpm_path(),
+            store::draft_ohpm_registry(),
+            dev.ohpm.proxy,
+            dev.debugger
+                .lldb_port
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            dev.debugger.log_packets,
+            dev.debugger.smart_step,
+            dev.debugger.skip_sdk,
+            store::draft_memory_text(store::MemoryField::HvigorXms),
+            store::draft_memory_text(store::MemoryField::HvigorXmx),
+            store::draft_memory_text(store::MemoryField::DaemonXms),
+            store::draft_memory_text(store::MemoryField::DaemonXmx),
+        )
+    }
+
+    #[component]
+    fn NarrowFormSettingsFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::EditorTabs);
+        let mut strip = view()
+            .test_id("form.strip")
+            .w_full()
+            .min_w(px(0.))
+            .flex_shrink_0()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1();
+        for (key, lang) in FORM_LOCALES {
+            strip = strip.child(
+                secondary_button(key, move || crate::i18n::apply_locale(lang))
+                    .test_id(&format!("form.locale.{key}")),
+            );
+        }
+        for (key, _, page) in FORM_PAGES {
+            strip = strip.child(
+                secondary_button(key, move || store::select_settings_page(page))
+                    .test_id(&format!("form.page.{key}")),
+            );
+        }
+        view()
+            .size_full()
+            .flex_col()
+            .child(strip)
+            .child(
+                view()
+                    .test_id("form.state-line")
+                    .w_full()
+                    .min_h(px(18.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .px_2()
+                    .child(
+                        text(form_state_summary)
+                            .whitespace_nowrap()
+                            .text_size(px(10.)),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .min_w(px(0.))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    fn start_narrow_form_settings(width: f32, height: f32) -> Result<Headless, String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<NarrowFormSettingsFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = Size::new(px(width), px(height));
+        Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    fn open_form_page(app: &mut Headless, index: usize) -> Result<(), String> {
+        let (key, marker, _) = FORM_PAGES[index];
+        app.press(&format!("id:form.page.{key}"))?;
+        app.wait_for(&format!("id:{marker}"))
+    }
+
+    fn form_state(app: &Headless) -> Result<String, String> {
+        app.screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("form-state "))
+            .map(str::to_owned)
+            .ok_or_else(|| "missing form-state summary".to_owned())
+    }
+
+    fn form_state_token<'a>(state: &'a str, key: &str) -> Result<&'a str, String> {
+        let prefix = format!("{key}=");
+        state
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix(&prefix))
+            .ok_or_else(|| format!("no `{key}` in form state: {state}"))
+    }
+
+    fn wait_form_state(app: &mut Headless, expected: &str) -> Result<(), String> {
+        app.wait_until(
+            &format!("form state `{expected}`"),
+            std::time::Duration::from_secs(2),
+            |screen| screen.texts().contains(&expected),
+        )
+    }
+
+    type FormBounds = nsh_core::geometry::Bounds<Points>;
+
+    fn form_row_parts(
+        app: &Headless,
+        row_id: &str,
+    ) -> Result<(FormBounds, FormBounds, FormBounds), String> {
+        let nodes = app.screen().layout_nodes();
+        let row = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(row_id) && !node.hidden)
+            .ok_or_else(|| format!("missing form row {row_id}"))?;
+        let direct: Vec<&nsh_testing::LayoutNode> = nodes
+            .iter()
+            .filter(|node| node.parent == row.id && !node.hidden)
+            .collect();
+        if direct.len() != 2 {
+            return Err(format!(
+                "{row_id} expected label and control, got {} direct children",
+                direct.len()
+            ));
+        }
+        let label = direct
+            .iter()
+            .find(|node| node.text.is_some())
+            .ok_or_else(|| format!("{row_id} missing label"))?;
+        let control = direct
+            .iter()
+            .find(|node| node.text.is_none())
+            .ok_or_else(|| format!("{row_id} missing control container"))?;
+        Ok((row.bounds, label.bounds, control.bounds))
+    }
+
+    fn form_geometry_check(app: &Headless, context: &str) -> Result<(), String> {
+        let nodes = app.screen().layout_nodes();
+        let mut by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (index, node) in nodes.iter().enumerate() {
+            by_parent.entry(node.parent).or_default().push(index);
+        }
+        let scroll = nodes
+            .iter()
+            .position(|node| node.test_id.as_deref() == Some("settings-page-scroll"))
+            .ok_or_else(|| format!("{context}: missing settings page scroll"))?;
+        let mut scoped = HashSet::new();
+        let mut pending = vec![scroll];
+        while let Some(index) = pending.pop() {
+            if !scoped.insert(index) {
+                continue;
+            }
+            if let Some(children) = by_parent.get(&nodes[index].id) {
+                pending.extend(children.iter().copied());
+            }
+        }
+        let mut rows: Vec<usize> = scoped
+            .iter()
+            .copied()
+            .filter(|index| {
+                let node = &nodes[*index];
+                !node.hidden
+                    && node
+                        .test_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("form-row:"))
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            nodes[*a]
+                .bounds
+                .top()
+                .0
+                .total_cmp(&nodes[*b].bounds.top().0)
+        });
+        assert!(!rows.is_empty(), "{context}: no form rows rendered");
+        let mut row_subtree = HashSet::new();
+        let mut row_bounds: Vec<(String, nsh_core::geometry::Bounds<Points>)> = Vec::new();
+        for &row_index in &rows {
+            let row = &nodes[row_index];
+            let row_id = row.test_id.as_deref().unwrap_or("form-row:?");
+            let direct: Vec<usize> = by_parent
+                .get(&row.id)
+                .map(|children| {
+                    children
+                        .iter()
+                        .copied()
+                        .filter(|index| !nodes[*index].hidden)
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                direct.len(),
+                2,
+                "{context}: {row_id} should have a label and a control child"
+            );
+            let (label_index, control_index) = if nodes[direct[0]].text.is_some() {
+                (direct[0], direct[1])
+            } else {
+                (direct[1], direct[0])
+            };
+            let label = &nodes[label_index];
+            let control = &nodes[control_index];
+            assert!(
+                label.text.is_some() && control.text.is_none(),
+                "{context}: {row_id} label/control order"
+            );
+            assert!(
+                row.bounds.size.width.0 > 1.0 && row.bounds.size.height.0 > 1.0,
+                "{context}: {row_id} collapsed: {:?}",
+                row.bounds
+            );
+            assert!(
+                label.bounds.size.width.0 > 1.0 && label.bounds.size.height.0 > 1.0,
+                "{context}: {row_id} label has no content height: {:?}",
+                label.bounds
+            );
+            assert!(
+                control.bounds.size.width.0 > 1.0 && control.bounds.size.height.0 > 1.0,
+                "{context}: {row_id} control collapsed: {:?}",
+                control.bounds
+            );
+            assert!(
+                bounds_within(label.bounds, row.bounds),
+                "{context}: {row_id} label leaves row: {:?} in {:?}",
+                label.bounds,
+                row.bounds
+            );
+            assert!(
+                bounds_within(control.bounds, row.bounds),
+                "{context}: {row_id} control leaves row: {:?} in {:?}",
+                control.bounds,
+                row.bounds
+            );
+            assert!(
+                !bounds_overlap(label.bounds, control.bounds),
+                "{context}: {row_id} label overlaps control: {:?} vs {:?}",
+                label.bounds,
+                control.bounds
+            );
+            let stacked = control.bounds.top().0 + 0.5 >= label.bounds.bottom().0;
+            let side_by_side = control.bounds.left().0 + 0.5 >= label.bounds.right().0;
+            assert!(
+                stacked || side_by_side,
+                "{context}: {row_id} puts label and control neither stacked nor beside: {:?} vs {:?}",
+                label.bounds,
+                control.bounds
+            );
+            for start in [label_index, control_index] {
+                let mut descendants = Vec::new();
+                let mut pending = by_parent.get(&nodes[start].id).cloned().unwrap_or_default();
+                let mut seen = HashSet::new();
+                while let Some(index) = pending.pop() {
+                    if !seen.insert(index) {
+                        continue;
+                    }
+                    descendants.push(index);
+                    if let Some(children) = by_parent.get(&nodes[index].id) {
+                        pending.extend(children.iter().copied());
+                    }
+                }
+                for index in descendants {
+                    let descendant = &nodes[index];
+                    if descendant.hidden
+                        || (descendant.bounds.size.width.0 <= 0.0
+                            && descendant.bounds.size.height.0 <= 0.0)
+                    {
+                        continue;
+                    }
+                    assert!(
+                        bounds_within(descendant.bounds, nodes[start].bounds),
+                        "{context}: {row_id} child escapes its container: {:?} in {:?}",
+                        descendant.bounds,
+                        nodes[start].bounds
+                    );
+                    assert!(
+                        bounds_within(descendant.bounds, row.bounds),
+                        "{context}: {row_id} child escapes its row: {:?} in {:?}",
+                        descendant.bounds,
+                        row.bounds
+                    );
+                }
+            }
+            let mut pending = vec![row_index];
+            while let Some(index) = pending.pop() {
+                if row_subtree.insert(index)
+                    && let Some(children) = by_parent.get(&nodes[index].id)
+                {
+                    pending.extend(children.iter().copied());
+                }
+            }
+            row_bounds.push((row_id.to_owned(), row.bounds));
+        }
+        for (first_index, (first_id, first)) in row_bounds.iter().enumerate() {
+            for (second_id, second) in row_bounds.iter().skip(first_index + 1) {
+                assert!(
+                    !bounds_overlap(*first, *second),
+                    "{context}: {first_id} overlaps {second_id}: {first:?} vs {second:?}"
+                );
+            }
+        }
+        let mut standalone_texts = 0usize;
+        for &index in &scoped {
+            if row_subtree.contains(&index) {
+                continue;
+            }
+            let node = &nodes[index];
+            if node.hidden {
+                continue;
+            }
+            let Some(text) = &node.text else {
+                continue;
+            };
+            if text.text.text.trim().is_empty() {
+                continue;
+            }
+            assert!(
+                node.bounds.size.width.0 > 0.5 && node.bounds.size.height.0 > 0.5,
+                "{context}: text {:?} has no content height: {:?}",
+                text.text.text,
+                node.bounds
+            );
+            for (row_id, row) in &row_bounds {
+                assert!(
+                    !bounds_overlap(node.bounds, *row),
+                    "{context}: text {:?} overlaps {row_id}: {:?} vs {:?}",
+                    text.text.text,
+                    node.bounds,
+                    row
+                );
+            }
+            standalone_texts += 1;
+        }
+        assert!(
+            standalone_texts > 0,
+            "{context}: no descriptions, headings or checkboxes rendered"
+        );
+        if let Some(preview) = nodes
+            .iter()
+            .find(|node| !node.hidden && node.test_id.as_deref() == Some("code-style-preview"))
+        {
+            assert!(
+                preview.bounds.size.width.0 > 1.0 && preview.bounds.size.height.0 > 1.0,
+                "{context}: code style preview collapsed: {:?}",
+                preview.bounds
+            );
+            for (row_id, row) in &row_bounds {
+                assert!(
+                    !bounds_overlap(preview.bounds, *row),
+                    "{context}: code style preview overlaps {row_id}: {:?} vs {:?}",
+                    preview.bounds,
+                    row
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn form_assert_code_style_preview(
+        app: &Headless,
+        width: f32,
+        context: &str,
+    ) -> Result<(), String> {
+        let nodes = app.screen().layout_nodes();
+        let preview = nodes
+            .iter()
+            .find(|node| !node.hidden && node.test_id.as_deref() == Some("code-style-preview"))
+            .ok_or_else(|| format!("{context}: missing code style preview"))?;
+        let mut max_right = f32::NEG_INFINITY;
+        let mut max_bottom = f32::NEG_INFINITY;
+        let mut count = 0usize;
+        for row in nodes.iter().filter(|node| {
+            !node.hidden
+                && node
+                    .test_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("form-row:"))
+        }) {
+            max_right = max_right.max(row.bounds.right().0);
+            max_bottom = max_bottom.max(row.bounds.bottom().0);
+            count += 1;
+        }
+        assert!(count > 0, "{context}: code style options missing");
+        if width >= 900.0 {
+            assert!(
+                preview.bounds.left().0 >= max_right + 4.0,
+                "{context}: preview should sit beside options: preview {:?} vs options right {max_right}",
+                preview.bounds
+            );
+        } else {
+            assert!(
+                preview.bounds.top().0 >= max_bottom - 0.5,
+                "{context}: preview should wrap below options: preview {:?} vs options bottom {max_bottom}",
+                preview.bounds
+            );
+        }
+        Ok(())
+    }
+
+    fn form_menu_select(
+        app: &mut Headless,
+        trigger: &str,
+        options: &[(&str, &str)],
+        tag: &str,
+        target: &str,
+    ) -> Result<(), String> {
+        let before = form_state(app)?;
+        let old = form_state_token(&before, tag)?.to_owned();
+        if old == target {
+            return Err(format!("{tag} is already {target}, cannot verify a change"));
+        }
+        let label = options
+            .iter()
+            .find(|(_, value)| *value == target)
+            .map(|(label, _)| *label)
+            .ok_or_else(|| format!("no menu option for {tag}={target}"))?;
+        reveal_in_scroll(app, "id:settings-page-scroll", &format!("id:{trigger}"))?;
+        app.press(&format!("id:{trigger}"))?;
+        for (option_label, _) in options {
+            app.wait_for(&format!("role:menuitem[{option_label}]"))?;
+        }
+        app.press(&format!("role:menuitem[{label}]"))?;
+        app.wait_for_gone(
+            &format!("role:menuitem[{label}]"),
+            std::time::Duration::from_secs(1),
+        )?;
+        let expected = before.replacen(&format!("{tag}={old}"), &format!("{tag}={target}"), 1);
+        wait_form_state(app, &expected)
+    }
+
+    fn form_click_type(
+        app: &mut Headless,
+        input: &str,
+        tag: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let before = form_state(app)?;
+        let old = form_state_token(&before, tag)?.to_owned();
+        reveal_in_scroll(app, "id:settings-page-scroll", &format!("id:{input}"))?;
+        app.clear(&format!("id:{input}"))?;
+        app.type_text(&format!("id:{input}"), value)?;
+        let expected = before.replacen(&format!("{tag}={old}"), &format!("{tag}={value}"), 1);
+        wait_form_state(app, &expected)?;
+        assert_eq!(
+            app.screen().input_text(&format!("id:{input}"))?,
+            Some(value),
+            "{input} should hold the typed value"
+        );
+        Ok(())
+    }
+
+    fn form_toggle_input(
+        app: &mut Headless,
+        input: &str,
+        tag: &str,
+        candidates: &[&str],
+    ) -> Result<(), String> {
+        let before = form_state(app)?;
+        let current = form_state_token(&before, tag)?.to_owned();
+        let value = candidates
+            .iter()
+            .copied()
+            .find(|candidate| *candidate != current)
+            .ok_or_else(|| format!("no alternate value for {tag}={current}"))?;
+        form_click_type(app, input, tag, value)
+    }
+
+    #[test]
+    fn narrow_settings_form_rows_keep_height_and_avoid_overlap_across_locales_widths_and_preview()
+    -> Result<(), String> {
+        let mut app = start_narrow_form_settings(750., 600.)?;
+        app.wait_for("id:editor_options.layout")?;
+        for (locale, _) in FORM_LOCALES {
+            app.press(&format!("id:form.locale.{locale}"))?;
+            for (width, height) in [
+                (980.0, 750.0),
+                (751.0, 600.0),
+                (750.0, 600.0),
+                (720.0, 560.0),
+                (560.0, 600.0),
+            ] {
+                app.set_viewport(Size::new(px(width), px(height)))?;
+                for (page_key, marker, _) in FORM_PAGES {
+                    app.press(&format!("id:form.page.{page_key}"))?;
+                    app.wait_for(&format!("id:{marker}"))?;
+                    let context = format!("{locale} {width}x{height} {page_key}");
+                    form_geometry_check(&app, &context)?;
+                    if page_key == "style" {
+                        form_assert_code_style_preview(&app, width, &context)?;
+                    }
+                }
+            }
+        }
+        app.press("id:form.locale.zh-cn")?;
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_form_rows_switch_at_420_points_with_nonzero_control_heights() -> Result<(), String> {
+        let mut app = start_narrow_form_settings(750., 600.)?;
+        app.wait_for("id:editor_options.layout")?;
+        for (width, stacked) in [(750.0, true), (751.0, false), (752.0, false)] {
+            app.set_viewport(Size::new(px(width), px(600.)))?;
+            app.wait_for("id:editor_options.layout")?;
+            let parts = form_row_parts(&app, "form-row:editor_options.layout")?;
+            let (row, label, control) = (parts.0, parts.1, parts.2);
+            assert!(
+                (row.size.width.0 - (width - 331.0)).abs() <= 1.5,
+                "row width at window {width}: expected {}, got {}",
+                width - 331.0,
+                row.size.width.0
+            );
+            assert!(
+                label.size.height.0 > 1.0 && control.size.height.0 > 1.0,
+                "collapsed row at window {width}: label {label:?}, control {control:?}"
+            );
+            assert!(
+                !bounds_overlap(label, control),
+                "label and control overlap at window {width}: {label:?} {control:?}"
+            );
+            let is_stacked = control.top().0 + 0.5 >= label.bottom().0;
+            let is_side_by_side = control.left().0 + 0.5 >= label.right().0;
+            assert!(
+                if stacked { is_stacked } else { is_side_by_side },
+                "window {width} row should be {}: label {label:?} control {control:?}",
+                if stacked { "stacked" } else { "side by side" }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_settings_form_rows_avoid_overlap_across_interface_scales() -> Result<(), String> {
+        let mut app = start_narrow_form_settings(750., 900.)?;
+        app.wait_for("id:editor_options.layout")?;
+        for scale in FORM_ZOOM_SCALES {
+            app.set_environment("desktop zoom", |env| env.ui_scale = scale)?;
+            for width in [750.0, 720.0, 560.0] {
+                app.set_viewport(Size::new(px(width), px(900.)))?;
+                for (page_key, marker, _) in FORM_PAGES {
+                    app.press(&format!("id:form.page.{page_key}"))?;
+                    app.wait_for(&format!("id:{marker}"))?;
+                    form_geometry_check(&app, &format!("zoom {scale} {width} {page_key}"))?;
+                }
+            }
+        }
+        app.set_environment("desktop zoom", |env| env.ui_scale = 1.0)?;
+        for font_scale in [1.0_f32, 1.5, 2.0] {
+            app.set_environment("interface font size", |env| env.font_scale = font_scale)?;
+            for width in [750.0, 560.0] {
+                app.set_viewport(Size::new(px(width), px(900.)))?;
+                for (page_key, marker, _) in FORM_PAGES {
+                    app.press(&format!("id:form.page.{page_key}"))?;
+                    app.wait_for(&format!("id:{marker}"))?;
+                    form_geometry_check(&app, &format!("font {font_scale} {width} {page_key}"))?;
+                }
+            }
+        }
+        app.set_environment("interface font size", |env| env.font_scale = 1.0)?;
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_settings_form_controls_open_menus_and_type_without_touching_neighbors()
+    -> Result<(), String> {
+        let mut app = start_narrow_form_settings(750., 600.)?;
+        app.wait_for("id:editor_options.layout")?;
+        for (width, height) in [
+            (751.0, 600.0),
+            (750.0, 600.0),
+            (720.0, 560.0),
+            (560.0, 600.0),
+        ] {
+            app.set_viewport(Size::new(px(width), px(height)))?;
+            app.wait_for("id:settings-page-scroll")?;
+            let context = format!("{width}x{height}");
+
+            open_form_page(&mut app, 0)?;
+            form_menu_select(
+                &mut app,
+                "editor_options.layout",
+                &TABS_LAYOUT_OPTIONS,
+                "layout",
+                "MultipleRows",
+            )
+            .map_err(|error| format!("{context} scroll tabs: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "editor_options.layout",
+                &TABS_LAYOUT_OPTIONS,
+                "layout",
+                "Scroll",
+            )?;
+            form_menu_select(
+                &mut app,
+                "editor_options.tab_position",
+                &TAB_POSITION_OPTIONS,
+                "pos",
+                "Bottom",
+            )
+            .map_err(|error| format!("{context} tab position: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "editor_options.tab_position",
+                &TAB_POSITION_OPTIONS,
+                "pos",
+                "Top",
+            )?;
+
+            open_form_page(&mut app, 1)?;
+            form_menu_select(&mut app, "prefs.tab", &TAB_SIZE_OPTIONS, "tab", "4")
+                .map_err(|error| format!("{context} tab size: {error}"))?;
+            form_menu_select(&mut app, "prefs.tab", &TAB_SIZE_OPTIONS, "tab", "2")?;
+            form_menu_select(
+                &mut app,
+                "editor_options.comma",
+                &COMMA_OPTIONS,
+                "comma",
+                "Remove",
+            )
+            .map_err(|error| format!("{context} imports/trailing comma: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "editor_options.comma",
+                &COMMA_OPTIONS,
+                "comma",
+                "Keep",
+            )?;
+
+            open_form_page(&mut app, 4)?;
+            form_menu_select(
+                &mut app,
+                "developer.log",
+                &HVIGOR_LOG_OPTIONS,
+                "log",
+                "Warn",
+            )
+            .map_err(|error| format!("{context} hvigor log: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "developer.log",
+                &HVIGOR_LOG_OPTIONS,
+                "log",
+                "None",
+            )?;
+
+            open_form_page(&mut app, 7)?;
+            form_menu_select(
+                &mut app,
+                "clangd.index_mode.trigger",
+                &CLANGD_OPTIONS,
+                "clangd",
+                "OpenFiles",
+            )
+            .map_err(|error| format!("{context} clangd: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "clangd.index_mode.trigger",
+                &CLANGD_OPTIONS,
+                "clangd",
+                "Project",
+            )?;
+
+            open_form_page(&mut app, 6)?;
+            form_menu_select(
+                &mut app,
+                "hot_reload.swap.trigger",
+                &HOT_RELOAD_OPTIONS,
+                "hot",
+                "OnSave",
+            )
+            .map_err(|error| format!("{context} hot reload: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "hot_reload.swap.trigger",
+                &HOT_RELOAD_OPTIONS,
+                "hot",
+                "Configuration",
+            )?;
+
+            open_form_page(&mut app, 5)?;
+            form_menu_select(
+                &mut app,
+                "graphics_profiler.scope",
+                &CAPTURE_SCOPE_OPTIONS,
+                "scope",
+                "RelatedPresents",
+            )
+            .map_err(|error| format!("{context} capture scope: {error}"))?;
+            form_toggle_input(&mut app, "graphics_profiler.count", "count", &["3", "4"])
+                .map_err(|error| format!("{context} capture count: {error}"))?;
+            form_menu_select(
+                &mut app,
+                "graphics_profiler.scope",
+                &CAPTURE_SCOPE_OPTIONS,
+                "scope",
+                "NextPresent",
+            )?;
+
+            open_form_page(&mut app, 3)?;
+            form_toggle_input(
+                &mut app,
+                "developer.ohpm_path",
+                "ohpm_path",
+                &["ohpmcli", "ohpmtool"],
+            )
+            .map_err(|error| format!("{context} ohpm path: {error}"))?;
+            form_toggle_input(
+                &mut app,
+                "developer.registry",
+                "registry",
+                &["registrya", "registryb"],
+            )
+            .map_err(|error| format!("{context} ohpm registry: {error}"))?;
+
+            open_form_page(&mut app, 2)?;
+            form_toggle_input(&mut app, "developer.port", "port", &["4321", "5432"])
+                .map_err(|error| format!("{context} debugger port: {error}"))?;
+
+            open_form_page(&mut app, 8)?;
+            form_toggle_input(&mut app, "memory.hvigor_xmx", "m_hxmx", &["2048", "3072"])
+                .map_err(|error| format!("{context} hvigor xmx: {error}"))?;
+            form_toggle_input(&mut app, "memory.daemon_xmx", "m_dxmx", &["4096", "5120"])
+                .map_err(|error| format!("{context} daemon xmx: {error}"))?;
+        }
         Ok(())
     }
 }

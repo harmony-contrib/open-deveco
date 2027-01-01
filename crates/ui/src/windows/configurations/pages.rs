@@ -656,7 +656,12 @@ fn plugin_row(label_text: String, input: impl IntoElement) -> View {
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                // `flex_1` leaves a zero flex basis, which is the container's
+                // height in a column; restore the content height once stacked.
+                .style_when(
+                    move || narrow.get(),
+                    |s| s.w_full().flex_none().basis(Length::Auto),
+                )
                 .child(input),
         )
 }

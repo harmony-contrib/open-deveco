@@ -186,8 +186,19 @@ pub(crate) fn dialog_footer() -> View {
 }
 
 pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
+    form_row_with_id(key, key, input)
+}
+
+/// A shared settings form row with an explicit stable id for layout tests.
+pub(crate) fn form_row_with_id(
+    key: &'static str,
+    id: &'static str,
+    input: impl IntoElement,
+) -> View {
     let narrow = signal(false);
+    let test_id = format!("form-row:{id}");
     view()
+        .test_id(&test_id)
         .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 420.))
         .w_full()
         .min_w(px(0.))
@@ -207,7 +218,12 @@ pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                // `flex_1` leaves a zero flex basis, which is the container's
+                // height in a column; restore the content height once stacked.
+                .style_when(
+                    move || narrow.get(),
+                    |s| s.w_full().flex_none().basis(Length::Auto),
+                )
                 .child(input),
         )
 }
