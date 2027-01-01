@@ -2526,6 +2526,93 @@ mod tests {
     }
 
     #[component]
+    fn ReadOnlyBatchTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("editable.ets", "a", false, false),
+            ("readonly.ets", "b", false, false),
+            ("pinned.ets", "c", true, false),
+            ("dirty-readonly.ets", "d", false, true),
+            ("oh_modules/dep/index.ets", "e", false, false),
+        ]);
+        for index in [1, 2, 3] {
+            store::select_file(index);
+            store::format::toggle_lock();
+        }
+        store::select_file(0);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("Tabs {:?}", store::group_tabs(false))))
+    }
+
+    #[test]
+    fn close_read_only_tabs_in_tab_menu_keeps_editable_pinned_and_dirty_tabs() -> Result<(), String>
+    {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReadOnlyBatchTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Tabs [0, 1, 2, 3, 4]")?;
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Close All Read-Only")?;
+        assert!(app.screen().enabled("Close All Read-Only")?);
+        app.press("Close All Read-Only")?;
+        app.wait_for("Tabs [0, 2, 3]")?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for_gone("id:editor-tab-1", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone("id:editor-tab-4", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:editor-tab-2")?;
+        app.wait_for("id:editor-tab-3")?;
+
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Close All Read-Only")?;
+        assert!(!app.screen().enabled("Close All Read-Only")?);
+        Ok(())
+    }
+
+    #[component]
+    fn PinnedBatchTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[("one.ets", "1", true, false), ("two.ets", "2", true, false)]);
+        store::select_file(0);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("Tabs {:?}", store::group_tabs(false))))
+    }
+
+    #[test]
+    fn two_pinned_tabs_disable_close_all_tabs_in_tab_menu() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PinnedBatchTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Tabs [0, 1]")?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Close All Tabs")?;
+        assert!(!app.screen().enabled("Close All Tabs")?);
+        assert!(!app.screen().enabled("Close All Read-Only")?);
+        Ok(())
+    }
+
+    #[component]
     fn PinnedOverflowTabs() -> impl IntoElement {
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
