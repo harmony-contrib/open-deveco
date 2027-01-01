@@ -6931,6 +6931,8 @@ file_encodings:
   pattern: "文件或目录"
   encoding: "编码"
   add: "添加规则"
+  move_up: "上移规则"
+  move_down: "下移规则"
   hint: "规则按顺序从工程根目录匹配精确路径、目录前缀、绝对路径或 *.ext 通配符，包括 *.d.ts 等多段后缀。相对规则不再按后缀命中嵌套模块。"
   pattern_placeholder: "例如 legacy/*、entry/src/Main.ets 或 *.log"
   conflict: "模式 %{pattern} 已被前面的规则映射为 %{encoding}。前面的规则优先生效，因此此规则不会生效。请修改其模式或编码，或删除此规则。"

@@ -307,6 +307,51 @@ fn encoding_conflict_text(conflict: &store::format::EncodingRuleConflict) -> Str
     )
 }
 
+fn persist_encoding_rules(rows: Signal<Vec<EncodingRow>>) {
+    let snapshot = rows
+        .get_untracked()
+        .into_iter()
+        .map(|row| row.rule)
+        .collect::<Vec<_>>();
+    store::edit_pref(move |p| p.editor_options.file_encodings = snapshot);
+}
+
+fn move_encoding_rule(
+    rows: Signal<Vec<EncodingRow>>,
+    id: u64,
+    delta: isize,
+    up: ElementRef,
+    down: ElementRef,
+) {
+    let Some(index) = rows.with_untracked(|list| list.iter().position(|row| row.id == id)) else {
+        return;
+    };
+    let len = rows.with_untracked(Vec::len);
+    let Some(target) = index.checked_add_signed(delta) else {
+        return;
+    };
+    if target >= len {
+        return;
+    }
+    rows.update(|list| {
+        if let Some(current) = list.iter().position(|row| row.id == id) {
+            list.swap(current, target);
+        }
+    });
+    persist_encoding_rules(rows);
+    // Keep keyboard focus on the moved row. The button that reached the top
+    // or bottom is disabled, so hand focus to the opposite control in the
+    // same row instead of dropping it.
+    let focus = if delta < 0 {
+        if target == 0 { down } else { up }
+    } else if target + 1 == len {
+        up
+    } else {
+        down
+    };
+    crate::projects::after_render(move || focus.focus());
+}
+
 fn file_encodings_page() -> View {
     let initial: Vec<EncodingRow> = store::draft_pref(|p| p.editor_options.file_encodings.clone())
         .into_iter()
@@ -327,12 +372,7 @@ fn file_encodings_page() -> View {
                 rule: FileEncodingRule::default(),
             });
         });
-        let snapshot = rows
-            .get_untracked()
-            .into_iter()
-            .map(|row| row.rule)
-            .collect::<Vec<_>>();
-        store::edit_pref(move |p| p.editor_options.file_encodings = snapshot);
+        persist_encoding_rules(rows);
     };
     view()
         .w_full()
@@ -371,8 +411,10 @@ fn file_encodings_page() -> View {
         .child(each(
             move || rows.get(),
             |row| row.id,
-            move |row, _| {
+            move |row, index| {
                 let id = row.get_untracked().id;
+                let up_ref = element_ref();
+                let down_ref = element_ref();
                 let conflict = move || -> Option<store::format::EncodingRuleConflict> {
                     let list = rows.get();
                     let index = list.iter().position(|item| item.id == id)?;
@@ -415,14 +457,7 @@ fn file_encodings_page() -> View {
                                                 item.rule.pattern = value;
                                             }
                                         });
-                                        let snapshot = rows
-                                            .get_untracked()
-                                            .into_iter()
-                                            .map(|row| row.rule)
-                                            .collect::<Vec<_>>();
-                                        store::edit_pref(move |p| {
-                                            p.editor_options.file_encodings = snapshot
-                                        });
+                                        persist_encoding_rules(rows);
                                     }),
                             )
                             .child(crate::controls::config_menu_with_id(
@@ -441,19 +476,37 @@ fn file_encodings_page() -> View {
                                                     item.rule.encoding = encoding;
                                                 }
                                             });
-                                            let snapshot = rows
-                                                .get_untracked()
-                                                .into_iter()
-                                                .map(|row| row.rule)
-                                                .collect::<Vec<_>>();
-                                            store::edit_pref(move |p| {
-                                                p.editor_options.file_encodings = snapshot
-                                            });
+                                            persist_encoding_rules(rows);
                                         })
                                         .into_element()
                                     })
                                     .collect(),
                             ))
+                            .child(
+                                icon_button(
+                                    Lucide::ArrowUp,
+                                    tr("file_encodings.move_up"),
+                                    || false,
+                                    move || move_encoding_rule(rows, id, -1, up_ref, down_ref),
+                                )
+                                .element_ref(&up_ref)
+                                .disabled(move || index.get() == 0)
+                                .test_id(&format!("file_encodings.up-{id}")),
+                            )
+                            .child(
+                                icon_button(
+                                    Lucide::ArrowDown,
+                                    tr("file_encodings.move_down"),
+                                    || false,
+                                    move || move_encoding_rule(rows, id, 1, up_ref, down_ref),
+                                )
+                                .element_ref(&down_ref)
+                                .disabled(move || {
+                                    let last = rows.with(|list| list.len().saturating_sub(1));
+                                    index.get() >= last
+                                })
+                                .test_id(&format!("file_encodings.down-{id}")),
+                            )
                             .child(
                                 icon_button(
                                     Lucide::Trash,
@@ -463,14 +516,7 @@ fn file_encodings_page() -> View {
                                         rows.update(|list| {
                                             list.retain(|item| item.id != id);
                                         });
-                                        let snapshot = rows
-                                            .get_untracked()
-                                            .into_iter()
-                                            .map(|row| row.rule)
-                                            .collect::<Vec<_>>();
-                                        store::edit_pref(move |p| {
-                                            p.editor_options.file_encodings = snapshot
-                                        });
+                                        persist_encoding_rules(rows);
                                     },
                                 )
                                 .test_id(&format!("file_encodings.remove-{id}")),
@@ -1608,6 +1654,257 @@ mod tests {
         app.press("id:settings-ok")?;
         app.wait_for_gone("id:settings-footer", timeout)?;
         app.wait_for("saved-rules [ets=rust] resolved rust")?;
+        Ok(())
+    }
+
+    fn encoding_order_text(rules: &[FileEncodingRule]) -> String {
+        rules
+            .iter()
+            .map(|rule| rule.pattern.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[component]
+    fn EncodingOrderWindowFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        let mut prefs = open_deveco_core::IdePreferences::default();
+        prefs.editor_options.file_encodings = vec![
+            FileEncodingRule {
+                pattern: "*.ets".into(),
+                encoding: FileEncoding::Gbk,
+            },
+            FileEncodingRule {
+                pattern: "*.log".into(),
+                encoding: FileEncoding::Utf8Bom,
+            },
+            FileEncodingRule {
+                pattern: "entry/Main.ets".into(),
+                encoding: FileEncoding::Utf8,
+            },
+        ];
+        store::seed_preferences_for_test(prefs);
+        store::select_settings_page(SettingsPage::FileEncodings);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .child(
+                        secondary_button("Reopen encodings", || {
+                            store::select_settings_page(SettingsPage::FileEncodings);
+                        })
+                        .test_id("file_encodings.reopen"),
+                    )
+                    .child(
+                        text(|| {
+                            format!(
+                                "Draft order: {}",
+                                encoding_order_text(&store::draft_pref(|p| {
+                                    p.editor_options.file_encodings.clone()
+                                }))
+                            )
+                        })
+                        .test_id("file_encodings.draft_order"),
+                    )
+                    .child(
+                        text(|| {
+                            format!(
+                                "Applied order: {}",
+                                encoding_order_text(&store::editor_pref(|p| {
+                                    p.editor_options.file_encodings.clone()
+                                }))
+                            )
+                        })
+                        .test_id("file_encodings.applied_order"),
+                    )
+                    .child(
+                        text(|| {
+                            let rules = store::preferences().editor_options.file_encodings.clone();
+                            let root = std::path::Path::new("/workspace");
+                            let resolve = |path: &str| {
+                                format!(
+                                    "{:?}",
+                                    crate::store::format::encoding_rule_for(
+                                        &rules,
+                                        root,
+                                        std::path::Path::new(path)
+                                    )
+                                )
+                            };
+                            format!(
+                                "Applied resolution: {} {} {}",
+                                resolve("/workspace/entry/Main.ets"),
+                                resolve("/workspace/entry/Other.ets"),
+                                resolve("/workspace/debug.log"),
+                            )
+                        })
+                        .test_id("file_encodings.applied_resolution"),
+                    ),
+            )
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(settings_window_content())
+            }))
+    }
+
+    fn open_file_encodings_window() -> Headless {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            EncodingOrderWindowFixture,
+        >());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1120.), px(900.));
+        Headless::start(config).expect("file encodings settings window")
+    }
+
+    fn rule_row_tops(app: &Headless) -> Result<[f32; 3], String> {
+        let mut tops = [0.0; 3];
+        for (id, top) in tops.iter_mut().enumerate() {
+            *top = app
+                .screen()
+                .layout(&format!("id:file_encodings.row-{id}"))?
+                .ok_or_else(|| format!("missing file_encodings.row-{id}"))?
+                .bounds
+                .top()
+                .0;
+        }
+        Ok(tops)
+    }
+
+    #[test]
+    fn file_encoding_rules_reorder_with_keyboard_keep_focus_and_restore_on_cancel()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let initial = "*.ets, *.log, entry/Main.ets";
+        let mut app = open_file_encodings_window();
+        app.wait_for("id:file_encodings.pattern-2")?;
+        app.wait_for(&format!("Draft order: {initial}"))?;
+        app.wait_for(&format!("Applied order: {initial}"))?;
+
+        for (id, name, disabled) in [
+            ("file_encodings.up-0", "Move Rule Up", true),
+            ("file_encodings.down-0", "Move Rule Down", false),
+            ("file_encodings.up-1", "Move Rule Up", false),
+            ("file_encodings.down-2", "Move Rule Down", true),
+        ] {
+            let node = app
+                .screen()
+                .accessibility(Some(&format!("id:{id}")))?
+                .ok_or_else(|| format!("missing move control {id}"))?;
+            assert_eq!(node.role, Some(AccessibilityRole::Button), "{id}");
+            assert_eq!(node.name, name, "{id}");
+            assert_eq!(node.disabled, disabled, "{id}");
+        }
+
+        // Tab from the exception's pattern field to its move-up button and
+        // activate it twice without moving focus: the first move keeps the
+        // row in the middle and must retain focus on the same control.
+        app.type_text("id:file_encodings.pattern-2", "")?;
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("space")?;
+        app.wait_for("Draft order: *.ets, entry/Main.ets, *.log")?;
+        app.press_key("space")?;
+        app.wait_for("Draft order: entry/Main.ets, *.ets, *.log")?;
+
+        let tops = rule_row_tops(&app)?;
+        assert!(
+            tops[2] < tops[0] && tops[0] < tops[1],
+            "rows should render in moved order: {tops:?}"
+        );
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-2")?,
+            Some("entry/Main.ets")
+        );
+        assert!(
+            app.screen()
+                .accessibility(Some("id:file_encodings.up-2"))?
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            !app.screen()
+                .accessibility(Some("id:file_encodings.down-2"))?
+                .unwrap()
+                .disabled
+        );
+        assert!(
+            app.screen()
+                .accessibility(Some("id:file_encodings.down-1"))?
+                .unwrap()
+                .disabled
+        );
+
+        // Cancel discards the reordered draft and reopening shows the applied order.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.wait_for(&format!("Applied order: {initial}"))?;
+        app.wait_for(&format!("Draft order: {initial}"))?;
+        app.press("id:file_encodings.reopen")?;
+        app.wait_for("id:file_encodings.pattern-2")?;
+        app.wait_for(&format!("Draft order: {initial}"))?;
+        let tops = rule_row_tops(&app)?;
+        assert!(
+            tops[0] < tops[1] && tops[1] < tops[2],
+            "reopened rows should restore original order: {tops:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_encoding_rules_apply_reordered_exception_and_persist_after_reopen() -> Result<(), String>
+    {
+        let timeout = std::time::Duration::from_secs(2);
+        let initial = "*.ets, *.log, entry/Main.ets";
+        let moved = "entry/Main.ets, *.ets, *.log";
+        let mut app = open_file_encodings_window();
+        app.wait_for("id:file_encodings.pattern-2")?;
+        app.wait_for(&format!("Applied order: {initial}"))?;
+        app.wait_for("Applied resolution: Some(Gbk) Some(Gbk) Some(Utf8Bom)")?;
+
+        // Move the exception above the generic *.ets rule with the keyboard.
+        app.type_text("id:file_encodings.pattern-2", "")?;
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("space")?;
+        app.press_key("space")?;
+        app.wait_for(&format!("Draft order: {moved}"))?;
+        // Reordering only changes the draft before Apply.
+        app.wait_for("Applied order: *.ets, *.log, entry/Main.ets")?;
+        app.wait_for("Applied resolution: Some(Gbk) Some(Gbk) Some(Utf8Bom)")?;
+        assert!(app.screen().enabled("id:settings-apply")?);
+
+        app.press("id:settings-apply")?;
+        app.wait_for(&format!("Applied order: {moved}"))?;
+        app.wait_for("Applied resolution: Some(Utf8) Some(Gbk) Some(Utf8Bom)")?;
+        app.wait_for_gone("Unsaved settings changes", timeout)?;
+
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        app.press("id:file_encodings.reopen")?;
+        app.wait_for("id:file_encodings.pattern-2")?;
+        app.wait_for(&format!("Draft order: {moved}"))?;
+        app.wait_for(&format!("Applied order: {moved}"))?;
+        app.wait_for("Applied resolution: Some(Utf8) Some(Gbk) Some(Utf8Bom)")?;
+        let tops = rule_row_tops(&app)?;
+        assert!(
+            tops[0] < tops[1] && tops[1] < tops[2],
+            "reopened rows should retain the applied order: {tops:?}"
+        );
+        assert_eq!(
+            app.screen().input_text("id:file_encodings.pattern-0")?,
+            Some("entry/Main.ets")
+        );
         Ok(())
     }
 }
