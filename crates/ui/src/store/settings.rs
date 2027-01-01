@@ -849,7 +849,13 @@ pub(crate) fn test_sync_toolchain_merge(incoming: ToolchainSettings) {
 
 #[cfg(test)]
 fn test_sync_preferences_merge(incoming: IdePreferences) {
+    let file_types_changed = state().with_untracked(|s| {
+        s.preferences.editor_options.file_types != incoming.editor_options.file_types
+    });
     state().update(|s| update_remote_preferences(s, &incoming));
+    if file_types_changed {
+        super::editor::refresh_file_type_languages();
+    }
 }
 
 pub fn ui_language() -> LanguageOption {
@@ -2588,6 +2594,7 @@ fn persist_toolchain(close: bool) {
     merge_preferences(&mut prefs, &previous, &latest_prefs);
     preserve_unavailable_ide_heap_settings(&mut prefs, &latest_prefs);
     let save_prefs = prefs != latest_prefs;
+    let file_types_changed = previous.editor_options.file_types != prefs.editor_options.file_types;
     let update_agc = agc_changed();
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
@@ -2727,6 +2734,9 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key(saved_status);
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
+            if file_types_changed {
+                super::editor::refresh_file_type_languages();
+            }
             if previous_power_save != power_save_mode {
                 super::power_save::apply_preference(power_save_mode);
             }
@@ -3202,16 +3212,23 @@ fn sync_windows(reload_sdk: bool) {
         )
     });
     crate::projects::other_windows(|| {
-        let (changed, sdk_changed, cross_changed, spelling_changed, power_changed) = state()
-            .with_untracked(|s| {
-                (
-                    s.toolchain != tools,
-                    s.toolchain.sdk_path != tools.sdk_path,
-                    s.toolchain.arkui_x != tools.arkui_x,
-                    s.preferences.spell_enabled != prefs.spell_enabled,
-                    s.preferences.power_save_mode != prefs.power_save_mode,
-                )
-            });
+        let (
+            changed,
+            sdk_changed,
+            cross_changed,
+            spelling_changed,
+            power_changed,
+            file_types_changed,
+        ) = state().with_untracked(|s| {
+            (
+                s.toolchain != tools,
+                s.toolchain.sdk_path != tools.sdk_path,
+                s.toolchain.arkui_x != tools.arkui_x,
+                s.preferences.spell_enabled != prefs.spell_enabled,
+                s.preferences.power_save_mode != prefs.power_save_mode,
+                s.preferences.editor_options.file_types != prefs.editor_options.file_types,
+            )
+        });
         crate::store::notices::sync_preferences(&prefs.notifications);
         state().update(|s| {
             update_remote_preferences(s, &prefs);
@@ -3219,6 +3236,9 @@ fn sync_windows(reload_sdk: bool) {
             s.ui_language = lang;
             s.log_level = level;
         });
+        if file_types_changed {
+            super::editor::refresh_file_type_languages();
+        }
         if power_changed {
             super::power_save::apply_preference(prefs.power_save_mode);
         }
@@ -4741,6 +4761,542 @@ mod tests {
         .unwrap();
         let result = app.wait_for("Keymap draft lifecycle checks");
         *KEYMAP_TEST_PROJECT.lock().unwrap() = None;
+        result
+    }
+
+    #[derive(Default)]
+    struct FileTypesLsp {
+        opened: std::sync::Mutex<Vec<(std::path::PathBuf, open_deveco_core::LanguageId)>>,
+        closed: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    }
+
+    impl open_deveco_core::LspService for FileTypesLsp {
+        fn name(&self) -> &'static str {
+            "file-types-test-lsp"
+        }
+        fn open_document(
+            &self,
+            path: &std::path::Path,
+            language: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> CoreResult<()> {
+            self.opened
+                .lock()
+                .unwrap()
+                .push((path.to_path_buf(), language));
+            Ok(())
+        }
+        fn close_document(&self, path: &std::path::Path) -> CoreResult<()> {
+            self.closed.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
+        fn format_document(&self, _: &std::path::Path, content: &str) -> CoreResult<String> {
+            Ok(content.to_owned())
+        }
+        fn lint_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Clone)]
+    struct FileTypesFixture {
+        root: std::path::PathBuf,
+        pref_saves: std::sync::Arc<std::sync::Mutex<IdePreferences>>,
+        lsp: std::sync::Arc<FileTypesLsp>,
+    }
+
+    static FILE_TYPES_REBIND_CTX: std::sync::Mutex<Option<FileTypesFixture>> =
+        std::sync::Mutex::new(None);
+    static FILE_TYPES_UNDO_CTX: std::sync::Mutex<Option<FileTypesFixture>> =
+        std::sync::Mutex::new(None);
+
+    fn install_file_types_services(
+        lsp: std::sync::Arc<FileTypesLsp>,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<IdePreferences>>,
+        RestoreAiServices,
+    ) {
+        let prefs = std::sync::Arc::new(std::sync::Mutex::new(IdePreferences::default()));
+        let tools = std::sync::Arc::new(std::sync::Mutex::new(ToolchainSettings::default()));
+        let saves = std::sync::Arc::new(std::sync::Mutex::new((0usize, 0usize)));
+        let original = crate::services::app_services();
+        let mut services = AppServices {
+            project: std::sync::Arc::new(SharedPrefsProject {
+                prefs: prefs.clone(),
+                tools,
+                saves,
+            }),
+            lsp,
+            ..original.clone()
+        };
+        services.syntax = std::sync::Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
+        crate::services::set_app_services(services);
+        (prefs, RestoreAiServices(original))
+    }
+
+    fn file_type_node(
+        name: &str,
+        index: usize,
+        language: Option<open_deveco_core::LanguageId>,
+    ) -> ProjectTreeNode {
+        ProjectTreeNode {
+            root_path: None,
+            id: name.to_owned().into(),
+            name: name.to_owned().into(),
+            parent_id: None,
+            depth: 0,
+            is_dir: false,
+            file_index: Some(index),
+            language,
+            directory_role: None,
+            module_kind: None,
+            module_unloaded: false,
+            modified_ms: None,
+            member_line: None,
+            member_kind: None,
+            expandable: false,
+        }
+    }
+
+    #[component]
+    fn FileTypesRebindHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        crate::workbench::bind(false);
+        let fixture = FILE_TYPES_REBIND_CTX
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("file types rebind fixture");
+        let names = [
+            "active.ets",
+            "second.ets",
+            "inactive.ets",
+            "split.ets",
+            "manual.ets",
+            "unopened.ets",
+            "other.rs",
+        ];
+        let paths: Vec<std::path::PathBuf> =
+            names.iter().map(|name| fixture.root.join(name)).collect();
+        state().update(|s| {
+            s.screen = AppScreen::Workspace;
+            s.project.root = fixture.root.clone();
+            s.preferences = IdePreferences::default();
+            s.pref_draft = IdePreferences::default();
+            s.pref_persisted = IdePreferences::default();
+            s.formats.clear();
+            s.files = names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| FileEntry {
+                    full_path: paths[index].clone(),
+                    path: (*name).into(),
+                    display_name: (*name).into(),
+                    language: if index == 6 {
+                        LanguageId::Rust
+                    } else {
+                        LanguageId::ArkTs
+                    },
+                    content: (index != 5).then(|| {
+                        if index == 1 {
+                            "dirty second".into()
+                        } else {
+                            "let value = 1;".into()
+                        }
+                    }),
+                    dirty: index == 1,
+                    pinned: false,
+                })
+                .collect();
+            s.tree_nodes = (0..names.len())
+                .map(|index| {
+                    file_type_node(
+                        names[index],
+                        index,
+                        Some(if index == 6 {
+                            LanguageId::Rust
+                        } else {
+                            LanguageId::ArkTs
+                        }),
+                    )
+                })
+                .collect();
+            s.open_tabs = vec![0, 1, 2, 4, 6, 3];
+            s.groups = Default::default();
+            s.active_file_index = Some(0);
+            s.split_mode = None;
+            s.split_file_index = None;
+            let split = s
+                .groups
+                .split_group(GroupId::PRIMARY, SplitDirection::Right)
+                .expect("split editor group");
+            s.join_group(3, split);
+            s.groups.primary_excluded.insert(3);
+            s.set_group_active(split, Some(3));
+            s.split_mode = Some(SplitDirection::Right);
+        });
+
+        // Manual per-file overrides are created through the public language path.
+        crate::store::select_file(4);
+        crate::store::set_language_mode(Some("typescript"));
+        crate::store::select_file(0);
+        assert_eq!(crate::store::tab_language(0), Some(LanguageId::ArkTs));
+        assert_eq!(crate::store::tab_language(1), Some(LanguageId::ArkTs));
+        assert_eq!(crate::store::tab_language(2), Some(LanguageId::ArkTs));
+        assert_eq!(crate::store::tab_language(3), Some(LanguageId::ArkTs));
+        assert_eq!(crate::store::tab_language(4), Some(LanguageId::TypeScript));
+        assert_eq!(crate::store::tab_language(5), Some(LanguageId::ArkTs));
+        assert_eq!(crate::store::tab_language(6), Some(LanguageId::Rust));
+        assert_eq!(crate::store::active_language_label().as_str(), "ArkTS");
+
+        // Switch to the second tab and back before applying the association.
+        crate::store::select_file(1);
+        assert_eq!(crate::store::active_language_label().as_str(), "ArkTS");
+        assert_eq!(
+            crate::store::pane_language(GroupId::PRIMARY).as_str(),
+            "arkts"
+        );
+        crate::store::select_file(0);
+        assert_eq!(crate::store::active_language_label().as_str(), "ArkTS");
+
+        state().update(|s| {
+            s.cursor_line = 1;
+            s.cursor_column = 2;
+            s.editor_cursor_line = 2;
+            s.editor_cursor_col = 3;
+            if let Some(group) = s.groups.group_mut(GroupId::PRIMARY) {
+                group.cursor = (1, 2);
+            }
+            if let Some(group) = s.groups.group_mut(GroupId::SPLIT) {
+                group.cursor = (5, 6);
+            }
+        });
+        fixture.lsp.opened.lock().unwrap().clear();
+        fixture.lsp.closed.lock().unwrap().clear();
+
+        open_preferences();
+        select_settings_page(SettingsPage::FileTypes);
+        edit_pref(|p| {
+            p.editor_options.file_types = vec![open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "rust".into(),
+            }];
+        });
+        save_toolchain_modal();
+        assert!(!show_settings_modal());
+        assert_eq!(
+            fixture.pref_saves.lock().unwrap().editor_options.file_types,
+            vec![open_deveco_core::model::FileTypeRule {
+                extension: "ets".into(),
+                language: "rust".into(),
+            }]
+        );
+
+        for index in [0usize, 1, 2, 3, 5] {
+            assert_eq!(
+                crate::store::tab_language(index),
+                Some(LanguageId::Rust),
+                "affected tab {index}"
+            );
+        }
+        assert_eq!(crate::store::tab_language(4), Some(LanguageId::TypeScript));
+        assert_eq!(crate::store::tab_language(6), Some(LanguageId::Rust));
+        assert_eq!(crate::store::active_language_label().as_str(), "Rust");
+        assert_eq!(
+            crate::store::pane_language(GroupId::PRIMARY).as_str(),
+            "rust"
+        );
+        assert_eq!(crate::store::pane_language(GroupId::SPLIT).as_str(), "rust");
+        assert_eq!(crate::store::pane_cursor(GroupId::PRIMARY), (1, 2));
+        assert_eq!(crate::store::pane_cursor(GroupId::SPLIT), (5, 6));
+        state().with_untracked(|s| {
+            assert_eq!(s.active_file_index, Some(0));
+            assert_eq!(s.split_file_index, Some(3));
+            assert!(s.files[1].dirty);
+            assert_eq!(s.files[1].content.as_deref(), Some("dirty second"));
+            assert_eq!(s.formats.get(&paths[0]).and_then(|o| o.language), None);
+            assert_eq!(
+                s.formats.get(&paths[4]).and_then(|o| o.language),
+                Some(LanguageId::TypeScript)
+            );
+            assert_eq!(
+                s.tree_nodes
+                    .iter()
+                    .map(|node| node.language)
+                    .collect::<Vec<_>>(),
+                vec![
+                    Some(LanguageId::Rust),
+                    Some(LanguageId::Rust),
+                    Some(LanguageId::Rust),
+                    Some(LanguageId::Rust),
+                    Some(LanguageId::TypeScript),
+                    Some(LanguageId::Rust),
+                    Some(LanguageId::Rust),
+                ]
+            );
+        });
+        {
+            let opened = fixture.lsp.opened.lock().unwrap();
+            assert!(!opened.is_empty());
+            assert!(
+                opened
+                    .iter()
+                    .all(|(_, language)| *language == LanguageId::Rust)
+            );
+            for index in [0usize, 1, 2, 3] {
+                assert!(opened.iter().any(|(path, _)| path == &paths[index]));
+            }
+            assert!(
+                !opened
+                    .iter()
+                    .any(|(path, _)| path == &paths[4] || path == &paths[5] || path == &paths[6])
+            );
+            let closed = fixture.lsp.closed.lock().unwrap();
+            for index in [0usize, 1, 2, 3] {
+                assert_eq!(
+                    closed.iter().filter(|path| *path == &paths[index]).count(),
+                    1
+                );
+            }
+            assert!(
+                !closed
+                    .iter()
+                    .any(|path| path == &paths[4] || path == &paths[5] || path == &paths[6])
+            );
+        }
+
+        // Switching tabs after Apply keeps the resolved language.
+        crate::store::select_file(1);
+        assert_eq!(crate::store::active_language_label().as_str(), "Rust");
+        assert_eq!(
+            crate::store::pane_language(GroupId::PRIMARY).as_str(),
+            "rust"
+        );
+        assert_eq!(crate::store::tab_language(1), Some(LanguageId::Rust));
+        crate::store::select_file(0);
+        assert_eq!(crate::store::active_language_label().as_str(), "Rust");
+        assert_eq!(
+            crate::store::pane_language(GroupId::PRIMARY).as_str(),
+            "rust"
+        );
+        text("file-types-rebind-ok")
+    }
+
+    #[test]
+    fn file_types_change_rebinds_open_inactive_and_split_tabs_and_keeps_manual_overrides()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let lsp = std::sync::Arc::new(FileTypesLsp::default());
+        let (prefs, _restore) = install_file_types_services(lsp.clone());
+        *FILE_TYPES_REBIND_CTX.lock().unwrap() = Some(FileTypesFixture {
+            root,
+            pref_saves: prefs,
+            lsp,
+        });
+        let result = (|| -> Result<(), String> {
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                FileTypesRebindHarness,
+            >());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+            app.wait_for("file-types-rebind-ok")
+        })();
+        *FILE_TYPES_REBIND_CTX.lock().unwrap() = None;
+        result
+    }
+
+    #[component]
+    fn FileTypesUndoHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let fixture = FILE_TYPES_UNDO_CTX
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("file types undo fixture");
+        let active = fixture.root.join("active.ets");
+        let second = fixture.root.join("second.ets");
+        state().update(|s| {
+            s.screen = AppScreen::Workspace;
+            s.project.root = fixture.root.clone();
+            s.preferences = IdePreferences::default();
+            s.pref_draft = IdePreferences::default();
+            s.pref_persisted = IdePreferences::default();
+            s.formats.clear();
+            s.files = vec![
+                FileEntry {
+                    full_path: active.clone(),
+                    path: "active.ets".into(),
+                    display_name: "active.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("alpha\nbeta".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: second.clone(),
+                    path: "second.ets".into(),
+                    display_name: "second.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("one\ntwo".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ];
+            s.tree_nodes = vec![
+                file_type_node("active.ets", 0, Some(LanguageId::ArkTs)),
+                file_type_node("second.ets", 1, Some(LanguageId::ArkTs)),
+            ];
+            s.open_tabs = vec![0, 1];
+            s.groups = Default::default();
+            s.active_file_index = Some(0);
+            s.split_mode = None;
+            s.split_file_index = None;
+            s.cursor_line = 0;
+            s.cursor_column = 0;
+            s.editor_cursor_line = 1;
+            s.editor_cursor_col = 1;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        crate::controls::secondary_button("Focus Start", || {
+                            if let Some((_, api)) = crate::plugins::EditorTarget::Primary.api() {
+                                api.focus();
+                                let pos = nsh_base::editor::EditorPosition::new(0, 0);
+                                api.set_selections(vec![nsh_base::editor::EditorSelection::new(
+                                    pos, pos,
+                                )]);
+                            }
+                        })
+                        .test_id("ft-focus-start"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Focus Editor", || {
+                            if let Some((_, api)) = crate::plugins::EditorTarget::Primary.api() {
+                                api.focus();
+                            }
+                        })
+                        .test_id("ft-focus-editor"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Apply File Types", || {
+                            open_preferences();
+                            select_settings_page(SettingsPage::FileTypes);
+                            edit_pref(|p| {
+                                p.editor_options.file_types =
+                                    vec![open_deveco_core::model::FileTypeRule {
+                                        extension: "ets".into(),
+                                        language: "rust".into(),
+                                    }];
+                            });
+                            save_toolchain_modal();
+                        })
+                        .test_id("ft-apply"),
+                    ),
+            )
+            .child(
+                text(|| {
+                    format!(
+                        "ft-lang {} {:?}",
+                        crate::store::active_language_label(),
+                        crate::store::tab_language(0)
+                    )
+                })
+                .test_id("ft-lang"),
+            )
+            .child(
+                text(|| {
+                    let (line, column) = crate::store::editor_cursor_pos();
+                    format!(
+                        "ft-dirty {} cursor={},{}",
+                        crate::store::is_tab_dirty(0),
+                        line,
+                        column
+                    )
+                })
+                .test_id("ft-dirty"),
+            )
+            .child(
+                text(|| {
+                    format!(
+                        "ft-content {}",
+                        crate::store::active_content()
+                            .as_str()
+                            .replace('\n', "<NL>")
+                    )
+                })
+                .test_id("ft-content"),
+            )
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn file_type_changes_preserve_dirty_content_cursor_and_undo_history() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("active.ets"), "alpha\nbeta").unwrap();
+        std::fs::write(root.join("second.ets"), "one\ntwo").unwrap();
+        let lsp = std::sync::Arc::new(FileTypesLsp::default());
+        let (prefs, _restore) = install_file_types_services(lsp.clone());
+        *FILE_TYPES_UNDO_CTX.lock().unwrap() = Some(FileTypesFixture {
+            root,
+            pref_saves: prefs,
+            lsp,
+        });
+        let result = (|| -> Result<(), String> {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FileTypesUndoHarness>());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("ft-lang ArkTS Some(ArkTs)")?;
+            app.wait_for("ft-dirty false cursor=1,1")?;
+            app.wait_for("ft-content alpha<NL>beta")?;
+
+            app.press("id:ft-focus-start")?;
+            app.press_key("x")?;
+            app.wait_for("ft-lang ArkTS Some(ArkTs)")?;
+            app.wait_for("ft-dirty true cursor=1,2")?;
+            app.wait_for("ft-content xalpha<NL>beta")?;
+
+            app.press("id:ft-apply")?;
+            app.wait_for("ft-lang Rust Some(Rust)")?;
+            app.wait_for("ft-dirty true cursor=1,2")?;
+            app.wait_for("ft-content xalpha<NL>beta")?;
+
+            app.press("id:ft-focus-editor")?;
+            app.press_key("ctrl+z")?;
+            app.wait_for("ft-content alpha<NL>beta")?;
+            app.wait_for("ft-lang Rust Some(Rust)")?;
+            app.press_key("ctrl+shift+z")?;
+            app.wait_for("ft-content xalpha<NL>beta")?;
+            Ok(())
+        })();
+        *FILE_TYPES_UNDO_CTX.lock().unwrap() = None;
         result
     }
 }
