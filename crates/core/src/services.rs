@@ -2500,6 +2500,69 @@ pub trait CompanionService: Send + Sync {
 /// `hvigorfile.ts` / `hvigorconfig.ts` evaluation).
 pub const MIN_ARKDOWN_VERSION: &str = "0.1.10";
 
+/// Latest Arkdown package requested by the global npm installer.
+pub const ARKDOWN_NPM_PACKAGE: &str = "@ohos-rs/arkdown@latest";
+
+/// Global install operation described to the user before asking for consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolInstallPlan {
+    /// Display form of the command the user authorizes. It is never executed
+    /// as a shell string.
+    pub command: String,
+    /// Directory receiving the global package installation.
+    pub target_dir: PathBuf,
+    /// Exact argument vector passed to the resolved package manager.
+    pub args: Vec<String>,
+    /// Explicit `--prefix` directory when a writable user fallback is needed.
+    pub prefix: Option<PathBuf>,
+}
+
+/// Build the display and execution plan for a global npm package installation
+/// without invoking npm or any other process. Open-DevEco always installs into
+/// its own user tools directory and never into a bundled IDE/SDK prefix.
+pub fn npm_tool_install_plan(_npm: Option<&Path>, package: &str) -> ToolInstallPlan {
+    let prefix = crate::AppPaths::discover().data_dir.join("tools");
+    let mut args = vec!["install".to_owned(), "-g".to_owned(), package.to_owned()];
+    args.push("--prefix".to_owned());
+    args.push(prefix.display().to_string());
+    let command = format!(
+        "npm {}",
+        args.iter()
+            .map(|arg| display_shell_arg(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    ToolInstallPlan {
+        command,
+        target_dir: prefix.clone(),
+        args,
+        prefix: Some(prefix),
+    }
+}
+
+fn display_shell_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-./:=+@,".contains(c))
+    {
+        arg.to_owned()
+    } else {
+        format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+fn resolve_npm_on_path() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["npm.cmd", "npm.exe", "npm"]
+    } else {
+        &["npm"]
+    };
+    names
+        .iter()
+        .find_map(|name| crate::path::resolve_executable(Path::new(name), &[]))
+}
+
 /// Returns `true` when `current` parses as a valid `major.minor.patch` version
 /// (with optional `v` / `arkdown v` prefix and optional prerelease suffix) that
 /// is strictly older than `minimum`.
@@ -2552,6 +2615,12 @@ pub trait BuildService: Send + Sync {
     /// or its version cannot be read.
     fn arkdown_version(&self, _toolchain: &ToolchainSettings) -> CoreResult<Option<String>> {
         Ok(None)
+    }
+    /// Describe the global Arkdown install command and target directory for
+    /// user consent without starting npm or any other process.
+    fn arkdown_install_plan(&self, _toolchain: &ToolchainSettings) -> ToolInstallPlan {
+        let npm = resolve_npm_on_path();
+        npm_tool_install_plan(npm.as_deref(), ARKDOWN_NPM_PACKAGE)
     }
     /// Install `@ohos-rs/arkdown` globally via npm, streaming output lines to
     /// `on_log`. Returns the resolved executable path when discoverable.

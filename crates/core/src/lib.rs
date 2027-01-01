@@ -227,11 +227,11 @@ pub use model::{
 pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
 #[cfg(feature = "ide")]
 pub use services::{
-    AppServices, ArkTargetMonitor, BuildService, CompanionService, DapService, DebugServer,
-    DeviceService, EmulatorService, LanguageToolchainService, LogService, LspService,
+    ARKDOWN_NPM_PACKAGE, AppServices, ArkTargetMonitor, BuildService, CompanionService, DapService,
+    DebugServer, DeviceService, EmulatorService, LanguageToolchainService, LogService, LspService,
     MIN_ARKDOWN_VERSION, PreviewService, ProfilerService, ProjectService, RemoteSigner, SdkService,
-    SigningProvider, TerminalLaunch, TerminalService, TerminalTarget, TestService,
-    is_arkdown_version_outdated,
+    SigningProvider, TerminalLaunch, TerminalService, TerminalTarget, TestService, ToolInstallPlan,
+    is_arkdown_version_outdated, npm_tool_install_plan,
 };
 
 #[cfg(all(test, feature = "ide"))]
