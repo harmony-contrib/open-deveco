@@ -2044,6 +2044,23 @@ pub(super) fn record_disk_encoding(
     formats.entry(path.to_owned()).or_default().disk_encoding = Some(encoding);
 }
 
+/// Restore the document encoding of a file recovered from Local History.
+pub(super) fn restore_disk_encoding(
+    s: &mut IdeState,
+    path: &std::path::Path,
+    encoding: FileEncoding,
+) {
+    let effective = encoding_for(s, path);
+    let options = s.formats.entry(path.to_owned()).or_default();
+    options.persisted_encoding = None;
+    options.disk_encoding = Some(encoding);
+    options.encoding_only_dirty = false;
+    if effective != encoding {
+        options.encoding = Some(encoding);
+        options.bom = Some(encoding == FileEncoding::Utf8Bom);
+    }
+}
+
 /// Seed the current disk encoding for documents restored with the project.
 pub(super) fn seed_disk_encodings(s: &mut IdeState) {
     let rules = s.preferences.editor_options.file_encodings.clone();

@@ -674,11 +674,12 @@ impl ProjectDb {
         history::prune(&conn)?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, file_path, timestamp_ms, label, content
-                 FROM local_history
-                 WHERE workspace_root = ?1 AND file_path = ?2
-                   AND NOT EXISTS(SELECT 1 FROM history_details d WHERE d.id = local_history.id AND d.kind <> 0)
-                 ORDER BY timestamp_ms DESC, id DESC",
+                "SELECT h.id, h.file_path, h.timestamp_ms, h.label,
+                        CAST(h.content AS BLOB), COALESCE(d.kind, 0)
+                 FROM local_history h LEFT JOIN history_details d ON d.id = h.id
+                 WHERE h.workspace_root = ?1 AND h.file_path = ?2
+                   AND (COALESCE(d.kind, 0) = 0 OR COALESCE(d.kind, 0) BETWEEN 3 AND 9)
+                 ORDER BY h.timestamp_ms DESC, h.id DESC",
             )
             .map_err(|err| {
                 CoreError::Internal(format!("failed to prepare local history query: {err}"))
@@ -690,8 +691,10 @@ impl ProjectDb {
                 let file_path: String = row.get(1)?;
                 let timestamp_ms: i64 = row.get(2)?;
                 let label: Option<String> = row.get(3)?;
-                let content: String = row.get(4)?;
-                let byte_len = content.len();
+                let bytes: Vec<u8> = row.get(4)?;
+                let (_, encoding) = crate::history::encoding::parse_kind(row.get(5)?);
+                let byte_len = bytes.len();
+                let content = crate::history::encoding::decode_text(&bytes, encoding);
                 Ok(LocalHistoryEntry {
                     id,
                     file_path,

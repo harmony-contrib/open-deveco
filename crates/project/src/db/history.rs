@@ -1,8 +1,11 @@
 //! Existing databases keep their local_history table. Optional metadata is
 //! stored separately, so pre-upgrade file revisions are single text changes.
 use super::*;
-use crate::history::Snapshot;
-use open_deveco_core::history::{Kind, Revision, Timeline};
+use crate::history::{Snapshot, encoding};
+use open_deveco_core::{
+    FileEncoding,
+    history::{Kind, Revision, Timeline},
+};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 
 const RETENTION_KEY: &str = "history.retention_days";
@@ -49,6 +52,7 @@ const METADATA: &str = "SELECT h.id, h.file_path, h.timestamp_ms, h.label, octet
     WHERE h.workspace_root=?1";
 
 fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Revision> {
+    let (kind, encoding) = encoding::parse_kind(row.get::<_, i64>(6)?);
     Ok(Revision {
         id: row.get(0)?,
         path: row.get(1)?,
@@ -56,16 +60,31 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Revision> {
         label: row.get(3)?,
         byte_len: row.get::<_, u32>(4)? as usize,
         change_id: row.get(5)?,
-        kind: match row.get::<_, u8>(6)? {
-            0 => Kind::Text,
-            1 => Kind::Binary,
-            _ => Kind::Directory,
-        },
+        kind,
+        encoding,
         deletion: row.get(7)?,
     })
 }
 
 impl ProjectDb {
+    pub(crate) fn save_local_history_encoded(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &[u8],
+        encoding: FileEncoding,
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        let path = normalize_history_rel_path(relative_path)?;
+        let snapshot = Snapshot {
+            path,
+            kind: Kind::Text,
+            encoding: Some(encoding),
+            bytes: content.to_vec(),
+        };
+        self.record_history(workspace_root, &[snapshot], label, false)
+    }
+
     pub(crate) fn set_history_days(&self, value: u16) -> CoreResult<()> {
         if !(1..=3650).contains(&value) {
             return Err(CoreError::InvalidInput(
@@ -103,10 +122,13 @@ impl ProjectDb {
                     item.path
                 )));
             }
-            let (kind, body) = match item.kind {
-                Kind::Text => (0, ValueRef::Text(&item.bytes)),
-                Kind::Binary => (1, ValueRef::Blob(&item.bytes)),
-                Kind::Directory => (2, ValueRef::Blob(&[])),
+            let code = encoding::kind_code(item.kind, item.encoding);
+            let body = match (item.kind, item.encoding) {
+                (Kind::Text, None | Some(FileEncoding::Utf8 | FileEncoding::Utf8Bom)) => {
+                    ValueRef::Text(&item.bytes)
+                }
+                (Kind::Text, _) | (Kind::Binary, _) => ValueRef::Blob(&item.bytes),
+                (Kind::Directory, _) => ValueRef::Blob(&[]),
             };
             tx.execute("INSERT INTO local_history(workspace_root,file_path,timestamp_ms,label,content) VALUES(?1,?2,?3,?4,?5)",
                 params![workspace,path,now,label,ToSqlOutput::Borrowed(body)]).map_err(db_err)?;
@@ -114,7 +136,7 @@ impl ProjectDb {
             let group = *change.get_or_insert(id);
             tx.execute(
                 "INSERT INTO history_details(id,change_id,kind,deletion) VALUES(?1,?2,?3,?4)",
-                params![id, group, kind, deletion],
+                params![id, group, code, deletion],
             )
             .map_err(db_err)?;
         }
@@ -142,7 +164,8 @@ impl ProjectDb {
                 "{METADATA}
             AND (h.file_path=?2 OR (?3 AND (?2='' OR substr(h.file_path,1,length(?2)+1)=?2||'/')))
             AND (?4='' OR CASE WHEN ?3 THEN instr(lower(h.file_path),lower(?4))
-                WHEN COALESCE(d.kind,0)=0 THEN instr(lower(h.content),lower(?4)) ELSE 0 END > 0)
+                WHEN COALESCE(d.kind,0)=0 OR COALESCE(d.kind,0) IN (3,4)
+                THEN instr(lower(h.content),lower(?4)) ELSE 0 END > 0)
             ORDER BY h.timestamp_ms DESC, h.id DESC"
             ))
             .map_err(db_err)?;

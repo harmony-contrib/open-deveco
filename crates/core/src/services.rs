@@ -1043,6 +1043,40 @@ pub trait ProjectService: Send + Sync {
         })?;
         self.write_project_file(file_path, text)
     }
+    /// Save a tracked document through the project's local-history write
+    /// path so its pre-save bytes are recorded before the file changes.
+    /// Services that only implement the legacy text history API keep working
+    /// for UTF-8 content; byte-aware services override this for every
+    /// encoding.
+    fn write_history_bytes_document(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+    ) -> CoreResult<()> {
+        let relative = crate::path::to_posix_rel_path(Path::new(""), path)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                crate::CoreError::InvalidInput("Expected project-relative file".into())
+            })?;
+        if let Ok(text) = std::str::from_utf8(content) {
+            return self.write_history_document(root, path, text);
+        }
+        self.write_project_file_bytes(&root.join(relative), content)
+    }
+    /// Encoding-aware variant of [`Self::write_history_bytes_document`].
+    /// `encoding` describes the document bytes before the save when the
+    /// service can recover a legacy text encoding; the default falls back to
+    /// automatic byte detection in byte-aware services.
+    fn write_history_encoded_document(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+        _encoding: crate::FileEncoding,
+    ) -> CoreResult<()> {
+        self.write_history_bytes_document(root, path, content)
+    }
     fn prepare_resource(
         &self,
         _root: &Path,
@@ -2037,6 +2071,35 @@ pub trait ProjectService: Send + Sync {
         _label: Option<&str>,
     ) -> CoreResult<()> {
         Ok(())
+    }
+    /// Record raw pre-save document bytes. UTF-8 content delegates to
+    /// `save_local_history`; services that cannot store legacy encodings
+    /// reject the save before the caller writes the file.
+    fn save_local_history_bytes(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &[u8],
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        let text = std::str::from_utf8(content).map_err(|err| {
+            crate::CoreError::InvalidInput(format!(
+                "local history cannot store non-UTF-8 bytes for {relative_path}: {err}"
+            ))
+        })?;
+        self.save_local_history(workspace_root, relative_path, text, label)
+    }
+    /// Encoding-aware byte history snapshot used by byte-aware project
+    /// services and rollback paths.
+    fn save_local_history_encoded(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &[u8],
+        _encoding: crate::FileEncoding,
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        self.save_local_history_bytes(workspace_root, relative_path, content, label)
     }
     fn editorconfig_for_file(&self, _root: &Path, _file: &Path) -> crate::EditorConfigOptions {
         crate::EditorConfigOptions::default()
