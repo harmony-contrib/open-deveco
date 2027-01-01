@@ -853,6 +853,7 @@ mod tests {
                         change_id: if directory { 1 } else { e.id },
                         path: e.file_path.clone(),
                         kind: Kind::Text,
+                        encoding: None,
                         byte_len: e.byte_len,
                         label: e.label.clone(),
                         timestamp_ms: e.timestamp_ms,

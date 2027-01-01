@@ -202,6 +202,20 @@ impl ProjectManager {
     pub fn db_path(&self) -> &Path {
         self.db.db_path()
     }
+
+    fn write_history_encoded_document_impl(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+        encoding: Option<open_deveco_core::FileEncoding>,
+    ) -> CoreResult<()> {
+        let result = history::review::write_encoded(self, root, path, content, encoding);
+        if result.is_ok() && editor_support::is_editorconfig_path(path) {
+            self.editorconfig.invalidate_path(&root.join(path));
+        }
+        result
+    }
 }
 
 fn enforce_vcs_pre_commit_with_service(
@@ -1739,6 +1753,36 @@ impl ProjectService for ProjectManager {
                 log::error!("Failed to save local history for '{relative_path}': {err}");
             })
     }
+    fn save_local_history_bytes(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &[u8],
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        let encoding = history::encoding::document_encoding(content, None).inspect_err(|err| {
+            log::error!("Failed to record local history for '{relative_path}': {err}");
+        })?;
+        self.db
+            .save_local_history_encoded(workspace_root, relative_path, content, encoding, label)
+            .inspect_err(|err| {
+                log::error!("Failed to save local history for '{relative_path}': {err}");
+            })
+    }
+    fn save_local_history_encoded(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &[u8],
+        encoding: open_deveco_core::FileEncoding,
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        self.db
+            .save_local_history_encoded(workspace_root, relative_path, content, encoding, label)
+            .inspect_err(|err| {
+                log::error!("Failed to save local history for '{relative_path}': {err}");
+            })
+    }
     fn editorconfig_for_file(
         &self,
         root: &Path,
@@ -1873,6 +1917,23 @@ impl ProjectService for ProjectManager {
             self.editorconfig.invalidate_path(&root.join(path));
         }
         result
+    }
+    fn write_history_bytes_document(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+    ) -> CoreResult<()> {
+        self.write_history_encoded_document_impl(root, path, content, None)
+    }
+    fn write_history_encoded_document(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: &[u8],
+        encoding: open_deveco_core::FileEncoding,
+    ) -> CoreResult<()> {
+        self.write_history_encoded_document_impl(root, path, content, Some(encoding))
     }
     fn review_local_history(
         &self,

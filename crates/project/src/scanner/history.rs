@@ -1,16 +1,17 @@
 //! Snapshot and restore only workspace-relative entries. Deletions are
 //! grouped by operation rather than reconstructed from unrelated saves.
+pub(crate) mod encoding;
 pub(crate) mod review;
 mod tracker;
 pub(crate) use tracker::Tracker;
 
 use super::{
-    changes::{Change, commit, invalid, io},
+    changes::{BytesChange, commit_bytes_with_history, invalid, io},
     entries, files,
 };
 use crate::ProjectManager;
 use open_deveco_core::{
-    CoreResult,
+    CoreResult, FileEncoding,
     history::{Kind, Preview, Revision},
 };
 use std::{
@@ -28,6 +29,7 @@ const MAX_ENTRIES: usize = 50_000;
 pub(crate) struct Snapshot {
     pub path: String,
     pub kind: Kind,
+    pub encoding: Option<open_deveco_core::FileEncoding>,
     pub bytes: Vec<u8>,
 }
 
@@ -77,6 +79,7 @@ fn snapshot(path: &Path, rel: &Path, remaining: usize) -> CoreResult<Snapshot> {
         return Ok(Snapshot {
             path: name,
             kind: Kind::Directory,
+            encoding: None,
             bytes: vec![],
         });
     }
@@ -100,17 +103,19 @@ fn snapshot(path: &Path, rel: &Path, remaining: usize) -> CoreResult<Snapshot> {
     if bytes.len() != meta.len() as usize {
         return Err(invalid(format!("File changed during backup: {name}")));
     }
-    let kind = if bytes.len() <= 4 * 1024 * 1024
-        && !bytes.contains(&0)
-        && std::str::from_utf8(&bytes).is_ok()
-    {
-        Kind::Text
+    let detected = if bytes.len() <= 4 * 1024 * 1024 {
+        encoding::detect_encoding(&bytes, None)
     } else {
-        Kind::Binary
+        None
+    };
+    let (kind, encoding) = match detected {
+        Some(encoding) => (Kind::Text, Some(encoding)),
+        None => (Kind::Binary, None),
     };
     Ok(Snapshot {
         path: name,
         kind,
+        encoding,
         bytes,
     })
 }
@@ -189,16 +194,31 @@ pub(crate) fn label(
 
 pub(crate) fn preview(project: &ProjectManager, root: &Path, id: i64) -> CoreResult<Preview> {
     let root = entries::directory(root)?;
-    let (revision, body) = project.db.history_bodies(&root, &[id])?.remove(0);
+    let (mut revision, body) = project.db.history_bodies(&root, &[id])?.remove(0);
     let target = entries::resolve(&root, Path::new(&revision.path))?;
     let exists = target.try_exists().map_err(io)?;
     let (text, current) = if revision.kind == Kind::Text {
+        let revision_encoding = revision
+            .encoding
+            .or_else(|| encoding::detect_encoding(&body, Some(FileEncoding::Utf8)));
+        if let Some(encoding) = revision_encoding {
+            revision.encoding = Some(encoding);
+        }
         let current = if exists {
-            Some(files::read_project_file(&target)?)
+            let current_bytes = fs::read(&target).map_err(io)?;
+            let current_encoding = encoding::detect_encoding(&current_bytes, revision_encoding)
+                .ok_or_else(|| invalid(format!("Not a text document: {}", revision.path)))?;
+            Some(encoding::decode_text(
+                &current_bytes,
+                Some(current_encoding),
+            ))
         } else {
             None
         };
-        (Some(String::from_utf8(body).map_err(invalid)?), current)
+        (
+            Some(encoding::decode_text(&body, revision_encoding)),
+            current,
+        )
     } else {
         (None, None)
     };
@@ -227,12 +247,25 @@ pub(crate) fn restore(
         }
         let (entry, bytes) = records.remove(0);
         let target = entries::resolve(&root, Path::new(&entry.path))?;
-        let change = Change {
+        let revision_encoding = entry
+            .encoding
+            .or_else(|| encoding::detect_encoding(&bytes, Some(FileEncoding::Utf8)));
+        let current_bytes = fs::read(&target).map_err(io)?;
+        let current_encoding = encoding::detect_encoding(&current_bytes, revision_encoding)
+            .ok_or_else(|| invalid(format!("Not a text document: {}", entry.path)))?;
+        if encoding::decode_text(&current_bytes, Some(current_encoding)) != current {
+            return Err(invalid(format!(
+                "File changed or not writable: {}",
+                target.display()
+            )));
+        }
+        let change = BytesChange {
             path: target.clone(),
-            original: Some(current.to_owned()),
-            next: String::from_utf8(bytes).map_err(invalid)?,
+            original: Some(current_bytes),
+            next: bytes,
+            original_encoding: Some(current_encoding),
         };
-        commit(project, &root, &[change], "Before restoring local history")?;
+        commit_bytes_with_history(project, &root, &[change], "Before restoring local history")?;
         return Ok(vec![target]);
     }
     publish_missing(&root, &records, || Ok(()))

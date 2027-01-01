@@ -8489,6 +8489,7 @@ name = "open-deveco-project"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "encoding_rs",
  "flate2",
  "globset",
  "ignore",

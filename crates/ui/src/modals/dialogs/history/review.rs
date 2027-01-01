@@ -60,11 +60,16 @@ impl History {
             return;
         }
         if plan.mode == ReviewMode::Rollback {
+            let encodings = plan
+                .files
+                .iter()
+                .map(|item| (plan.root.join(&item.revision.path), item.revision.encoding))
+                .collect::<Vec<_>>();
             self.request(
                 true,
                 move |p, t| p.apply_history_review(&t.root, &plan),
                 move |paths| {
-                    store::history_restored(&paths, None);
+                    store::history_restored_encoded(&paths, None, &encodings);
                     store::close_local_history_modal();
                 },
             );

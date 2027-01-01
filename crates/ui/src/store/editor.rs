@@ -3288,6 +3288,7 @@ fn write_file_inner(
             .get(idx)
             .and_then(|file| history_owner(s, &file.full_path));
         let encoding = super::format::encoding_for(s, &s.files[idx].full_path);
+        let disk_encoding = super::format::disk_encoding_for(s, &s.files[idx].full_path);
         let (full_path, rel_path, saved_snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -3331,32 +3332,18 @@ fn write_file_inner(
                     return;
                 }
             };
-            let (saved_text, res) = if matches!(
-                encoding,
-                open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
-            ) {
-                match String::from_utf8(bytes) {
-                    Ok(text) => {
-                        let res = if let Some((owner, path)) = &tracked {
-                            services
-                                .project
-                                .write_history_document(owner, Path::new(path), &text)
-                        } else {
-                            services
-                                .project
-                                .write_project_file_bytes(&full_path, text.as_bytes())
-                        };
-                        (Some(text), res)
-                    }
-                    Err(error) => (
-                        None,
-                        Err(open_deveco_core::CoreError::Internal(error.to_string())),
-                    ),
-                }
+            let saved_text = std::str::from_utf8(&bytes).ok().map(str::to_owned);
+            let res = if let Some((owner, path)) = &tracked {
+                services.project.write_history_encoded_document(
+                    owner,
+                    Path::new(path),
+                    &bytes,
+                    disk_encoding,
+                )
             } else {
-                let res = std::fs::write(&full_path, bytes)
-                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()));
-                (None, res)
+                services
+                    .project
+                    .write_project_file_bytes(&full_path, &bytes)
             };
             if res.is_ok() && *content == raw_snapshot {
                 file.dirty = false;
@@ -3713,7 +3700,16 @@ pub(crate) fn check_history_targets(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn history_restored(paths: &[PathBuf], backed_up: Option<&str>) {
+    history_restored_encoded(paths, backed_up, &[]);
+}
+
+pub(crate) fn history_restored_encoded(
+    paths: &[PathBuf],
+    backed_up: Option<&str>,
+    encodings: &[(PathBuf, Option<open_deveco_core::FileEncoding>)],
+) {
     if let ([path], Some(before)) = (paths, backed_up) {
         // Never clear edits made after the confirmation.
         state().update(|s| {
@@ -3723,6 +3719,15 @@ pub(crate) fn history_restored(paths: &[PathBuf], backed_up: Option<&str>) {
                 .find(|f| f.full_path == *path && f.dirty && f.content.as_deref() == Some(before))
             {
                 file.dirty = false;
+            }
+        });
+    }
+    if !encodings.is_empty() {
+        state().update(|s| {
+            for (path, encoding) in encodings {
+                if let Some(encoding) = encoding {
+                    super::format::restore_disk_encoding(s, path, *encoding);
+                }
             }
         });
     }
@@ -4061,6 +4066,10 @@ mod tab_tests {
                 .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
         }
         fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn write_project_file_bytes(&self, path: &Path, content: &[u8]) -> CoreResult<()> {
             std::fs::write(path, content)
                 .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
         }
@@ -6718,6 +6727,354 @@ mod tab_tests {
         app.press("id:enc-tab-a")?;
         app.wait_for("Content 中文A\\n")?;
         assert_encoding(&mut app, "UTF-8")?;
+        Ok(())
+    }
+    #[test]
+    fn non_utf8_tracked_saves_use_history_encoding_and_untracked_falls_back() -> Result<(), String>
+    {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{
+            AppServices, CoreResult, FileEncoding, FileEncoding as Encoding, LanguageId,
+            LogRecordLevel, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
+            RecentProjectRecord, ResourceEntry, ToolchainSettings, model::FileEncodingRule,
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+        type HistoryEntry = (PathBuf, Vec<u8>, Vec<u8>, Encoding);
+        type WriteEntry = (PathBuf, Vec<u8>);
+        #[derive(Default)]
+        struct EncodingProject {
+            history: Mutex<Vec<HistoryEntry>>,
+            writes: Mutex<Vec<WriteEntry>>,
+        }
+        impl EncodingProject {
+            fn fail(error: impl ToString) -> open_deveco_core::CoreError {
+                open_deveco_core::CoreError::Internal(error.to_string())
+            }
+        }
+        impl ProjectService for EncodingProject {
+            fn name(&self) -> &'static str {
+                "encoding-history-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "encoding".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+                std::fs::read_to_string(path).map_err(Self::fail)
+            }
+            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+                std::fs::write(path, content).map_err(Self::fail)
+            }
+            fn write_project_file_bytes(&self, path: &Path, content: &[u8]) -> CoreResult<()> {
+                self.writes
+                    .lock()
+                    .unwrap()
+                    .push((path.to_path_buf(), content.to_vec()));
+                std::fs::write(path, content).map_err(Self::fail)
+            }
+            fn write_history_document(
+                &self,
+                root: &Path,
+                path: &Path,
+                content: &str,
+            ) -> CoreResult<()> {
+                let full = root.join(path);
+                let original = std::fs::read(&full).unwrap_or_default();
+                self.history.lock().unwrap().push((
+                    full.clone(),
+                    original,
+                    content.as_bytes().to_vec(),
+                    Encoding::Utf8,
+                ));
+                std::fs::write(&full, content).map_err(Self::fail)
+            }
+            fn write_history_encoded_document(
+                &self,
+                root: &Path,
+                path: &Path,
+                content: &[u8],
+                encoding: Encoding,
+            ) -> CoreResult<()> {
+                let full = root.join(path);
+                let original = std::fs::read(&full).unwrap_or_default();
+                self.history.lock().unwrap().push((
+                    full.clone(),
+                    original,
+                    content.to_vec(),
+                    encoding,
+                ));
+                std::fs::write(&full, content).map_err(Self::fail)
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+                None
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+        }
+        #[derive(Clone)]
+        struct Ctx {
+            root: PathBuf,
+            gbk: PathBuf,
+            utf16: PathBuf,
+            utf8: PathBuf,
+            untracked: PathBuf,
+            gbk_original: Vec<u8>,
+            utf16_original: Vec<u8>,
+            utf8_original: Vec<u8>,
+            project: Arc<EncodingProject>,
+        }
+        static CTX: Mutex<Option<Ctx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+        let project_dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(project_dir.path());
+        let gbk = root.join("gbk.ets");
+        let utf16 = root.join("utf16.ets");
+        let utf8 = root.join("utf8.ets");
+        let untracked = open_deveco_core::path::normalize_workspace_path(outside_dir.path())
+            .join("outside.ets");
+        let gbk_original = b"\xD6\xD0\xCE\xC4\n".to_vec();
+        let mut utf16_original = vec![0xFF, 0xFE];
+        for unit in "中文\n".encode_utf16() {
+            utf16_original.extend_from_slice(&unit.to_le_bytes());
+        }
+        let utf8_original = "中文\n".as_bytes().to_vec();
+        std::fs::write(&gbk, &gbk_original).unwrap();
+        std::fs::write(&utf16, &utf16_original).unwrap();
+        std::fs::write(&utf8, &utf8_original).unwrap();
+        std::fs::write(&untracked, &gbk_original).unwrap();
+        let original_services = app_services();
+        let _restore = Restore(original_services.clone());
+        let project = Arc::new(EncodingProject::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original_services
+        });
+        *CTX.lock().unwrap() = Some(Ctx {
+            root: root.clone(),
+            gbk: gbk.clone(),
+            utf16: utf16.clone(),
+            utf8: utf8.clone(),
+            untracked: untracked.clone(),
+            gbk_original: gbk_original.clone(),
+            utf16_original: utf16_original.clone(),
+            utf8_original: utf8_original.clone(),
+            project,
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    crate::controls::secondary_button("Run Encoding History Check", move || {
+                        let ctx = ctx.clone();
+                        state().update(|s| {
+                            s.screen = AppScreen::Workspace;
+                            s.project.root = ctx.root.clone();
+                            s.project.name = "encoding-history".into();
+                            s.folders.clear();
+                            s.preferences.editor_options.file_encodings = vec![
+                                FileEncodingRule {
+                                    pattern: "gbk.ets".into(),
+                                    encoding: FileEncoding::Gbk,
+                                },
+                                FileEncodingRule {
+                                    pattern: "utf16.ets".into(),
+                                    encoding: FileEncoding::Utf16Le,
+                                },
+                                FileEncodingRule {
+                                    pattern: "utf8.ets".into(),
+                                    encoding: FileEncoding::Utf8,
+                                },
+                                FileEncodingRule {
+                                    pattern: ctx.untracked.to_string_lossy().into_owned(),
+                                    encoding: FileEncoding::Gbk,
+                                },
+                            ];
+                            s.files = vec![
+                                FileEntry {
+                                    full_path: ctx.gbk.clone(),
+                                    path: "gbk.ets".into(),
+                                    display_name: "gbk.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("中文\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                                FileEntry {
+                                    full_path: ctx.utf16.clone(),
+                                    path: "utf16.ets".into(),
+                                    display_name: "utf16.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("中文\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                                FileEntry {
+                                    full_path: ctx.utf8.clone(),
+                                    path: "utf8.ets".into(),
+                                    display_name: "utf8.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("中文\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                                FileEntry {
+                                    full_path: ctx.untracked.clone(),
+                                    path: "outside.ets".into(),
+                                    display_name: "outside.ets".into(),
+                                    language: LanguageId::ArkTs,
+                                    content: Some("中文\n".into()),
+                                    dirty: false,
+                                    pinned: false,
+                                },
+                            ];
+                            s.open_tabs = vec![0, 1, 2, 3];
+                            s.active_file_index = Some(0);
+                            s.formats.clear();
+                            s.groups = Default::default();
+                        });
+                        crate::projects::test_focus_scope();
+                        focus_group(GroupId::PRIMARY);
+                        clear_disk_sync();
+
+                        let gbk_new = encoding_rs::GBK.encode("新中文\n").0.into_owned();
+                        let mut utf16_new = vec![0xFF, 0xFE];
+                        for unit in "新中文\n".encode_utf16() {
+                            utf16_new.extend_from_slice(&unit.to_le_bytes());
+                        }
+                        let utf8_new = "新中文\n".as_bytes().to_vec();
+                        for (idx, expected) in [
+                            (0usize, gbk_new.clone()),
+                            (1usize, utf16_new.clone()),
+                            (2usize, utf8_new.clone()),
+                        ] {
+                            select_file(idx);
+                            update_active_content("新中文\n".into());
+                            save_active_file();
+                            let path = match idx {
+                                0 => &ctx.gbk,
+                                1 => &ctx.utf16,
+                                _ => &ctx.utf8,
+                            };
+                            assert_eq!(std::fs::read(path).unwrap(), expected);
+                        }
+                        select_file(3);
+                        update_active_content("新中文\n".into());
+                        save_active_file();
+                        assert_eq!(std::fs::read(&ctx.untracked).unwrap(), gbk_new);
+
+                        let history = ctx.project.history.lock().unwrap();
+                        assert_eq!(history.len(), 3);
+                        assert_eq!(history[0].0, ctx.gbk);
+                        assert_eq!(history[0].1, ctx.gbk_original);
+                        assert_eq!(history[0].2, gbk_new);
+                        assert_eq!(history[0].3, FileEncoding::Gbk);
+                        assert_eq!(history[1].0, ctx.utf16);
+                        assert_eq!(history[1].1, ctx.utf16_original);
+                        assert_eq!(history[1].2, utf16_new);
+                        assert_eq!(history[1].3, FileEncoding::Utf16Le);
+                        assert_eq!(history[2].0, ctx.utf8);
+                        assert_eq!(history[2].1, ctx.utf8_original);
+                        assert_eq!(history[2].2, utf8_new);
+                        assert_eq!(history[2].3, FileEncoding::Utf8);
+                        let writes = ctx.project.writes.lock().unwrap();
+                        assert_eq!(writes.len(), 1);
+                        assert_eq!(writes[0].0, ctx.untracked);
+                        assert_eq!(writes[0].1, gbk_new);
+                        done.set(true);
+                    })
+                    .test_id("encoding-history-run"),
+                )
+                .child(when(move || done.get(), || text("encoding-history-ok")))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:encoding-history-run")?;
+        app.press("id:encoding-history-run")?;
+        app.wait_for("encoding-history-ok")?;
         Ok(())
     }
 }

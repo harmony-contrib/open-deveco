@@ -1,4 +1,6 @@
 //! Local History is scoped to a physical project root, independent of Git.
+use crate::FileEncoding;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Kind {
     Text,
@@ -13,6 +15,9 @@ pub struct Revision {
     pub change_id: i64,
     pub path: String,
     pub kind: Kind,
+    /// Encoding used to decode text revision bytes. `None` means legacy
+    /// UTF-8 history rows.
+    pub encoding: Option<FileEncoding>,
     pub timestamp_ms: i64,
     pub byte_len: usize,
     pub label: Option<String>,

@@ -264,6 +264,17 @@ impl History {
             return;
         }
         let ids = selected.iter().map(|row| row.id).collect::<Vec<_>>();
+        let encodings = selected
+            .iter()
+            .map(|row| {
+                let encoding = if row.id == preview.revision.id {
+                    preview.revision.encoding
+                } else {
+                    row.encoding
+                };
+                (t.root.join(&row.path), encoding)
+            })
+            .collect::<Vec<_>>();
         let targets = selected
             .iter()
             .map(|row| t.root.join(&row.path))
@@ -286,7 +297,7 @@ impl History {
                 p.restore_local_history(&t.root, &ids, current.as_deref())
             },
             move |paths| {
-                store::history_restored(&paths, dirty.as_deref());
+                store::history_restored_encoded(&paths, dirty.as_deref(), &encodings);
                 store::close_local_history_modal();
             },
         );

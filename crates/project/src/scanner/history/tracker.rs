@@ -179,6 +179,7 @@ impl Cache {
                 }
                 Some(Snapshot {
                     kind: item.kind,
+                    encoding: item.encoding,
                     path: item.path.clone(),
                     bytes: item.bytes.clone(),
                 })

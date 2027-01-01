@@ -2,8 +2,8 @@
 //! supply alternate target paths, earlier contents or stale disk baselines.
 use super::*;
 use open_deveco_core::{
-    ProjectService,
-    history::{Review, ReviewMode},
+    FileEncoding, ProjectService,
+    history::{Kind, Review, ReviewMode},
 };
 use std::collections::BTreeMap;
 
@@ -13,22 +13,39 @@ pub(crate) fn write(
     path: &Path,
     text: &str,
 ) -> CoreResult<()> {
+    write_encoded(project, root, path, text.as_bytes(), None)
+}
+
+pub(crate) fn write_encoded(
+    project: &ProjectManager,
+    root: &Path,
+    path: &Path,
+    content: &[u8],
+    encoding_hint: Option<FileEncoding>,
+) -> CoreResult<()> {
     let root = entries::directory(root)?;
     let path = entries::resolve(&root, path)?;
     let original = if path.try_exists().map_err(io)? {
-        Some(files::read_project_file(&path)?)
+        Some(fs::read(&path).map_err(io)?)
     } else {
         None
     };
-    if original.as_deref() == Some(text) {
+    if original.as_deref() == Some(content) {
         return Ok(());
     }
-    let change = Change {
+    // Resolve the pre-save encoding before writing so unsupported bytes are
+    // reported without modifying the file.
+    let original_encoding = match &original {
+        Some(bytes) => Some(encoding::document_encoding(bytes, encoding_hint)?),
+        None => None,
+    };
+    let change = BytesChange {
         path,
         original,
-        next: text.to_owned(),
+        next: content.to_vec(),
+        original_encoding,
     };
-    commit(project, &root, &[change], "Before save")
+    commit_bytes_with_history(project, &root, &[change], "Before save")
 }
 
 pub(crate) fn prepare(
@@ -96,23 +113,45 @@ pub(crate) fn prepare(
                 revision.path
             )));
         }
+        let mut revision = revision;
+        let revision_encoding = if revision.kind == Kind::Text {
+            Some(
+                revision
+                    .encoding
+                    .or_else(|| encoding::detect_encoding(&bytes, Some(FileEncoding::Utf8)))
+                    .unwrap_or(FileEncoding::Utf8),
+            )
+        } else {
+            None
+        };
         let text = if revision.kind == Kind::Text {
-            Some(String::from_utf8(bytes).map_err(invalid)?)
+            Some(encoding::decode_text(&bytes, revision_encoding))
         } else {
             None
         };
-        let current = if exists {
-            Some(files::read_project_file(&path)?)
+        let current_bytes = if exists {
+            Some(fs::read(&path).map_err(io)?)
         } else {
             None
         };
-        if exists && current == text {
+        if exists && current_bytes.as_deref() == Some(bytes.as_slice()) {
             continue;
         }
+        let current = match (&current_bytes, revision_encoding) {
+            (Some(current), Some(revision_encoding)) => {
+                let current_encoding = encoding::detect_encoding(current, Some(revision_encoding))
+                    .ok_or_else(|| invalid(format!("Not a text document: {}", revision.path)))?;
+                Some(encoding::decode_text(current, Some(current_encoding)))
+            }
+            _ => None,
+        };
         if text.as_ref().is_some_and(|s| s.contains('\0'))
             || current.as_ref().is_some_and(|s| s.contains('\0'))
         {
             return Err(invalid(format!("Not a text document: {}", revision.path)));
+        }
+        if let Some(encoding) = revision_encoding {
+            revision.encoding = Some(encoding);
         }
         if mode == ReviewMode::Rollback && exists && deleted.contains(&revision.path) {
             return Err(invalid(format!(
@@ -120,7 +159,7 @@ pub(crate) fn prepare(
                 revision.path
             )));
         }
-        total += revision.byte_len + current.as_ref().map_or(0, String::len);
+        total += revision.byte_len + current_bytes.as_ref().map_or(0, Vec::len);
         if total > MAX_BYTES {
             return Err(invalid("Review exceeds the history size limit"));
         }
@@ -162,23 +201,65 @@ pub(crate) fn apply(
 ) -> CoreResult<Vec<PathBuf>> {
     check(project, root, review, ReviewMode::Rollback)?;
     let root = &review.root;
-    let mut changes = Vec::new();
+    let mut existing = Vec::new();
     let mut missing = Vec::new();
     for item in &review.files {
         let path = entries::resolve(root, Path::new(&item.revision.path))?;
-        if let (Some(original), Some(next)) = (&item.current, &item.text) {
-            changes.push(Change {
+        if item.revision.kind == Kind::Text && item.exists {
+            if item.current.is_none() || item.text.is_none() {
+                return Err(invalid(format!(
+                    "Not a text document: {}",
+                    item.revision.path
+                )));
+            }
+            existing.push((
                 path,
-                original: Some(original.clone()),
-                next: next.clone(),
-            });
+                item.revision.id,
+                item.revision.encoding,
+                item.current.clone(),
+            ));
         } else {
             missing.push(item.revision.id);
         }
     }
-    let records = project.db.history_records(root, &missing, false)?;
-    let mut paths = publish_missing(root, &records, || {
-        commit(project, root, &changes, "Before rolling back local history")
+    let ids = existing
+        .iter()
+        .map(|(_, id, _, _)| *id)
+        .chain(missing.iter().copied())
+        .collect::<Vec<_>>();
+    let mut by_id = project
+        .db
+        .history_records(root, &ids, false)?
+        .into_iter()
+        .map(|(revision, bytes)| (revision.id, (revision, bytes)))
+        .collect::<BTreeMap<_, _>>();
+    let mut changes = Vec::new();
+    for (path, id, revision_encoding, expected_current) in existing {
+        let (_, next) = by_id
+            .remove(&id)
+            .ok_or_else(|| invalid("History revision is no longer available"))?;
+        let original = fs::read(&path).map_err(io)?;
+        let current_encoding = encoding::detect_encoding(&original, revision_encoding)
+            .ok_or_else(|| invalid(format!("Not a text document: {}", path.display())))?;
+        if Some(encoding::decode_text(&original, Some(current_encoding))) != expected_current {
+            return Err(invalid(format!(
+                "File changed or not writable: {}",
+                path.display()
+            )));
+        }
+        changes.push(BytesChange {
+            path,
+            original: Some(original),
+            next,
+            original_encoding: Some(current_encoding),
+        });
+    }
+    let missing_records = missing
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id))
+        .collect::<Vec<_>>();
+    let mut paths = publish_missing(root, &missing_records, || {
+        commit_bytes_with_history(project, root, &changes, "Before rolling back local history")
     })?;
     paths.extend(changes.into_iter().map(|c| c.path));
     Ok(paths)

@@ -2,7 +2,7 @@
 
 - **路径**：[../crates/project/](../crates/project/)
 - **定位**：实现 `ProjectService` Trait，负责鸿蒙工程识别与多模板脚手架创建、目录树安全读写、`$r()` 资源索引、结构大纲提取、工作区全文检索、OHPM 仓库检索与多作用域 `oh-package.json5` 依赖管理、SQLite 持久化（最近项目、设置与本地历史记录）、系统 `git` CLI 隔离封装、工具链自动探测与磁盘监听。
-- **关键依赖**：`open-deveco-core`、`rusqlite`（`bundled`）、`json5`、`serde`、`serde_json`、`ureq`（`rustls`）、`notify`、`dirs`、`log`。
+- **关键依赖**：`open-deveco-core`、`rusqlite`（`bundled`）、`json5`、`serde`、`serde_json`、`ureq`（`rustls`）、`notify`、`dirs`、`encoding_rs`、`log`。
 
 ---
 
@@ -49,6 +49,7 @@
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
 - **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。`create_project_with_progress` 接受 `TaskContext` 检查取消；根目录创建后由 RAII 守卫保护，任意写入或校验失败都会删除不完整的工程目录，避免残留空目录阻塞重试。
+- **本地历史编码**：`ProjectService::write_history_bytes_document`、`write_history_encoded_document`、`save_local_history_bytes` 与 `save_local_history_encoded` 为 UTF-8、GBK/GB18030、UTF-16 LE/BE、ISO-8859-1 等文档统一记录保存前的原始字节与编码。历史修订的 `encoding` 用于解码预览与恢复；字节级回滚在替换现有文件前先写入“Before save / Before restoring local history”快照，并校验磁盘字节与编码。历史存储将编码写入 `history_details.kind`（0 为旧 UTF-8 文本、1 为二进制、2 为目录、3–9 为对应编码的文本），旧数据库无需迁移。
 - **目录对比与同步**：`compare_directories` 递归读取两侧目录，按相对路径比较内容并返回仅左/仅右/修改/相同状态；`sync_comparison_entry` 复制文件或目录树到另一侧并创建缺失父目录；`write_compare_file` 为对比编辑器写回文件，保留普通 `write_project_file` 的日志与错误处理。`ProjectService::write_project_file_bytes` 写入原始字节（例如 UTF-8 BOM 或旧编码内容）；默认实现只接受合法 UTF-8 并委托 `write_project_file`，`ProjectManager` 与文件服务直接写入字节并沿用编辑器配置失效与错误日志。
 - `search_workspace` 在磁盘上按相对路径排序检索。`WorkspaceSearchOptions::lexical_scope` 通过 `ProjectManager::attach_syntax` 注入的 `SyntaxService::lexical_ranges` 过滤注释与字符串字面量；未附加语法服务或文件语言无支持时按普通代码处理，且 `Anywhere` 不触发语法解析。搜索、复制行、替换预览与实际替换共用同一过滤条件，未保存缓冲区使用缓冲区文本分类。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。文件开头的 UTF-8 BOM 不计入列号，CR、LF、CRLF 都表示一次换行。替换沿用原文的字节区间，保留文件开头的 BOM 和未匹配的换行符。
 - 搜索结果以短摘要展示。右键“复制当前行”时，`workspace_search_line` 优先核对尚未保存的编辑器内容，否则重新读取对应文件。保留原行缩进、制表符和尾随空白，排除换行与文件开头的 BOM。若原位置已无对应匹配，则提示重新搜索并保留剪贴板内容。

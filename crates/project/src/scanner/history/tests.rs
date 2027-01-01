@@ -1,5 +1,5 @@
 use super::*;
-use open_deveco_core::ProjectService;
+use open_deveco_core::{FileEncoding, ProjectService, history::ReviewMode};
 
 fn fixture() -> (tempfile::TempDir, ProjectManager, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
@@ -478,4 +478,116 @@ fn history_review_preserves_utf8_bom_content_and_restores_marker() {
     assert_eq!(review.files[0].current.as_deref(), Some("beta\n"));
     p.apply_history_review(&root, &review).unwrap();
     assert_eq!(fs::read(&path).unwrap(), bom_bytes);
+}
+
+fn utf16le_bom(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+fn gbk_bytes(text: &str) -> Vec<u8> {
+    let (bytes, _, had_errors) = encoding_rs::GBK.encode(text);
+    assert!(!had_errors, "test text must encode as GBK");
+    bytes.into_owned()
+}
+
+#[test]
+fn encoded_saves_record_pre_save_bytes_and_local_history_restore_preserves_encoding() {
+    let (_tmp, p, root) = fixture();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let cases = [
+        (
+            "src/utf8.ets",
+            "旧版本\n".as_bytes().to_vec(),
+            "新版本\n".as_bytes().to_vec(),
+            "旧版本\n",
+            "新版本\n",
+            FileEncoding::Utf8,
+            None,
+        ),
+        (
+            "src/gbk.ets",
+            gbk_bytes("中文\n"),
+            gbk_bytes("新中文\n"),
+            "中文\n",
+            "新中文\n",
+            FileEncoding::Gbk,
+            Some(FileEncoding::Gbk),
+        ),
+        (
+            "src/utf16.ets",
+            utf16le_bom("中文\n"),
+            utf16le_bom("新中文\n"),
+            "中文\n",
+            "新中文\n",
+            FileEncoding::Utf16Le,
+            None,
+        ),
+    ];
+    for (index, (rel, original, saved, original_text, saved_text, encoding, hint)) in
+        cases.into_iter().enumerate()
+    {
+        let path = root.join(rel);
+        fs::write(&path, &original).unwrap();
+        match hint {
+            Some(hint) => p
+                .write_history_encoded_document(&root, Path::new(rel), &saved, hint)
+                .unwrap(),
+            None => p
+                .write_history_bytes_document(&root, Path::new(rel), &saved)
+                .unwrap(),
+        }
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        let timeline = p.local_history_timeline(&root, rel, false, "").unwrap();
+        assert_eq!(timeline.revisions.len(), 1, "{rel}");
+        let revision = &timeline.revisions[0];
+        assert_eq!(revision.kind, Kind::Text, "{rel}");
+        assert_eq!(revision.encoding, Some(encoding), "{rel}");
+        let preview = p.preview_local_history(&root, revision.id).unwrap();
+        assert_eq!(preview.text.as_deref(), Some(original_text), "{rel}");
+        assert_eq!(preview.current.as_deref(), Some(saved_text), "{rel}");
+
+        if index % 2 == 0 {
+            let plan = p
+                .review_local_history(&root, rel, false, revision.id, ReviewMode::Rollback)
+                .unwrap();
+            assert_eq!(plan.files.len(), 1, "{rel}");
+            assert_eq!(plan.files[0].text.as_deref(), Some(original_text), "{rel}");
+            assert_eq!(plan.files[0].current.as_deref(), Some(saved_text), "{rel}");
+            p.apply_history_review(&root, &plan).unwrap();
+        } else {
+            let expected = preview.current.as_deref().unwrap();
+            p.restore_local_history(&root, &[revision.id], Some(expected))
+                .unwrap();
+        }
+        assert_eq!(fs::read(&path).unwrap(), original, "{rel}");
+    }
+}
+
+#[test]
+fn iso_8859_1_history_preview_and_restore_keep_latin1_bytes() {
+    let (_tmp, p, root) = fixture();
+    let rel = "notes.txt";
+    let path = root.join(rel);
+    let original = b"caf\xE9\n".to_vec();
+    let saved = b"caf\xE9 r\xE9sum\xE9\n".to_vec();
+    fs::write(&path, &original).unwrap();
+    p.write_history_encoded_document(&root, Path::new(rel), &saved, FileEncoding::Iso88591)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let revision = p
+        .local_history_timeline(&root, rel, false, "")
+        .unwrap()
+        .revisions
+        .remove(0);
+    assert_eq!(revision.encoding, Some(FileEncoding::Iso88591));
+    let preview = p.preview_local_history(&root, revision.id).unwrap();
+    assert_eq!(preview.text.as_deref(), Some("café\n"));
+    assert_eq!(preview.current.as_deref(), Some("café résumé\n"));
+    p.restore_local_history(&root, &[revision.id], preview.current.as_deref())
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
 }
