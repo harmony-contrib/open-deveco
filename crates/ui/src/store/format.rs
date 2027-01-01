@@ -111,38 +111,116 @@ fn editorconfig_for(s: &IdeState, f: &FileEntry) -> open_deveco_core::EditorConf
         .editorconfig_for_file(root, &f.full_path)
 }
 
-/// Apply the first matching per-file/directory encoding rule. Patterns are
-/// workspace-relative paths, directory prefixes, `*.ext` suffixes or absolute paths.
+/// Normalize user-entered encoding rule paths to forward slashes and fold the
+/// Windows drive letter so absolute rules compare consistently with paths.
+fn normalize_slashes(raw: &str) -> String {
+    let mut normalized = raw.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let mut chars = normalized.chars();
+        if let Some(first) = chars.next() {
+            normalized = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+        }
+    }
+    normalized
+}
+
+/// Clean a project-relative path or rule. Parent traversal cannot be resolved
+/// safely against a project root, so such rules and paths never match.
+fn clean_relative(raw: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in raw.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            _ => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn is_absolute_pattern(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    pattern.starts_with('/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/')
+}
+
+fn has_wildcard(pattern: &str) -> bool {
+    pattern.contains(['*', '?'])
+}
+
+fn glob_matches(pattern: &str, candidate: &str) -> bool {
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(false)
+        .build()
+        .is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
+}
+
+/// Match a file path or a directory prefix from the project root (or from the
+/// filesystem root for absolute rules). A trailing slash is accepted.
+fn matches_path_or_dir(candidate: &str, pattern: &str) -> bool {
+    let base = pattern.trim_end_matches('/');
+    if base.is_empty() {
+        return candidate.starts_with('/');
+    }
+    candidate == base
+        || candidate
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Apply the first matching encoding rule. Relative rules only match paths
+/// under the project root, as exact paths or directory prefixes; leading `./`,
+/// trailing slashes and slash direction are normalized. Absolute rules match
+/// the full path. Explicit wildcards (`*.ext`, `*`, `?`) keep matching across
+/// nested directories.
 pub(crate) fn encoding_rule_for(
     rules: &[open_deveco_core::model::FileEncodingRule],
     root: &std::path::Path,
     path: &std::path::Path,
 ) -> Option<FileEncoding> {
-    let relative = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let full = path.to_string_lossy().replace('\\', "/");
+    let full = normalize_slashes(&path.to_string_lossy());
+    let relative = (!root.as_os_str().is_empty())
+        .then(|| path.strip_prefix(root).ok())
+        .flatten()
+        .and_then(|relative| clean_relative(&normalize_slashes(&relative.to_string_lossy())));
     for rule in rules {
-        let pattern = rule.pattern.trim().replace('\\', "/");
+        let pattern = normalize_slashes(rule.pattern.trim());
         if pattern.is_empty() {
             continue;
         }
-        let matched = if let Some(suffix) = pattern.strip_prefix("*.") {
+        let absolute = is_absolute_pattern(&pattern);
+        let pattern = if absolute {
+            pattern
+        } else {
+            let Some(cleaned) = clean_relative(&pattern) else {
+                continue;
+            };
+            cleaned
+        };
+        let candidate = if absolute {
+            full.as_str()
+        } else {
+            let Some(relative) = relative.as_deref() else {
+                continue;
+            };
+            relative
+        };
+        let matched = if !absolute
+            && let Some(suffix) = pattern.strip_prefix("*.")
+            && !suffix.is_empty()
+            && !suffix.contains(['.', '/', '*', '?', '[', '{'])
+        {
             path.extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(suffix))
-        } else if let Some(prefix) = pattern.strip_suffix("/*") {
-            relative == prefix
-                || relative.starts_with(&format!("{prefix}/"))
-                || full.starts_with(&format!("{prefix}/"))
-        } else if pattern.starts_with('/') || pattern.contains(":/") {
-            full == pattern || full.starts_with(&format!("{pattern}/"))
+        } else if has_wildcard(&pattern) {
+            glob_matches(&pattern, candidate)
         } else {
-            relative == pattern
-                || relative.starts_with(&format!("{pattern}/"))
-                || relative.ends_with(&format!("/{pattern}"))
+            matches_path_or_dir(candidate, &pattern)
         };
         if matched {
             return Some(rule.encoding);
@@ -2227,46 +2305,232 @@ mod encoding_rule_tests {
     use super::*;
     use open_deveco_core::model::FileEncodingRule;
 
+    fn rule(pattern: &str, encoding: FileEncoding) -> FileEncodingRule {
+        FileEncodingRule {
+            pattern: pattern.into(),
+            encoding,
+        }
+    }
+
     #[test]
-    fn file_encoding_rules_match_extensions_directories_and_files_in_order() {
+    fn exact_relative_rules_only_match_from_the_project_root() {
         let root = std::path::Path::new("/workspace");
-        let rules = vec![
-            FileEncodingRule {
-                pattern: "*.log".into(),
-                encoding: FileEncoding::Gbk,
-            },
-            FileEncodingRule {
-                pattern: "legacy".into(),
-                encoding: FileEncoding::Utf16Le,
-            },
-            FileEncodingRule {
-                pattern: "/workspace/notes/readme.txt".into(),
-                encoding: FileEncoding::Iso88591,
-            },
-        ];
+        let rules = vec![rule("entry/src/Main.ets", FileEncoding::Gbk)];
         assert_eq!(
-            encoding_rule_for(&rules, root, std::path::Path::new("/workspace/a/b/app.log")),
+            encoding_rule_for(
+                &rules,
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
             Some(FileEncoding::Gbk)
         );
         assert_eq!(
             encoding_rule_for(
                 &rules,
                 root,
-                std::path::Path::new("/workspace/legacy/x.txt")
+                std::path::Path::new("/workspace/other/entry/src/Main.ets")
             ),
-            Some(FileEncoding::Utf16Le)
+            None
+        );
+        // Normalized spellings address the same root-relative file.
+        assert_eq!(
+            encoding_rule_for(
+                &[rule("./entry\\src\\Main.ets", FileEncoding::Gbk)],
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Gbk)
         );
         assert_eq!(
             encoding_rule_for(
                 &rules,
                 root,
-                std::path::Path::new("/workspace/notes/readme.txt")
+                std::path::Path::new("/external/entry/src/Main.ets")
+            ),
+            None
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &rules,
+                std::path::Path::new(""),
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn directory_prefix_rules_only_match_from_the_project_root() {
+        let root = std::path::Path::new("/workspace");
+        let rules = vec![
+            rule("entry/src", FileEncoding::Utf16Le),
+            rule("legacy/*", FileEncoding::Iso88591),
+        ];
+        for matched in [
+            "/workspace/entry/src/Main.ets",
+            "/workspace/entry/src/sub/Other.ets",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&rules, root, std::path::Path::new(matched)),
+                Some(FileEncoding::Utf16Le),
+                "{matched}"
+            );
+        }
+        for unmatched in [
+            "/workspace/other/entry/src/Main.ets",
+            "/workspace/other/entry/src",
+            "/workspace/entry/src2/Main.ets",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&rules, root, std::path::Path::new(unmatched)),
+                None,
+                "{unmatched}"
+            );
+        }
+        assert_eq!(
+            encoding_rule_for(
+                &rules,
+                root,
+                std::path::Path::new("/workspace/legacy/a.txt")
             ),
             Some(FileEncoding::Iso88591)
         );
         assert_eq!(
-            encoding_rule_for(&rules, root, std::path::Path::new("/workspace/other.txt")),
+            encoding_rule_for(
+                &rules,
+                root,
+                std::path::Path::new("/workspace/other/legacy/a.txt")
+            ),
             None
+        );
+        // A trailing slash is accepted as the same directory prefix.
+        assert_eq!(
+            encoding_rule_for(
+                &[rule("entry/src/", FileEncoding::Utf16Le)],
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Utf16Le)
+        );
+    }
+
+    #[test]
+    fn absolute_rules_match_files_and_directories_on_the_full_path() {
+        let root = std::path::Path::new("/workspace");
+        let file_rules = vec![rule("/workspace/entry/src/Main.ets", FileEncoding::Gbk)];
+        assert_eq!(
+            encoding_rule_for(
+                &file_rules,
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Gbk)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &file_rules,
+                root,
+                std::path::Path::new("/workspace/other/entry/src/Main.ets")
+            ),
+            None
+        );
+        let dir_rules = vec![rule("/workspace/entry/src", FileEncoding::Utf16Le)];
+        assert_eq!(
+            encoding_rule_for(
+                &dir_rules,
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Utf16Le)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &dir_rules,
+                root,
+                std::path::Path::new("/workspace/other/entry/src/Main.ets")
+            ),
+            None
+        );
+        // Absolute rules also apply to files outside the current project.
+        let outside = vec![rule("/external/entry/src/Main.ets", FileEncoding::Iso88591)];
+        assert_eq!(
+            encoding_rule_for(
+                &outside,
+                root,
+                std::path::Path::new("/external/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Iso88591)
+        );
+    }
+
+    #[test]
+    fn wildcard_rules_keep_matching_nested_files() {
+        let root = std::path::Path::new("/workspace");
+        let rules = vec![rule("*.ets", FileEncoding::Gbk)];
+        for matched in [
+            "/workspace/Main.ets",
+            "/workspace/entry/src/Main.ets",
+            "/workspace/other/entry/src/Main.ets",
+            "/workspace/entry/src/Main.ETS",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&rules, root, std::path::Path::new(matched)),
+                Some(FileEncoding::Gbk),
+                "{matched}"
+            );
+        }
+        for unmatched in [
+            "/workspace/Main.ets.bak",
+            "/workspace/Main.ts",
+            "/workspace/ets",
+        ] {
+            assert_eq!(
+                encoding_rule_for(&rules, root, std::path::Path::new(unmatched)),
+                None,
+                "{unmatched}"
+            );
+        }
+        let scoped = vec![rule("entry/src/*.ets", FileEncoding::Utf16Le)];
+        assert_eq!(
+            encoding_rule_for(
+                &scoped,
+                root,
+                std::path::Path::new("/workspace/entry/src/Main.ets")
+            ),
+            Some(FileEncoding::Utf16Le)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &scoped,
+                root,
+                std::path::Path::new("/workspace/other/entry/src/Main.ets")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn rules_preserve_order_and_skip_invalid_patterns() {
+        let root = std::path::Path::new("/workspace");
+        let file = std::path::Path::new("/workspace/entry/src/Main.ets");
+        let rules = vec![
+            rule("   ", FileEncoding::Gb18030),
+            rule("../entry/src/Main.ets", FileEncoding::Gb18030),
+            rule("entry/[*.ets", FileEncoding::Gb18030),
+            rule("entry/src/Main.ets", FileEncoding::Utf16Le),
+            rule("*.ets", FileEncoding::Gbk),
+        ];
+        assert_eq!(
+            encoding_rule_for(&rules, root, file),
+            Some(FileEncoding::Utf16Le)
+        );
+        let reversed = vec![
+            rule("*.ets", FileEncoding::Gbk),
+            rule("entry/src/Main.ets", FileEncoding::Utf16Le),
+        ];
+        assert_eq!(
+            encoding_rule_for(&reversed, root, file),
+            Some(FileEncoding::Gbk)
         );
     }
 }

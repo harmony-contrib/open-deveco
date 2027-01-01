@@ -8597,6 +8597,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "encoding_rs",
+ "globset",
  "imara-diff",
  "log",
  "lucide-static-svg",
