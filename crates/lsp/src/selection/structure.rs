@@ -317,10 +317,7 @@ mod tests {
             ]
         );
         for item in &items {
-            let needle = match item.symbol.name.as_str() {
-                "build" => "build",
-                name => name,
-            };
+            let needle = item.symbol.name.as_str();
             assert_eq!(
                 item.selection,
                 position_at(text, text.find(needle).unwrap()),
