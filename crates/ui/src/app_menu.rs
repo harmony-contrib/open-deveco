@@ -1721,6 +1721,11 @@ fn window_menu(
             store::change_splitter_orientation,
         ));
         items.push(action_if(split, "editor.close_split", store::close_split));
+        items.push(action_if(
+            split,
+            "editor.close_split_all",
+            store::close_split_all,
+        ));
         items.push(editor_maximize_item());
         items.push(editor_stretch_menu(stretch));
     }
@@ -1753,6 +1758,7 @@ fn window_menu(
                 store::change_splitter_orientation,
             ),
             action_if(split, "editor.close_split", store::close_split),
+            action_if(split, "editor.close_split_all", store::close_split_all),
             editor_maximize_item(),
             editor_stretch_menu(stretch),
             Item::separator(),

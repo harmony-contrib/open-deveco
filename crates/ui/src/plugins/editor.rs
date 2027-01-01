@@ -939,6 +939,26 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
                 store::change_splitter_orientation();
             },
         ));
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("editor.close_split"),
+            editor_shortcut("editor.close_split"),
+            store::editor_group_count() <= 1,
+            move || {
+                editor.focused();
+                store::close_split();
+            },
+        ));
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("editor.close_split_all"),
+            editor_shortcut("editor.close_split_all"),
+            store::editor_group_count() <= 1,
+            move || {
+                editor.focused();
+                store::close_split_all();
+            },
+        ));
         items.push(open_in_floating_submenu(idx));
         items.push(local_history_floating_submenu(idx));
         if let Some(vcs_menu) = crate::plugins::vcs::file_floating_menu(idx) {
