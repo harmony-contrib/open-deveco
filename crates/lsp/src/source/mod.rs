@@ -353,7 +353,30 @@ impl Model {
                         range(x.callee.span()),
                         text[range(x.callee.span())].to_owned(),
                     ));
-                    out.ui.push(range(span));
+                    // ArkUI chain expressions are visited as CallExpressions whose
+                    // spans cover only their argument list (`.onClick(...)` stores
+                    // `(() => { ... })`). They are not standalone components, and
+                    // calls inside arrow callbacks are imperative, not UI nodes.
+                    let nodes = semantic.nodes();
+                    let ui_call = match nodes.parent_kind(x.node_id.get()) {
+                        AstKind::ArkUIComponentExpression(component) => {
+                            component.children.iter().any(|child| {
+                                matches!(
+                                    child,
+                                    oxc_ast::ast::ArkUIChild::Expression(expression)
+                                        if expression.span() == x.span
+                                )
+                            })
+                        }
+                        AstKind::ExpressionStatement(_) => !nodes
+                            .ancestor_kinds(x.node_id.get())
+                            .take_while(|kind| !matches!(kind, AstKind::Function(_)))
+                            .any(|kind| matches!(kind, AstKind::ArrowFunctionExpression(_))),
+                        _ => false,
+                    };
+                    if ui_call {
+                        out.ui.push(range(span));
+                    }
                 }
                 AstKind::ArkUIComponentExpression(_) => out.ui.push(range(span)),
                 AstKind::ExpressionStatement(_) => out.expressions.push(range(span)),

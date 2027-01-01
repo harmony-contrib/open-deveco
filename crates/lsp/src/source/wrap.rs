@@ -263,15 +263,34 @@ pub(crate) fn apply_wrap(
             {
                 return Err(invalid("Builder already exists"));
             }
+            if target.start < owner.body.start || target.end > owner.body.end {
+                return Err(invalid(
+                    "Wrap with @Builder requires a component inside its owner",
+                ));
+            }
             let inner = text[target.start..target.end]
                 .lines()
                 .map(|line| format!("{base}    {line}"))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let call = format!("this.{name}()");
             let mut after = text.to_owned();
-            after.replace_range(target.clone(), &format!("this.{name}()"));
+            after.replace_range(target.clone(), &call);
+            // The replacement shifts the component's closing brace; derive the
+            // insertion point from the post-replacement source instead of the
+            // stale pre-edit range.
+            let body_end = owner
+                .body
+                .end
+                .checked_sub(target.len())
+                .and_then(|end| end.checked_add(call.len()))
+                .ok_or_else(|| invalid("Unable to locate the component body after replacement"))?;
+            let insert_at = body_end
+                .checked_sub(1)
+                .filter(|&at| at <= after.len() && after.is_char_boundary(at))
+                .ok_or_else(|| invalid("Unable to insert @Builder inside the component body"))?;
             after.insert_str(
-                owner.body.end - 1,
+                insert_at,
                 &format!("\n  @Builder\n  {name}() {{\n{inner}\n  }}\n"),
             );
             return Ok(after);
@@ -366,12 +385,138 @@ pub(crate) fn remove_wrap(_file: &Path, text: &str, sel: Range<usize>) -> CoreRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use open_deveco_core::{LanguageId, TextPosition, TextRange};
 
     const PAGE: &str = "@Entry\n@Component\nstruct Index {\n  build() {\n    Column() {\n      Text('hi')\n    }\n  }\n}\n";
+
+    const DEVECO_INDEX: &str = r#"@Entry
+@Component
+struct Index {
+  @State message: string = 'Hello World';
+  @State count: number = 0;
+
+  build() {
+    Column() {
+      Text(this.message)
+        .onClick(() => {
+          this.message = 'Welcome';
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+          this.count += 6;
+          this.count += 7;
+        })
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .width('100%')
+        .height('100%')
+    }
+  }
+}
+"#;
+
+    const CHINESE_INDEX: &str = r#"@Entry
+@Component
+struct Index {
+  @State message: string = '你好，世界';
+  @State count: number = 0;
+
+  build() {
+    Column() {
+      Text(this.message)
+        .onClick(() => {
+          this.message = '欢迎使用';
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+          this.count += 1;
+        })
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .width('100%')
+        .height('100%')
+    }
+  }
+}
+// 中文尾部注释：提取构建器方法时，预览范围和实际插入位置都应保持在当前组件内部，不能跨越组件结尾；同时保留非ASCII文本的字节边界与原始注释内容不变。
+// 复验中文模板：光标位于 onClick 回调内部时，后台请求应正常完成，不记录字符边界断言失败。
+"#;
+
+    const SHORT_INDEX: &str = r#"@Entry
+@Component
+struct Index {
+  build() {
+    Column() {
+      Text()
+    }
+  }
+}
+"#;
 
     fn at(text: &str, part: &str) -> Range<usize> {
         let start = text.find(part).unwrap();
         start..start + part.len()
+    }
+
+    fn caret(text: &str, line: u32, column: u32) -> Range<usize> {
+        let pos = TextPosition {
+            line: line - 1,
+            column: column - 1,
+        };
+        let range = TextRange {
+            start: pos,
+            end: pos,
+        };
+        let byte = TextRange::byte_ranges(text, [range]).unwrap()[0].start;
+        byte..byte
+    }
+
+    fn assert_parses(text: &str) {
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::ets()).parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{:?}\n{text}",
+            parsed.diagnostics
+        );
+    }
+
+    fn assert_builder_inside_index(after: &str, body_needles: &[&str]) {
+        assert_parses(after);
+        let model = Model::parse(Path::new("Index.ets"), after);
+        let index = model
+            .types
+            .iter()
+            .find(|t| &after[t.name.clone()] == "Index")
+            .expect("Index component");
+        let builder = model
+            .methods
+            .iter()
+            .find(|m| &after[m.name.clone()] == "WrappedContent")
+            .expect("WrappedContent builder");
+        assert!(
+            contains(&index.body, builder.name.start),
+            "builder outside Index: {after}"
+        );
+        assert!(after[builder.full.clone()].contains("@Builder"));
+        let body = builder.body.clone().expect("builder body");
+        for needle in body_needles {
+            assert!(after[body.clone()].contains(needle), "{needle}: {after}");
+        }
+        let build = model
+            .methods
+            .iter()
+            .find(|m| &after[m.name.clone()] == "build")
+            .expect("build method");
+        let build_body = build.body.clone().expect("build body");
+        assert!(
+            after[build_body].contains("this.WrappedContent()"),
+            "{after}"
+        );
+        assert!(!after.contains(".onClickthis."), "{after}");
     }
 
     #[test]
@@ -429,6 +574,107 @@ mod tests {
         assert!(
             out.contains("Row() {\n        Text('hi')\n      }"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn caret_inside_onclick_extracts_builder_inside_the_owning_component() {
+        let file = Path::new("Index.ets");
+        for (source, message) in [
+            (DEVECO_INDEX, "this.message = 'Welcome'"),
+            (CHINESE_INDEX, "this.message = '欢迎使用'"),
+        ] {
+            for (line, column) in [(17, 16), (11, 5)] {
+                let selected = caret(source, line, column);
+                let out = apply_wrap(file, source, selected, "@Builder").unwrap();
+                assert_builder_inside_index(&out, &["Text(this.message)", ".onClick", message]);
+            }
+        }
+        let selected = caret(CHINESE_INDEX, 17, 16);
+        let out = apply_wrap(file, CHINESE_INDEX, selected, "@Builder").unwrap();
+        for comment in CHINESE_INDEX.lines().filter(|line| line.starts_with("// ")) {
+            assert!(out.contains(comment), "{out}");
+        }
+    }
+
+    #[test]
+    fn code_action_preview_range_and_builder_extraction_follow_the_caret() {
+        let file = Path::new("Index.ets");
+        for (line, column) in [(17, 16), (11, 5)] {
+            let range = TextRange {
+                start: TextPosition {
+                    line: line - 1,
+                    column: column - 1,
+                },
+                end: TextPosition {
+                    line: line - 1,
+                    column: column - 1,
+                },
+            };
+            let actions = crate::oxc_engine::code_actions_local(
+                file,
+                LanguageId::ArkTs,
+                CHINESE_INDEX,
+                range,
+                &[],
+            );
+            let action = actions
+                .iter()
+                .find(|action| action.title == "Wrap With @Builder")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing @Builder action at {line}:{column}: {:?}",
+                        actions.iter().map(|a| &a.title).collect::<Vec<_>>()
+                    )
+                });
+            let edit = action.edit.as_ref().unwrap();
+            assert_eq!(edit.file_edits.len(), 1);
+            let file_edit = &edit.file_edits[0];
+            assert_eq!(file_edit.file, file);
+            let text_edit = &file_edit.edits[0];
+            assert_eq!(text_edit.range.start, TextPosition::default());
+            assert_eq!(
+                text_edit.range.end,
+                crate::text::position_at(CHINESE_INDEX, CHINESE_INDEX.len())
+            );
+            assert_builder_inside_index(
+                &text_edit.new_text,
+                &[
+                    "Text(this.message)",
+                    ".onClick",
+                    "this.message = '欢迎使用'",
+                ],
+            );
+            for action in actions
+                .iter()
+                .filter(|action| action.title.starts_with("Wrap With "))
+            {
+                let after = &action.edit.as_ref().unwrap().file_edits[0].edits[0].new_text;
+                assert_parses(after);
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_with_builder_recomputes_offsets_for_short_and_long_components() {
+        let file = Path::new("Index.ets");
+        let short = apply_wrap(file, SHORT_INDEX, caret(SHORT_INDEX, 6, 8), "@Builder").unwrap();
+        assert_builder_inside_index(&short, &["Text()"]);
+
+        let long = apply_wrap(
+            file,
+            CHINESE_INDEX,
+            caret(CHINESE_INDEX, 17, 16),
+            "@Builder",
+        )
+        .unwrap();
+        assert_builder_inside_index(
+            &long,
+            &[
+                "Text(this.message)",
+                ".onClick",
+                "this.message = '欢迎使用'",
+            ],
         );
     }
 }

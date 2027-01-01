@@ -8610,6 +8610,7 @@ dependencies = [
  "nsh-testing",
  "onig",
  "open-deveco-core",
+ "open-deveco-lsp",
  "open-deveco-syntax",
  "regex",
  "resvg 0.49.0",
