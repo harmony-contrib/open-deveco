@@ -1,9 +1,10 @@
 //! Transient File Structure popup for jumping to the active document's symbols.
 use crate::controls::{
-    button, item_background, modal_layer, modal_shell, option_checkbox, popup_key,
+    button, item_background, lucide_icon, modal_layer, modal_shell, option_checkbox, popup_key,
     secondary_button, semantic_icon, text_field,
 };
 use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
 use crate::store::{self, structure::Row};
 use nsh_base::theme;
 use nsh_core::LineHeight;
@@ -27,6 +28,7 @@ fn symbol_row(value: ReadSignal<Row>, position: ReadSignal<usize>) -> impl IntoE
     let at = item.selection;
     let depth = item.symbol.depth;
     let active = move || store::structure::popup_selected() == position.get();
+    let expanded = move || value.with(|row| row.expanded);
     let display_name = code_label
         .as_ref()
         .map(|label| label.text())
@@ -102,15 +104,55 @@ fn symbol_row(value: ReadSignal<Row>, position: ReadSignal<usize>) -> impl IntoE
                 })
                 .into_element()
         });
+    let chevron = view()
+        .w(px(16.))
+        .h(px(20.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(when(
+            move || expanded().is_some(),
+            move || {
+                button()
+                    .test_id(&format!("file-structure-toggle-{index}"))
+                    .accessibility_label(tr("source.expand"))
+                    .expanded(expanded)
+                    .on_press(move || {
+                        let open = expanded().unwrap_or(false);
+                        store::structure::set_popup_expanded(index, !open);
+                    })
+                    .w_full()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        view()
+                            .rotate(move || {
+                                if expanded() == Some(true) {
+                                    deg(90.)
+                                } else {
+                                    deg(0.)
+                                }
+                            })
+                            .child(lucide_icon(Lucide::ChevronRight, 12., move || {
+                                color(crate::controls::item_color(active()))
+                            })),
+                    )
+            },
+        ));
     view()
         .test_id(&format!("file-structure-row-{index}"))
         .w_full()
         .min_w(px(0.))
+        .flex_row()
+        .items_center()
         .pl(px((depth * 16) as f32))
+        .child(chevron)
         .child(
             button()
                 .test_id(&format!("file-structure-item-{index}"))
                 .selected(active)
+                .expanded(expanded)
                 .accessibility_label(SharedString::from(format!("{display_name}, {kind}")))
                 .tooltip(crate::controls::hint_tooltip(SharedString::from(format!(
                     "{display_name} · {kind} · {}:{}",
@@ -118,7 +160,7 @@ fn symbol_row(value: ReadSignal<Row>, position: ReadSignal<usize>) -> impl IntoE
                     at.column + 1
                 ))))
                 .cursor_pointer()
-                .w_full()
+                .flex_1()
                 .min_w(px(0.))
                 .flex_row()
                 .items_center()
@@ -142,7 +184,8 @@ pub(crate) fn file_structure_modal() -> impl IntoElement {
     let items = store::structure::symbols();
     let rows = computed(move || {
         let query = store::structure::popup_query();
-        items.with(|items| store::structure::popup_visible(items, &query))
+        let expanded = store::structure::popup_expanded();
+        items.with(|items| store::structure::popup_visible_with(items, &query, &expanded))
     });
     super::dismiss_on_escape(move || {
         let selected = store::structure::popup_selected();
@@ -177,6 +220,21 @@ pub(crate) fn file_structure_modal() -> impl IntoElement {
             move |_| {
                 let len = rows.with_untracked(Vec::len);
                 store::structure::move_popup_selection(if forward { 1 } else { -1 }, len);
+            },
+        );
+    }
+    for (key, forward) in [("left", false), ("right", true)] {
+        nsh_core::element::on_key_with(
+            key,
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                repeat: true,
+                ..Default::default()
+            },
+            move |_| {
+                let rows = rows.with_untracked(Clone::clone);
+                store::structure::move_popup_horizontally(&rows, forward);
             },
         );
     }
@@ -319,12 +377,15 @@ mod tests {
         init();
         store::seed_project_root(std::path::PathBuf::from("/samples/file-structure-957"));
         store::seed_plugin_editor_arkts(
-            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {}\n}",
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {\n    RelativeContainer() {\n      Column() {\n        Row() {}\n      }\n    }\n  }\n}",
         );
         store::seed_outline_symbols(vec![
             outline_symbol("Index", "@Entry @Component struct", 3, 0),
             outline_symbol("message", "@State field", 4, 1),
             outline_symbol("build", "method", 6, 1),
+            outline_symbol("RelativeContainer", "component", 7, 2),
+            outline_symbol("Column", "component", 8, 3),
+            outline_symbol("Row", "component", 9, 4),
         ]);
         store::set_editor_cursor_pos(1, 1);
         store::select_left_stripe_tab(store::LeftToolTab::Bookmarks);
@@ -519,6 +580,87 @@ mod tests {
         app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
         app.press_key("q")?;
         app.wait_for("text:/content=.*q/")
+    }
+
+    #[test]
+    fn popup_expands_arkts_containers_with_keyboard_and_mouse() -> Result<(), String> {
+        let mut app = start_popup();
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-0")?;
+        app.wait_for("id:file-structure-row-1")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.wait_for_gone("id:file-structure-row-3", TIMEOUT)?;
+
+        app.press_key("down")?;
+        app.wait_for("Selected 1")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 2")?;
+        app.press_key("right")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.wait_for("Selected 2")?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press_key("right")?;
+        app.wait_for("Selected 3")?;
+        app.press_key("right")?;
+        app.wait_for("id:file-structure-row-4")?;
+        app.wait_for("Cursor 1:1")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 4")?;
+        app.press_key("right")?;
+        app.wait_for("id:file-structure-row-5")?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press_key("left")?;
+        app.wait_for_gone("id:file-structure-row-5", TIMEOUT)?;
+        app.wait_for("Selected 4")?;
+        app.press_key("left")?;
+        app.wait_for("Selected 3")?;
+        app.press_key("left")?;
+        app.wait_for_gone("id:file-structure-row-4", TIMEOUT)?;
+        app.wait_for("Selected 3")?;
+        app.press_key("left")?;
+        app.wait_for("Selected 2")?;
+        app.press_key("left")?;
+        app.wait_for_gone("id:file-structure-row-3", TIMEOUT)?;
+        app.wait_for("Selected 2")?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press("id:file-structure-toggle-2")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.wait_for("Cursor 1:1")?;
+        app.press("id:file-structure-toggle-2")?;
+        app.wait_for_gone("id:file-structure-row-3", TIMEOUT)?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press("id:file-structure-toggle-2")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.press("id:file-structure-toggle-3")?;
+        app.wait_for("id:file-structure-row-4")?;
+        app.press("id:file-structure-toggle-4")?;
+        app.wait_for("id:file-structure-row-5")?;
+        app.wait_for("Cursor 1:1")?;
+
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 6:3")?;
+
+        app.press_key("mod+f12")?;
+        app.wait_for("id:file-structure-modal")?;
+        app.wait_for("id:file-structure-row-2")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 1")?;
+        app.press_key("down")?;
+        app.wait_for("Selected 2")?;
+        app.press_key("right")?;
+        app.wait_for("id:file-structure-row-3")?;
+        app.press_key("right")?;
+        app.wait_for("Selected 3")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:file-structure-modal", TIMEOUT)?;
+        app.wait_for("Cursor 7:5")
     }
 
     #[component]

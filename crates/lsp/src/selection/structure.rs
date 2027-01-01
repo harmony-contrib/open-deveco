@@ -40,7 +40,11 @@ fn declaration(node: Node<'_>) -> Option<(Node<'_>, &'static str)> {
                 "variable"
             })
         }
-        "variable_declarator" | "arkui_component_expression" => None,
+        "arkui_component_expression" => {
+            let function = node.child_by_field_name("function")?;
+            Some((function, "component"))
+        }
+        "variable_declarator" => None,
         "field_declaration" => {
             let mut decl = node.child_by_field_name("declarator")?;
             let method = decl.kind() == "function_declarator";
@@ -262,7 +266,8 @@ mod tests {
             [
                 ("Page", "@Entry @Component struct", 0),
                 ("title", "@State private field", 1),
-                ("build", "public method", 1)
+                ("build", "public method", 1),
+                ("Column", "component", 2)
             ]
         );
         assert_eq!(items[0].range.start.line, 0);
@@ -282,6 +287,51 @@ mod tests {
                 position_at(text, text.find(&item.symbol.name).unwrap())
             );
         }
+    }
+
+    #[test]
+    fn arkts_structure_exposes_nested_container_components_under_build() {
+        let text = "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello';\n\n  build() {\n    RelativeContainer() {\n      Column() {\n        Row() {\n          Text(this.message)\n        }\n      }\n    }\n  }\n}";
+        let items = LspManager::new()
+            .structure_symbols(Path::new("Index.ets"), text)
+            .unwrap();
+        let labels = items
+            .iter()
+            .map(|s| {
+                (
+                    s.symbol.name.as_str(),
+                    s.symbol.kind.as_str(),
+                    s.symbol.depth,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("Index", "@Entry @Component struct", 0),
+                ("message", "@State field", 1),
+                ("build", "method", 1),
+                ("RelativeContainer", "component", 2),
+                ("Column", "component", 3),
+                ("Row", "component", 4),
+            ]
+        );
+        for item in &items {
+            let needle = match item.symbol.name.as_str() {
+                "build" => "build",
+                name => name,
+            };
+            assert_eq!(
+                item.selection,
+                position_at(text, text.find(needle).unwrap()),
+                "{}",
+                item.symbol.name
+            );
+        }
+        let build = &items[2];
+        let container = &items[3];
+        assert!(container.range.start.line > build.range.start.line);
+        assert!(build.range.end.line > container.range.end.line);
     }
 
     #[test]

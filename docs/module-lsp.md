@@ -279,7 +279,7 @@ JSON5 支持 `mock-config.json5` 和 `oh-package-lock.json5` 的结构校验。�
 
 ### 结构大纲
 
-[结构分析](../crates/lsp/src/selection/structure.rs)区分声明的完整范围和名称的选择范围。使用 UTF-16 行列定位同一行中的多个成员。ArkTS 声明保留装饰器和可见性修饰符，JSON5 键可跳转到引号中的名称。
+[结构分析](../crates/lsp/src/selection/structure.rs)区分声明的完整范围和名称的选择范围。使用 UTF-16 行列定位同一行中的多个成员。ArkTS 声明保留装饰器和可见性修饰符，JSON5 键可跳转到引号中的名称。ArkTS 中带子节点的 ArkUI 容器表达式（如 `RelativeContainer`、`Column`）作为 `component` 子符号挂在所属方法下，保留嵌套深度与容器名称的选择位置；普通叶子调用不进入结构树。
 
 ## 安全合规扫描与 WhiteScan
 
