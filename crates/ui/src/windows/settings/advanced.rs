@@ -361,9 +361,10 @@ fn file_encodings_page() -> View {
                             .placeholder(tr_string("file_encodings.pattern_placeholder"))
                             .value(move || row.get().rule.pattern)
                             .on_change(move |value: &str| {
+                                let value = value.trim().replace('\\', "/");
                                 rows.update(|list| {
                                     if let Some(item) = list.iter_mut().find(|item| item.id == id) {
-                                        item.rule.pattern = value.to_owned();
+                                        item.rule.pattern = value;
                                     }
                                 });
                                 let snapshot = rows

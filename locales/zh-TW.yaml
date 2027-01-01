@@ -6930,8 +6930,8 @@ file_encodings:
   pattern: "檔案或目錄"
   encoding: "編碼"
   add: "新增規則"
-  hint: "規則依序比對工作區相對路徑、目錄前綴或 *.ext 模式。"
-  pattern_placeholder: "例如 legacy/* 或 *.log"
+  hint: "規則依序從專案根目錄比對精確路徑、目錄前綴、絕對路徑或 *.ext 萬用字元；相對規則不再以字尾命中巢狀模組。"
+  pattern_placeholder: "例如 legacy/*、entry/src/Main.ets 或 *.log"
 
 inlay_hints:
   types: "類型"

@@ -23,7 +23,8 @@ pub struct EditorOptions {
     pub detect_indent: bool,
     /// Extension associations applied before built-in language detection.
     pub file_types: Vec<FileTypeRule>,
-    /// Per-directory or per-file encoding rules, evaluated in order.
+    /// Per-directory or per-file encoding rules, evaluated in order from the
+    /// project root or as absolute paths.
     pub file_encodings: Vec<FileEncodingRule>,
     /// Inlay hint options keyed by language key. Missing keys use defaults.
     pub inlay_hint_languages: BTreeMap<String, InlayHintOptions>,
@@ -64,7 +65,9 @@ pub struct FileTypeRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileEncodingRule {
-    /// A workspace-relative file path, directory prefix or glob-like suffix.
+    /// An exact project-root-relative path or directory prefix, an absolute
+    /// path, or an explicit wildcard such as `*.ets`. Relative rules match
+    /// from the project root only; they never match nested paths by suffix.
     pub pattern: String,
     pub encoding: crate::FileEncoding,
 }
