@@ -50,6 +50,7 @@ pub(crate) fn track_input_composition(input: Input) -> Input {
 
 pub(crate) fn is_open() -> bool {
     crate::projects::asking()
+        || crate::store::arkdown_update_prompt_open()
         || crate::store::quick_popups_open()
         || crate::companion::visible()
         || crate::tips::is_open()

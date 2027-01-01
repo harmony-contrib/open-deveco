@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use open_deveco_core::{CoreError, CoreResult, ToolchainSettings};
+use open_deveco_core::{CoreError, CoreResult, ToolInstallPlan, ToolchainSettings};
 
 use crate::runner::resolve_executable;
 
@@ -139,6 +139,28 @@ impl BuildRunner {
         parse_arkdown_version(&stdout)
     }
 
+    fn resolve_npm(path_dirs: &[PathBuf]) -> Option<PathBuf> {
+        let npm_names: &[&str] = if cfg!(windows) {
+            &["npm.cmd", "npm.exe", "npm"]
+        } else {
+            &["npm"]
+        };
+        resolve_executable(None, npm_names, path_dirs)
+    }
+
+    /// Build the global npm install plan without invoking any process. Used
+    /// both by the consent prompt and by the actual installer so the displayed
+    /// command and target directory match what will run.
+    pub(super) fn plan_arkdown_install(toolchain: &ToolchainSettings) -> ToolInstallPlan {
+        let (_, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
+        append_user_node_dirs(toolchain, &mut path_dirs);
+        let npm = Self::resolve_npm(&path_dirs);
+        open_deveco_core::npm_tool_install_plan(
+            npm.as_deref(),
+            open_deveco_core::ARKDOWN_NPM_PACKAGE,
+        )
+    }
+
     pub(super) fn install_arkdown_cli(
         &self,
         toolchain: &ToolchainSettings,
@@ -146,12 +168,7 @@ impl BuildRunner {
     ) -> CoreResult<Option<PathBuf>> {
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
         append_user_node_dirs(toolchain, &mut path_dirs);
-        let npm_names: &[&str] = if cfg!(windows) {
-            &["npm.cmd", "npm.exe", "npm"]
-        } else {
-            &["npm"]
-        };
-        let npm = resolve_executable(None, npm_names, &path_dirs).ok_or_else(|| {
+        let npm = Self::resolve_npm(&path_dirs).ok_or_else(|| {
             CoreError::ProcessFailed(
                 "npm not found. Install Node.js or configure its path in Toolchains".into(),
             )
@@ -162,24 +179,18 @@ impl BuildRunner {
         {
             path_dirs.push(parent.to_path_buf());
         }
-        let prefix = arkdown_tool_prefix();
+        let plan = open_deveco_core::npm_tool_install_plan(
+            Some(&npm),
+            open_deveco_core::ARKDOWN_NPM_PACKAGE,
+        );
+        let prefix = plan.prefix.clone().unwrap_or_else(arkdown_tool_prefix);
         std::fs::create_dir_all(&prefix).map_err(|err| {
             CoreError::ProcessFailed(format!(
                 "failed to create arkdown tool directory {}: {err}",
                 prefix.display()
             ))
         })?;
-        let prefix_str = prefix.display().to_string();
-        // Always install into Open-DevEco's own user tool directory. The npm
-        // binary (including DevEco Studio's bundled npm) must never select its
-        // own application/SDK prefix, whether or not that directory is writable.
-        let args = [
-            "install",
-            "-g",
-            "@ohos-rs/arkdown@latest",
-            "--prefix",
-            prefix_str.as_str(),
-        ];
+        let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
         let mut install_dirs = Vec::with_capacity(path_dirs.len() + 2);
         for dir in [prefix.join("bin"), prefix.clone()] {
             if !install_dirs.contains(&dir) {
@@ -554,20 +565,20 @@ mod install_tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    struct TestEnv {
+    pub(super) struct TestEnv {
         _lock: MutexGuard<'static, ()>,
         saved: Vec<(&'static str, Option<OsString>)>,
     }
 
     impl TestEnv {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 _lock: ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner()),
                 saved: Vec::new(),
             }
         }
 
-        fn set_path(&mut self, key: &'static str, value: &Path) {
+        pub(super) fn set_path(&mut self, key: &'static str, value: &Path) {
             if !self.saved.iter().any(|(saved, _)| *saved == key) {
                 self.saved.push((key, std::env::var_os(key)));
             }
@@ -864,5 +875,70 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn plans_global_install_without_spawning_and_runs_fake_npm_only_on_request() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let recorder = tmp.path().join("npm-recorder.log");
+        let npm = bin.join("npm");
+        std::fs::write(
+            &npm,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"{}\"\nmkdir -p \"$5/bin\"\nprintf '#!/bin/sh\\necho arkdown 0.1.11\\n' > \"$5/bin/arkdown\"\nchmod +x \"$5/bin/arkdown\"\necho 'added 1 package in 0.1s'\n",
+                recorder.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&npm).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&npm, perms).unwrap();
+
+        let profile = tmp.path().join("profile");
+        let mut env = super::install_tests::TestEnv::new();
+        env.set_path("OPEN_DEVECO_HOME", &profile);
+        let expected_prefix = profile.join("data").join("tools");
+        let tools = ToolchainSettings {
+            node_path: Some(npm.display().to_string()),
+            arkdown_path: Some(tmp.path().join("missing-arkdown").display().to_string()),
+            ..Default::default()
+        };
+        let plan = BuildRunner::plan_arkdown_install(&tools);
+        assert_eq!(
+            plan.command,
+            format!(
+                "npm install -g @ohos-rs/arkdown@latest --prefix {}",
+                expected_prefix.display()
+            )
+        );
+        assert_eq!(plan.target_dir, expected_prefix);
+        assert_eq!(plan.prefix, Some(expected_prefix.clone()));
+        assert_eq!(
+            plan.args[0..3],
+            ["install", "-g", "@ohos-rs/arkdown@latest"]
+        );
+        assert_eq!(plan.args[3], "--prefix");
+        assert_eq!(plan.args[4], expected_prefix.display().to_string());
+        assert!(!recorder.exists(), "planning must not invoke npm");
+
+        let runner = BuildRunner::new();
+        let mut logs = Vec::new();
+        let resolved = runner
+            .install_arkdown_cli(&tools, &mut |line| logs.push(line))
+            .unwrap();
+        assert_eq!(resolved, Some(expected_prefix.join("bin").join("arkdown")));
+        assert_eq!(
+            std::fs::read_to_string(&recorder).unwrap().trim(),
+            format!(
+                "install\n-g\n@ohos-rs/arkdown@latest\n--prefix\n{}",
+                expected_prefix.display()
+            )
+        );
+        assert!(logs.iter().any(|line| line.contains("added 1 package")));
+        assert!(logs.iter().any(|line| line.contains("installed at")));
     }
 }

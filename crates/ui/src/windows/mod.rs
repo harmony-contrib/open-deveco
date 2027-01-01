@@ -19,6 +19,7 @@ pub(crate) mod scaffold;
 pub mod settings;
 pub(crate) mod signing;
 pub(crate) mod test_configuration;
+pub(crate) mod tool_update;
 pub(crate) mod transfer;
 pub(crate) mod troubleshoot;
 pub(crate) mod wireless;

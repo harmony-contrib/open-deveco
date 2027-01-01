@@ -8,6 +8,8 @@ use crate::services::app_services;
 
 use super::configurations::WorkspaceView;
 use super::*;
+#[cfg(all(test, unix))]
+mod tool_update_tests;
 
 pub(crate) fn run_action_label(key: &'static str) -> SharedString {
     format!("{} ‘{}’", nsh_core::t!(key), selected_module_label()).into()
@@ -24,13 +26,32 @@ struct ToolInstallEntry {
     detail: SharedString,
 }
 
+/// One explicit-consent request to update a globally installed tool. The
+/// prompt is shared by all tool kinds so future global updates do not need a
+/// new dialog or another automatic install path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolUpdateConsent {
+    kind: ToolInstallKind,
+    current_version: String,
+    required_version: String,
+    command: String,
+    target_dir: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolUpdateDismissal {
+    Deferred,
+    Cancelled,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct ToolInstallState {
     arkdown: ToolInstallEntry,
     ohpm_rs: ToolInstallEntry,
+    update: Option<ToolUpdateConsent>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolInstallKind {
     Arkdown,
     OhpmRs,
@@ -95,6 +116,120 @@ fn update_install_progress(kind: ToolInstallKind, line: &str, current: u8, steps
         }
     };
     current.max(candidate.min(99))
+}
+
+fn take_tool_update_consent(kind: ToolInstallKind) -> Option<ToolUpdateConsent> {
+    let host = crate::projects::local::<ToolInstallState>();
+    let mut taken = None;
+    host.update(|s| {
+        if s.update.as_ref().is_some_and(|offer| offer.kind == kind) {
+            taken = s.update.take();
+        }
+    });
+    taken
+}
+
+fn dismiss_tool_update(kind: ToolInstallKind, dismissal: ToolUpdateDismissal) {
+    let Some(offer) = take_tool_update_consent(kind) else {
+        return;
+    };
+    let (key, tag) = match (kind, dismissal) {
+        (ToolInstallKind::Arkdown, ToolUpdateDismissal::Deferred) => {
+            ("build_sync.arkdown_update_deferred", "arkdown")
+        }
+        (ToolInstallKind::Arkdown, ToolUpdateDismissal::Cancelled) => {
+            ("build_sync.arkdown_update_cancelled", "arkdown")
+        }
+        (ToolInstallKind::OhpmRs, _) => return,
+    };
+    let message = nsh_core::t!(
+        key,
+        current = offer.current_version,
+        min = offer.required_version
+    );
+    log::info!("{message}");
+    state().update(|s| {
+        s.status_message = StatusText::Custom(message.clone().into());
+        push_log(s, format!("[{tag}] {message}"));
+    });
+}
+
+fn approve_tool_update(kind: ToolInstallKind) {
+    let Some(offer) = take_tool_update_consent(kind) else {
+        return;
+    };
+    match kind {
+        ToolInstallKind::Arkdown => {
+            let notice = arkdown_upgrade_notice(&offer.current_version, &offer.required_version);
+            log::info!(
+                "User confirmed Arkdown update from {} to {} ({})",
+                offer.current_version,
+                offer.required_version,
+                offer.command
+            );
+            spawn_tool_install_with_options(ToolInstallKind::Arkdown, false, Some(notice));
+        }
+        ToolInstallKind::OhpmRs => {
+            spawn_tool_install_with_options(ToolInstallKind::OhpmRs, false, None);
+        }
+    }
+}
+
+/// Whether the startup Arkdown update consent prompt is visible.
+pub fn arkdown_update_prompt_open() -> bool {
+    crate::projects::local::<ToolInstallState>().with(|s| {
+        s.update
+            .as_ref()
+            .is_some_and(|offer| offer.kind == ToolInstallKind::Arkdown)
+    })
+}
+
+fn arkdown_update_field(field: impl Fn(&ToolUpdateConsent) -> String) -> SharedString {
+    crate::projects::local::<ToolInstallState>()
+        .with(|s| {
+            s.update
+                .as_ref()
+                .filter(|offer| offer.kind == ToolInstallKind::Arkdown)
+                .map(field)
+                .unwrap_or_default()
+        })
+        .into()
+}
+
+/// Detected version shown by the Arkdown update consent prompt.
+pub fn arkdown_update_current_version() -> SharedString {
+    arkdown_update_field(|offer| offer.current_version.clone())
+}
+
+/// Minimum version required by the IDE.
+pub fn arkdown_update_required_version() -> SharedString {
+    arkdown_update_field(|offer| offer.required_version.clone())
+}
+
+/// Global command the user explicitly authorizes.
+pub fn arkdown_update_command() -> SharedString {
+    arkdown_update_field(|offer| offer.command.clone())
+}
+
+/// Directory receiving the global installation.
+pub fn arkdown_update_target_dir() -> SharedString {
+    arkdown_update_field(|offer| offer.target_dir.clone())
+}
+
+/// Close the prompt without installing and remember the deferral in status.
+pub fn defer_arkdown_update() {
+    dismiss_tool_update(ToolInstallKind::Arkdown, ToolUpdateDismissal::Deferred);
+}
+
+/// Close the prompt without installing.
+pub fn cancel_arkdown_update() {
+    dismiss_tool_update(ToolInstallKind::Arkdown, ToolUpdateDismissal::Cancelled);
+}
+
+/// Explicitly authorize the global Arkdown update. This is the only startup
+/// path that spawns the npm installer.
+pub fn confirm_arkdown_update() {
+    approve_tool_update(ToolInstallKind::Arkdown);
 }
 
 fn format_install_button_label(
@@ -196,6 +331,9 @@ fn show_tool_install_startup(
         .unwrap_or_else(|| nsh_core::t!(keys.installing));
     let host = crate::projects::local::<ToolInstallState>();
     host.update(|s| {
+        if s.update.as_ref().is_some_and(|offer| offer.kind == kind) {
+            s.update = None;
+        }
         let entry = entry_mut(s, kind);
         entry.installing = true;
         entry.percent = 5;
@@ -408,46 +546,76 @@ pub fn install_arkdown() {
 static ARKDOWN_STARTUP_CHECKED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Checks the installed `arkdown` CLI version once at startup on a background
-/// thread. Automatically upgrades only when `arkdown` is already installed and
-/// its version is strictly older than [`MIN_ARKDOWN_VERSION`].
-pub(crate) fn check_arkdown_version_on_startup() {
-    if ARKDOWN_STARTUP_CHECKED
+#[derive(Clone, Default)]
+struct ArkdownStartupCheck(bool);
+
+fn claim_arkdown_startup_check() -> bool {
+    if let Some(flag) = nsh_core::element::try_global::<ArkdownStartupCheck>() {
+        if flag.with_untracked(|check| check.0) {
+            return false;
+        }
+        flag.update(|check| check.0 = true);
+        return true;
+    }
+    ARKDOWN_STARTUP_CHECKED
         .compare_exchange(
             false,
             true,
             std::sync::atomic::Ordering::SeqCst,
             std::sync::atomic::Ordering::SeqCst,
         )
-        .is_err()
-    {
+        .is_ok()
+}
+
+/// Probes the installed `arkdown` CLI version once at startup on a background
+/// thread. When the version is strictly older than [`MIN_ARKDOWN_VERSION`], a
+/// consent prompt shows the detected version, required version, command and
+/// target directory. The npm installer starts only after explicit approval;
+/// detecting the version, opening a project and trusting it never spawn it.
+pub(crate) fn check_arkdown_version_on_startup() {
+    if !claim_arkdown_startup_check() {
         return;
     }
     let services = app_services();
     let toolchain = state().with_untracked(|s| s.toolchain.clone());
+    let host = crate::projects::local::<ToolInstallState>();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let version = services.build.arkdown_version(&toolchain).ok().flatten();
-        let _ = tx.send(version);
+        let plan = services.build.arkdown_install_plan(&toolchain);
+        let _ = tx.send((version, plan));
     });
     spawn(async move {
-        let current = loop {
+        let (version, plan) = loop {
             match rx.try_recv() {
-                Ok(Some(version)) => break version,
-                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Ok(result) => break result,
                 Err(mpsc::TryRecvError::Empty) => {
                     nsh_core::element::timer(Duration::from_millis(80)).await;
                 }
+                Err(mpsc::TryRecvError::Disconnected) => return,
             }
+        };
+        let Some(current) = version else {
+            return;
         };
         if !is_arkdown_version_outdated(&current, MIN_ARKDOWN_VERSION) {
             return;
         }
         log::info!(
-            "Detected outdated arkdown {current} (minimum {MIN_ARKDOWN_VERSION}); starting automatic upgrade"
+            "Detected outdated arkdown {current} (minimum {MIN_ARKDOWN_VERSION}); awaiting explicit user consent"
         );
-        let notice = arkdown_upgrade_notice(&current, MIN_ARKDOWN_VERSION);
-        spawn_tool_install_with_options(ToolInstallKind::Arkdown, false, Some(notice));
+        host.update(|s| {
+            if s.arkdown.installing {
+                return;
+            }
+            s.update = Some(ToolUpdateConsent {
+                kind: ToolInstallKind::Arkdown,
+                current_version: current,
+                required_version: MIN_ARKDOWN_VERSION.to_owned(),
+                command: plan.command,
+                target_dir: plan.target_dir.display().to_string(),
+            });
+        });
     });
 }
 

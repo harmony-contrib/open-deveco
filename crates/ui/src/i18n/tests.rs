@@ -188,3 +188,63 @@ fn language_preferences_recognize_platform_and_script_tags() {
     }
     assert_eq!(LanguageOption::from_tag("zh_unknown"), None);
 }
+
+#[test]
+fn arkdown_update_messages_interpolate_versions_in_all_four_locales() {
+    for lang in [
+        LanguageOption::ZhCn,
+        LanguageOption::ZhTw,
+        LanguageOption::En,
+        LanguageOption::Ru,
+    ] {
+        let map = parse_yaml_translations(lang.embedded_yaml())
+            .unwrap_or_else(|error| panic!("{} failed to parse: {error}", lang.file_name()));
+        for key in [
+            "build_sync.upgrading_arkdown",
+            "build_sync.arkdown_update_message",
+            "build_sync.arkdown_update_deferred",
+            "build_sync.arkdown_update_cancelled",
+        ] {
+            let template = map
+                .get(key)
+                .unwrap_or_else(|| panic!("{} is missing {key}", lang.file_name()));
+            assert!(
+                template.contains("%{current}") && template.contains("%{min}"),
+                "{} {key} must use %{{current}} and %{{min}}: {template}",
+                lang.file_name()
+            );
+            let rendered = template
+                .replace("%{current}", "0.1.9")
+                .replace("%{min}", "0.1.10");
+            assert!(
+                rendered.contains("0.1.9") && rendered.contains("0.1.10"),
+                "{} {key} lost versions: {rendered}",
+                lang.file_name()
+            );
+            assert!(
+                !rendered.contains("%{")
+                    && !rendered.contains("{current}")
+                    && !rendered.contains("{min}"),
+                "{} {key} left a placeholder: {rendered}",
+                lang.file_name()
+            );
+        }
+        for key in [
+            "build_sync.arkdown_update_title",
+            "build_sync.arkdown_update_current",
+            "build_sync.arkdown_update_required",
+            "build_sync.arkdown_update_command",
+            "build_sync.arkdown_update_target",
+            "build_sync.arkdown_update_consent",
+            "build_sync.arkdown_update_defer",
+            "build_sync.arkdown_update_cancel",
+            "build_sync.arkdown_update_confirm",
+        ] {
+            assert!(
+                map.contains_key(key),
+                "{} is missing {key}",
+                lang.file_name()
+            );
+        }
+    }
+}

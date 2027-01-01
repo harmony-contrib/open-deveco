@@ -203,6 +203,7 @@ fn shell() -> impl IntoElement {
             )
             .child(projects::open_prompt())
             .child(projects::trust_prompt())
+            .child(windows::tool_update::prompt())
             .child(welcome::recent::dialog())
             .child(welcome::samples::window())
             .child(modals::new_project_modal())
