@@ -971,6 +971,82 @@ pub fn refresh_plugin_languages() {
     super::lsp::update_plugin_inventory();
 }
 
+/// Re-resolve File Types associations for open and indexed files after the
+/// saved preferences change. Manual per-file language overrides win, and
+/// buffers, cursors, dirty state and undo history are preserved.
+pub(crate) fn refresh_file_type_languages() {
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    let prefs = state().with_untracked(|s| s.preferences.clone());
+    let mut changed = false;
+    state().update(|s| {
+        let mut documents = Vec::new();
+        let mut active_changed = false;
+        for index in 0..s.files.len() {
+            let path = s.files[index].full_path.clone();
+            if s.formats
+                .get(&path)
+                .and_then(|options| options.language)
+                .is_some()
+            {
+                continue;
+            }
+            let next = language_for_prefs_with(&path, &prefs, &catalog);
+            let previous = s.files[index].language;
+            if previous == next {
+                continue;
+            }
+            let content = s.files[index].content.clone();
+            s.files[index].language = next;
+            changed = true;
+            if s.active_file_index == Some(index) {
+                active_changed = true;
+            }
+            if open_deveco_core::MediaKind::from_path(&path).is_none()
+                && !analysis::is_package(&path)
+                && let Some(body) = content
+            {
+                documents.push((path, next, body));
+            }
+        }
+        if !changed {
+            return;
+        }
+        for node in &mut s.tree_nodes {
+            if let Some(file) = node.file_index.and_then(|idx| s.files.get(idx)) {
+                node.language = (file.language != LanguageId::PlainText).then_some(file.language);
+            }
+        }
+        super::tree_view::changed(s);
+        for (path, language, body) in documents {
+            if let Err(error) = services.lsp.close_document(&path) {
+                log::warn!(
+                    "LSP close after File Types change {}: {error}",
+                    path.display()
+                );
+            }
+            if let Err(error) = services.lsp.open_document(&path, language, &body) {
+                log::warn!(
+                    "LSP open after File Types change {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        if active_changed && s.active_file_index.is_some() {
+            s.code_actions.clear();
+            s.binding_edit = None;
+            s.showing_actions = false;
+            s.signature_help = None;
+            s.reference_workspace.clear();
+            s.reference_results.clear();
+            refresh_active_lsp_analysis(&services, s);
+        }
+    });
+    if changed {
+        super::lsp::update_plugin_inventory();
+    }
+}
+
 pub fn split_mode() -> Option<SplitDirection> {
     state().with(|s| {
         s.groups
